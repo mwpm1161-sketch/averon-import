@@ -82,6 +82,15 @@ def _discard_pool():
             _pool = None
 
 
+def shutdown_renderer_pool():
+    """Drain the single PyMuPDF child during application lifespan shutdown."""
+    global _pool
+    with _pool_lock:
+        if _pool is not None:
+            _pool.shutdown(wait=True, cancel_futures=True)
+            _pool = None
+
+
 def _submit(call, *args):
     # The slot is acquired before submission and released by the executor's
     # completion thread. Synchronous metadata inspection can safely wait even

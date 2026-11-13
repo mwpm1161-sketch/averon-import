@@ -88,6 +88,10 @@ class ProcessCapacity:
     def release(self):
         self._slots.release()
 
+    def try_acquire(self) -> bool:
+        """Internal nonblocking admission, before a durable page is claimed."""
+        return self._slots.acquire(blocking=False)
+
     def acquire_sync(self):
         self._slots.acquire()
 

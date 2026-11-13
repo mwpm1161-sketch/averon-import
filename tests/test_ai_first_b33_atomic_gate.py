@@ -138,7 +138,7 @@ def test_gate_then_cancel_retains_send_commit_and_liability(job_case):
         CALLER.reset(token)
 
     page = _page(case, receipt.job_id)
-    assert page["state"] == "send_committed"
+    assert page["state"] == "unknown_outcome"
     assert page["attempt_id"] == call.attempt.attempt_id
     attempt = runtime.dispatcher.ledger.snapshot()["attempts"][0]
     assert attempt["state"] == "unknown"
@@ -182,7 +182,7 @@ def test_cancel_and_gate_race_has_one_sqlite_winner(job_case):
     attempt = runtime.dispatcher.ledger.snapshot()["attempts"][0]
     if call.gate_committed:
         assert gate_error is None
-        assert page["state"] == "send_committed"
+        assert page["state"] == "unknown_outcome"
         assert attempt["state"] == "unknown"
     else:
         assert isinstance(gate_error, CoordinationError)

@@ -526,7 +526,7 @@ def receipt_json(value):
 def public_safe_code(value):
     allowed = {"execution_input_missing", "execution_input_corrupt", "execution_source_changed",
                "execution_source_mismatch", "cancelled", "dispatch_unknown", "quota_deferred",
-               "page_failed", "result_invalid", "storage_error", "internal_error"}
+               "page_failed", "result_invalid", "evidence_missing", "storage_error", "internal_error"}
     return value if value in allowed else ("internal_error" if value else None)
 
 

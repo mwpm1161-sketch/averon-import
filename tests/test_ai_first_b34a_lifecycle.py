@@ -50,9 +50,11 @@ def offline_durable_mode(monkeypatch):
 
 
 def _runtime(case, *, transport=None):
-    return open_runtime({**case.runtime.payload, "schema_version": 2,
+    runtime = open_runtime({**case.runtime.payload, "schema_version": 2,
                          "maintenance_root": str(case.control), "job_managed": True},
                         transport or FakeTransport())
+    case.active_runtime = runtime
+    return runtime
 
 
 def _submit(case):
@@ -96,47 +98,54 @@ def _job(path, job_id):
 
 
 def _insert_attempt(case, receipt, state, *, page=1, owner_epoch=1):
-    terminal = state in ("terminal", "not_sent")
+    from averon_import.services.ai_first.coordination_contracts import Attempt
+    from averon_import.services.ai_first.durable_dispatch import reserve_units
+    from averon_import.services.ai_first.durable_job_contracts import JobPageDispatchClaim
+    from uuid import UUID, uuid5
+    runtime = case.active_runtime
+    owner = runtime.dispatcher._owner
+    ledger = runtime.dispatcher.ledger
+    row = _recovery_row(case, receipt.job_id, page)
+    claim = JobPageDispatchClaim(row["tenant_id"], row["owner_id"], row["document_id"],
+        row["job_id"], row["run_id"], row["job_generation"], page, row["candidate_attempt_id"],
+        row["page_claim_seq"], row["page_revision"], owner.epoch, row["job_cancel_revision"],
+        _job(case.ledger.path, receipt.job_id)["revision"])
+    attempt_id = claim.candidate_attempt_id
+    attempt = Attempt(uuid5(UUID(attempt_id), "reserve").hex, attempt_id, claim.run_id,
+        page, 1, claim.claim_seq, case.financial.binding, 1,
+        tuple((scope, 1) for scope in case.financial.binding.quota_scope_ids),
+        fingerprint(["synthetic-attempt", page]), 1, 1, reserve_units(case.financial.config.pricing, 1, 1))
+    ledger.reserve_job_managed(owner, attempt, claim)
+    if state == "not_sent":
+        ledger.record_outcome(owner, Outcome(uuid5_hex(attempt_id), attempt_id,
+            attempt.request_digest, fingerprint(["synthetic-evidence", page]), state, None))
+    elif state == "unknown":
+        # Reproduce B2's historical blanket conversion, which has no outcome receipt.
+        with ledger._transaction(owner) as (connection, _stamp, _meta):
+            ledger._block_attempt(connection, attempt_id)
+            connection.execute("UPDATE attempts SET state='unknown' WHERE attempt_id=?", (attempt_id,))
     with sqlite3.connect(case.ledger.path) as connection:
-        connection.execute("PRAGMA foreign_keys=ON")
-        row = connection.execute(
-            "SELECT candidate_attempt_id,run_id FROM durable_job_pages"
-            " WHERE job_id=? AND page_number=?", (receipt.job_id, page)).fetchone()
-        connection.execute(
-            "INSERT INTO attempts VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (row[0], uuid4().hex, row[1], page, 1, 1, owner_epoch,
-             case.financial.binding.binding_id, case.financial.binding.revision,
-             case.financial.binding.billing_scope_id, 1,
-             fingerprint(["synthetic-attempt", page]), "{}", 0, 0, 1,
-             0 if state == "terminal" else None, state,
-             fingerprint(["synthetic-evidence", page]) if terminal else None,
-             "boot" if terminal else None, 1 if terminal else None))
-        return row[0]
+        # Build the historical pre-B3.4 projection; receipts above are real.
+        trigger = connection.execute("SELECT sql FROM sqlite_schema WHERE name='durable_page_identity'").fetchone()[0]
+        connection.execute("DROP TRIGGER durable_page_identity")
+        connection.execute("UPDATE durable_job_pages SET attempt_id=NULL,state='claimed'"
+            " WHERE job_id=? AND page_number=?", (receipt.job_id, page))
+        connection.execute(trigger)
+    return attempt_id
 
 
 def _reserve_receipt(case, attempt_id, *, owner_epoch=1, operation_id=None):
-    request = {"attempt_id": attempt_id, "owner_epoch": owner_epoch}
-    if operation_id is None:
-        with sqlite3.connect(case.ledger.path) as connection:
-            operation_id = connection.execute(
-                "SELECT operation_id FROM attempts WHERE attempt_id=?",
-                (attempt_id,)).fetchone()[0]
     with sqlite3.connect(case.ledger.path) as connection:
-        connection.execute("INSERT INTO operations VALUES(?,?,?,?,?,?,?,?)",
-                           (operation_id, "reserve", fingerprint(request), canonical(request),
-                            canonical({"attempt_id": attempt_id}), owner_epoch, "boot", 1))
-    return operation_id
+        row = connection.execute("SELECT o.request_json,a.body_json,o.result_json FROM operations o"
+            " JOIN attempts a ON a.operation_id=o.operation_id WHERE a.attempt_id=?", (attempt_id,)).fetchone()
+        assert row[0] == row[1] and json.loads(row[2])["owner_epoch"] >= 1
 
 
 def _outcome_receipt(case, attempt_id, state):
-    from uuid import UUID, uuid5
-    request = {"attempt_id": attempt_id, "state": state}
     with sqlite3.connect(case.ledger.path) as connection:
-        connection.execute("INSERT INTO operations VALUES(?,?,?,?,?,?,?,?)",
-                           (uuid5(UUID(attempt_id), "settlement").hex, "outcome",
-                            fingerprint(request), canonical(request),
-                            canonical({"attempt_id": attempt_id, "state": state}),
-                            1, "boot", 1))
+        request = json.loads(connection.execute("SELECT request_json FROM operations WHERE operation_id=?",
+            (uuid5_hex(attempt_id),)).fetchone()[0])
+        assert request == asdict(Outcome(**request)) and request["state"] == state
 
 
 @pytest.fixture
@@ -283,16 +292,18 @@ def test_settlement_replay_is_idempotent_and_conflict_is_rejected(case):
             attempt["actual_units"])
         owner = runtime.dispatcher._owner
         current = _page(case.ledger.path, receipt.job_id, 1)["revision"]
+        projection = runtime.dispatcher.ledger._evidence_page_projection(
+            runtime.dispatcher.evidence.read(claim.candidate_attempt_id))
         replay = runtime.dispatcher.ledger.record_job_outcome(
             owner, outcome, job_claim=runtime.dispatcher.ledger.claim_for_attempt(
-                owner, claim.candidate_attempt_id), page=None)
+                owner, claim.candidate_attempt_id), page=projection)
         assert replay["state"] == "terminal"
         changed = Outcome(outcome.operation_id, outcome.attempt_id, outcome.request_digest,
                           "0" * 64, "terminal", outcome.actual_units)
         with pytest.raises(CoordinationError, match="historical_outcome_conflict"):
             runtime.dispatcher.ledger.record_job_outcome(
                 owner, changed, job_claim=runtime.dispatcher.ledger.claim_for_attempt(
-                    owner, claim.candidate_attempt_id), page=None)
+                    owner, claim.candidate_attempt_id), page=replace(projection, evidence_digest="0" * 64))
         assert _page(case.ledger.path, receipt.job_id, 1)["revision"] == current
     finally:
         runtime.dispatcher.close()
@@ -492,7 +503,17 @@ def test_evidence_v2_is_idempotent_and_publication_recovery_promotes_pending(cas
         payload = store.read(claim.candidate_attempt_id)
         assert payload["version"] == 2 and "settlement" in payload
         # Replaying the exact same publication is a no-op.
-        assert final.read_bytes() == final.read_bytes()
+        from averon_import.services.ai_first.coordination_contracts import Attempt, Binding
+        from averon_import.services.ai_first.orchestration import AdapterPageResult
+        raw_attempt = dict(payload["attempt"])
+        raw_attempt["binding"] = Binding(**{**raw_attempt["binding"],
+            "quota_scope_ids": tuple(raw_attempt["binding"]["quota_scope_ids"])})
+        raw_attempt["quota_revisions"] = tuple(tuple(pair) for pair in raw_attempt["quota_revisions"])
+        before = final.read_bytes(), final.stat().st_mtime_ns
+        store.write(Attempt(**raw_attempt), payload["owner_epoch"],
+            AdapterPageResult.model_validate(payload["result"]), Outcome(**payload["outcome"]),
+            payload["proof"], payload["settlement"])
+        assert (final.read_bytes(), final.stat().st_mtime_ns) == before
         pending = final.with_suffix(".pending")
         shutil.copyfile(final, pending)
         secure_private_path(pending, directory=False)

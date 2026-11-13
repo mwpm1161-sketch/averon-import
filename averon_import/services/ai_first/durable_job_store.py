@@ -94,17 +94,21 @@ class DurableJobStore:
         except sqlite3.Error as exc:
             raise _safe_database_error(exc) from None
 
-    def _write(self, function, committed_label=None):
+    def _write(self, function, committed_label=None, *, owner=None):
         try:
-            with self.ledger._connection() as connection:
-                connection.row_factory = sqlite3.Row
-                connection.execute("BEGIN IMMEDIATE")
-                try:
-                    result = function(connection)
-                    connection.commit()
-                finally:
-                    if connection.in_transaction:
-                        connection.rollback()
+            if owner is None:
+                with self.ledger._connection() as connection:
+                    connection.row_factory = sqlite3.Row
+                    connection.execute("BEGIN IMMEDIATE")
+                    try:
+                        result = function(connection)
+                        connection.commit()
+                    finally:
+                        if connection.in_transaction:
+                            connection.rollback()
+            else:
+                with self.ledger._transaction(owner) as (connection, stamp, _meta):
+                    result = function(connection, stamp)
             # The callback is outside SQLite. A caller never observes uncommitted state.
             if committed_label:
                 self._fault(committed_label)
@@ -223,7 +227,8 @@ class DurableJobStore:
 
     def submit(self, actor: AuthorizedDocumentContext, request: SubmissionRequest, *,
                financial: FinancialSnapshotInput | None = None,
-               execution_profile: ExecutionProfile | None = None) -> SubmissionReceipt:
+               execution_profile: ExecutionProfile | None = None,
+               register_run_operation_id: str | None = None, owner=None) -> SubmissionReceipt:
         """Commit T0, then stage/fsync privately, then commit T1.
 
         Existing exact operation replay is resolved before reading current config,
@@ -240,6 +245,10 @@ class DurableJobStore:
             return prior
         if type(financial) is not FinancialSnapshotInput or type(execution_profile) is not ExecutionProfile:
             raise CoordinationError("submission_snapshot_required")
+        if (register_run_operation_id is None) != (owner is None):
+            raise CoordinationError("run_registration_context_invalid")
+        if register_run_operation_id is not None:
+            _uuid(register_run_operation_id)
         run, config, binding = financial.run, financial.config, financial.binding
         if ((actor.tenant_id, actor.document_id, actor.generation, actor.source_digest)
                 != (run.tenant_id, run.document_id, run.generation, run.source_digest)):
@@ -257,14 +266,13 @@ class DurableJobStore:
                                    request.request_digest, 1)
         now = _now()
 
-        def create(connection):
+        def create(connection, stamp=None):
             row = connection.execute("SELECT * FROM durable_job_commands WHERE tenant_id=? AND owner_id=? AND operation_id=?",
                 (actor.tenant_id, actor.owner_id, request.operation_id)).fetchone()
             if row is not None:
                 if row["kind"] not in ("submit_begin", "submit_ready") or row["request_digest"] != request.request_digest:
                     raise CoordinationError("operation_conflict")
                 return self._receipt_from_row(row, request.request_digest), False
-            self._verify_registered_financials(connection, actor, financial)
             # These indexed counts, all uniqueness checks, snapshots, pages and
             # command receipt commit under this single BEGIN IMMEDIATE.
             existing = connection.execute("SELECT 1 FROM durable_jobs WHERE tenant_id=? AND document_id=?"
@@ -276,6 +284,10 @@ class DurableJobStore:
             if generation:
                 raise CoordinationError("durable_generation_already_submitted")
             self._check_capacity(connection, actor, len(request.pages))
+            if register_run_operation_id is not None:
+                self.ledger._register_run_tx(
+                    connection, owner, stamp, register_run_operation_id, financial.run)
+            self._verify_registered_financials(connection, actor, financial)
             connection.execute("INSERT INTO durable_job_snapshots VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (snapshot_id, run_id, 1, binding.binding_id, binding.revision, run_json, config_json,
                  binding_json, pricing_digest, snapshot_digest))
@@ -294,7 +306,8 @@ class DurableJobStore:
             return receipt, True
 
         try:
-            receipt, created = self._write(create, "after_t0_commit")
+            receipt, created = self._write(
+                create, "after_t0_commit", owner=owner if register_run_operation_id is not None else None)
         except BaseException:
             # Resolve a possibly-lost commit receipt. No second T0 is attempted.
             try:
@@ -480,7 +493,7 @@ class DurableJobStore:
         self._write(block)
 
     def _claim_page_for_dispatch(self, actor: AuthorizedDocumentContext, owner, job_id: str,
-                                 page_number: int) -> JobPageDispatchClaim:
+                                 page_number: int, *, _connection=None, _scheduler=False) -> JobPageDispatchClaim:
         """Internal scheduler seam: fence one page under the current B1 owner.
 
         No financial intent or permit is created here. Reclaiming a page before
@@ -527,10 +540,17 @@ class DurableJobStore:
                 raise CoordinationError("durable_job_attempt_already_linked")
             if page["state"] not in ("queued", "quota_wait", "claimed"):
                 raise CoordinationError("durable_job_page_not_claimable")
+            if _scheduler and page["state"] == "claimed":
+                raise CoordinationError("durable_job_page_not_claimable")
             claim_seq = attempts[1] + 1
             if page["state"] == "claimed" and page["claim_seq"] != claim_seq:
                 raise CoordinationError("durable_job_claim_sequence_mismatch")
 
+            if ((job["authorized_owner_epoch"] is not None and job["authorized_owner_epoch"] > owner.epoch)
+                    or (job["state"] == "running" and job["authorized_owner_epoch"] != owner.epoch)):
+                # Only startup adoption may authorize a prior running job. A
+                # claim must never overwrite NULL or future running authority.
+                raise CoordinationError("startup_admission_closed")
             if job["state"] != "running" or job["authorized_owner_epoch"] != owner.epoch:
                 changed = connection.execute(
                     "UPDATE durable_jobs SET state='running',authorized_owner_epoch=?,revision=revision+1,updated_at=? "
@@ -560,6 +580,9 @@ class DurableJobStore:
                 owner.epoch, job["cancel_revision"], job_revision,
             )
 
+        # Scheduler fairness counters and the page claim share this transaction.
+        if _connection is not None:
+            return claim(_connection)
         with self.ledger._transaction(owner) as (connection, _stamp, _meta):
             return claim(connection)
 

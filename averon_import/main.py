@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import asynccontextmanager
 import hashlib
 import json
 import logging
@@ -321,7 +322,8 @@ class _AIFirstJobFailure(RuntimeError):
 
 def _assert_ai_first_document_access(document_id: str, user: CurrentUser) -> None:
     """Protect AI-first documents in session mode, retaining legacy shared OCR."""
-    if auth_config().mode != "session" or not isinstance(user, CurrentUser) or user.role is Role.ADMIN:
+    if ((auth_config().mode != "session" and not _durable_path_active())
+            or not isinstance(user, CurrentUser) or user.role is Role.ADMIN):
         return
     try:
         workspace = workspace_service.get(document_id)
@@ -336,6 +338,9 @@ def _assert_ai_first_document_access(document_id: str, user: CurrentUser) -> Non
             # reviewer's workspace or rewriting legacy saved decisions.
             review = store.read("review.json") or {}
             allowed = {event.get("reviewer_id") for event in review.get("history", [])}
+            if _durable_runtime_enabled():
+                metadata = workspace_service.read_json(workspace.metadata_path, default={})
+                allowed.add(metadata.get("uploaded_by_user_id"))
         if _job_owner_id(user) not in allowed:
             raise HTTPException(404, "Документ не найден")
     except FileNotFoundError:
@@ -488,12 +493,72 @@ def _rebuild_sourcing_runtime() -> None:
         demo_store_provider = rebuilt.providers["demo_store_http"]
         sourcing_service = rebuilt.service
 
+
+def _durable_runtime_enabled() -> bool:
+    """The durable AI-first path is opt-in and remains off by default."""
+    return os.environ.get("AVERON_AI_FIRST_DURABLE_RUNTIME", "").strip() == "1"
+
+
+def _durable_owner_is_admin(_tenant_id: str, owner_id: str) -> bool:
+    try:
+        if auth_config().mode == "session":
+            row = _account_repository_call("get_user", owner_id)
+            return bool(row and row.get("enabled") and row.get("role") == Role.ADMIN.value)
+        config = auth_config()
+        normalized = owner_id.casefold()
+        return normalized in config.admin_users or normalized == config.dev_user.casefold()
+    except Exception:
+        return False
+
+
+@asynccontextmanager
+async def _ai_first_lifespan(application):
+    runtime = None
+    if _durable_runtime_enabled():
+        if not AI_FIRST_UI_ENABLED or not AI_FIRST_LIVE_ENABLED:
+            raise RuntimeError("durable_ai_first_requires_live_qwen_enabled")
+        from averon_import.services.ai_first.durable_runtime import DurableAIFirstRuntime
+
+        runtime = await DurableAIFirstRuntime.open(
+            workspace_service=workspace_service,
+            settings_supplier=lambda: app_settings_service.settings.yandex,
+            secret_store=secret_store,
+            document_lease=document_activity_registry.acquire,
+            is_admin=_durable_owner_is_admin,
+            on_report=lambda document_id, store, report, progress, projection: _publish_ai_first_report(
+                document_id, store, report, progress=progress, projection=projection),
+            environ=dict(os.environ),
+        )
+    application.state.ai_first_durable_runtime = runtime
+    try:
+        yield
+    finally:
+        if runtime is not None:
+            # Keep the dispatcher owner lease, heartbeat and transport alive
+            # until every gated worker has settled. Its HTTP client has bounded
+            # request/total timeouts; each wait only controls log cadence.
+            while True:
+                drained = await runtime.close(grace_s=30.0)
+                if drained["drained"]:
+                    break
+                logger.warning("durable AI-first shutdown is waiting for %s active page(s)",
+                               drained["outstanding"])
+
+
+def _active_durable_runtime():
+    return getattr(getattr(app, "state", None), "ai_first_durable_runtime", None)
+
+
+def _durable_path_active() -> bool:
+    return _durable_runtime_enabled() or _active_durable_runtime() is not None
+
 app = FastAPI(
     title=APP_NAME,
     version=APP_VERSION,
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
+    lifespan=_ai_first_lifespan,
 )
 app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=PACKAGE_DIR / "templates")
@@ -529,6 +594,31 @@ def health():
 def admin_health():
     payload = health()
     payload["data_dir"] = str(DATA_DIR)
+    runtime = _active_durable_runtime()
+    scheduler_task = getattr(runtime, "_serve_task", None) if runtime is not None else None
+    scheduler_active = bool(
+        runtime is not None
+        and scheduler_task is not None
+        and not scheduler_task.done()
+        and not runtime.scheduler.stopping.is_set()
+    )
+    fatal_code = getattr(runtime, "_fatal", None) if runtime is not None else None
+    closing = bool(getattr(runtime, "_closing", False)) if runtime is not None else False
+    closed = bool(getattr(runtime, "_closed", False)) if runtime is not None else False
+    payload["durable_ai_first"] = {
+        "enabled": _durable_runtime_enabled(),
+        "active": runtime is not None and not closed,
+        "scheduler_active": scheduler_active,
+        "admission_open": bool(
+            runtime is not None
+            and runtime.dispatcher._admission_open
+            and scheduler_active
+            and fatal_code is None
+            and not closing
+            and not closed
+        ),
+        "fatal_code": fatal_code,
+    }
     payload["settings"] = {
         "warnings": app_settings_service.warnings_snapshot(),
         "secret_backend": secret_store.backend_name,
@@ -1809,6 +1899,8 @@ async def upload_document(file: UploadFile = File(...), user: CurrentUser = Depe
             },
             source_sha256=source_digest.hexdigest(),
         )
+        from averon_import.services.ai_first.private_acl import secure_private_path
+        secure_private_path(workspace.pdf_path, directory=False)
         metadata = workspace_service.read_json(workspace.metadata_path)
         return _public_document_metadata(metadata)
     except Exception as exc:
@@ -2041,6 +2133,15 @@ def recognize(
 
 @app.get("/api/jobs/{job_id}")
 def get_job(job_id: str, user: CurrentUser = Depends(require_authenticated)):
+    runtime = _active_durable_runtime()
+    if runtime is not None and job_id.startswith("dj_"):
+        from averon_import.services.ai_first.coordination_contracts import CoordinationError
+        try:
+            return runtime.public_job(job_id, owner_id=_job_owner_id(user))
+        except CoordinationError as exc:
+            if exc.code in {"durable_job_not_found", "document_authorization_mismatch"}:
+                raise HTTPException(404, detail={"code": "JOB_NOT_FOUND", "message": "Задание не найдено"}) from None
+            raise HTTPException(409, detail={"code": exc.code}) from None
     try:
         return job_service.get_public(job_id, owner_id=_job_owner_id(user))
     except KeyError as exc:
@@ -2257,6 +2358,10 @@ async def recognize_ai_first(
         raise HTTPException(403, "Qwen Vision не включён конфигурацией локального сервера")
     if request.mode == "qwen" and not request.live_acknowledged:
         raise HTTPException(400, "Перед отправкой подтвердите возможную тарификацию запросов.")
+    if request.mode == "fake" and _durable_path_active():
+        # This opt-in composition has one durable source for page progress and
+        # review publication. Do not let the legacy synthetic job overwrite it.
+        raise HTTPException(409, detail={"code": "durable_runtime_requires_qwen"})
     try:
         workspace = workspace_service.get(document_id)
         metadata = workspace_service.read_json(workspace.metadata_path)
@@ -2278,13 +2383,19 @@ async def recognize_ai_first(
     store = _ai_first_store(workspace)
     try:
         store.ensure()
-        if auth_config().mode == "session":
+        if auth_config().mode == "session" or _durable_path_active():
             with document_mutation_locks.for_document(document_id):
                 access = store.read("access.json")
                 if access is None:
                     old_review = store.read("review.json") or {}
                     legacy_reviewers = sorted({event["reviewer_id"] for event in old_review.get("history", []) if event.get("reviewer_id")})
-                    store.write("access.json", {"version": 1, "owner_id": metadata.get("uploaded_by_user_id") or _job_owner_id(user),
+                    owner_id = metadata.get("uploaded_by_user_id") or (
+                        legacy_reviewers[0] if legacy_reviewers else _job_owner_id(user))
+                    if (_durable_path_active() and not _durable_owner_is_admin(
+                            os.environ.get("AVERON_AI_DURABLE_TENANT_ID", ""), _job_owner_id(user))
+                            and _job_owner_id(user) not in (owner_id, *legacy_reviewers)):
+                        raise HTTPException(404, "Документ не найден")
+                    store.write("access.json", {"version": 1, "owner_id": owner_id,
                                                 "legacy_reviewer_ids": legacy_reviewers})
                 else:
                     _assert_ai_first_document_access(document_id, user)
@@ -2293,6 +2404,28 @@ async def recognize_ai_first(
 
     if request.crop is not None and request.crop.page_number not in pages:
         raise HTTPException(400, "Область должна относиться к выбранной странице.")
+    if request.mode == "qwen" and _durable_path_active():
+        runtime = _active_durable_runtime()
+        if runtime is None:
+            raise HTTPException(503, "Durable AI-first runtime недоступен")
+        try:
+            return await runtime.submit(
+                workspace, owner_id=_job_owner_id(user), pages=tuple(pages),
+                retry_pages=tuple(sorted(retry_pages)), user_context=request.user_context or "",
+                crop=((request.crop.page_number, request.crop.x, request.crop.y,
+                       request.crop.width, request.crop.height) if request.crop is not None else None),
+                start_new_run=request.start_new_run,
+            )
+        except Exception as exc:
+            code = getattr(exc, "code", None)
+            if not isinstance(code, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code):
+                code = "durable_submission_failed"
+            if code == "document_authorization_mismatch":
+                raise HTTPException(404, "Документ не найден") from None
+            if code == "durable_runtime_unavailable":
+                raise HTTPException(503, detail={"code": code}) from None
+            raise HTTPException(409, detail={"code": code,
+                "message": "Durable запуск не принят; финансовая отправка не выполнена."}) from None
     try:
         prepared_adapter, prepared_config = _build_ai_first_runtime(request, page_count)
         if request.crop is not None:
@@ -2407,7 +2540,16 @@ async def recognize_ai_first(
 
 
 @app.post("/api/jobs/{job_id}/cancel", dependencies=[Depends(require_authenticated), Depends(require_ai_first_enabled)])
-def cancel_ai_first_job(job_id: str, user: CurrentUser = Depends(require_authenticated)):
+async def cancel_ai_first_job(job_id: str, user: CurrentUser = Depends(require_authenticated)):
+    runtime = _active_durable_runtime()
+    if runtime is not None and job_id.startswith("dj_"):
+        from averon_import.services.ai_first.coordination_contracts import CoordinationError
+        try:
+            return await runtime.cancel(job_id, owner_id=_job_owner_id(user))
+        except CoordinationError as exc:
+            if exc.code in {"durable_job_not_found", "document_authorization_mismatch"}:
+                raise HTTPException(404, detail={"code": "JOB_NOT_FOUND", "message": "Задание не найдено"}) from None
+            raise HTTPException(409, detail={"code": exc.code}) from None
     try:
         job = job_service.get(job_id, owner_id=_job_owner_id(user))
     except KeyError as exc:
@@ -2428,7 +2570,7 @@ def cancel_ai_first_job(job_id: str, user: CurrentUser = Depends(require_authent
     "/api/documents/{document_id}/ai-first",
     dependencies=[Depends(require_authenticated), Depends(require_document_activity), Depends(require_ai_first_enabled)],
 )
-def get_ai_first_state(document_id: str):
+def get_ai_first_state(document_id: str, user: CurrentUser = Depends(require_authenticated)):
     try:
         workspace = workspace_service.get(document_id)
     except FileNotFoundError as exc:
@@ -2436,6 +2578,11 @@ def get_ai_first_state(document_id: str):
     with document_mutation_locks.for_document(document_id):
         store, draft, review, report = _ai_first_read_state(workspace)
         progress_state = store.read("progress.json") or {}
+        runtime = _active_durable_runtime()
+        if runtime is not None:
+            durable_progress = runtime.progress(document_id, owner_id=_job_owner_id(user))
+            if durable_progress is not None:
+                progress_state = durable_progress
         editor = store.read("editor-draft.json")
         token = review_token(draft, review, editor)
     try:
@@ -2471,11 +2618,22 @@ def get_ai_first_state(document_id: str):
     "/api/documents/{document_id}/ai-first/progress",
     dependencies=[Depends(require_authenticated), Depends(require_document_activity), Depends(require_ai_first_enabled)],
 )
-def get_ai_first_progress(document_id: str):
+def get_ai_first_progress(document_id: str, user: CurrentUser = Depends(require_authenticated)):
     try:
         workspace = workspace_service.get(document_id)
     except FileNotFoundError as exc:
         raise HTTPException(404, "Документ не найден") from exc
+    runtime = _active_durable_runtime()
+    if runtime is not None:
+        from averon_import.services.ai_first.coordination_contracts import CoordinationError
+        try:
+            progress = runtime.progress(document_id, owner_id=_job_owner_id(user))
+        except CoordinationError as exc:
+            if exc.code in {"durable_job_not_found", "document_authorization_mismatch"}:
+                raise HTTPException(404, "Документ не найден") from None
+            raise HTTPException(409, detail={"code": exc.code}) from None
+        if progress is not None:
+            return {"progress": progress}
     if not (workspace.root / "ai_first").exists():
         return {"progress": {}}
     return {"progress": AIWorkspaceStore(workspace.root).read("progress.json") or {}}
@@ -2513,7 +2671,8 @@ def _mutate_ai_first_state(document_id: str, operation, *, request=None, bulk_re
         return {"review": updated.model_dump(mode="json")}
 
 
-def _publish_ai_first_report(document_id: str, store: AIWorkspaceStore, report):
+def _publish_ai_first_report(document_id: str, store: AIWorkspaceStore, report, *, progress=None,
+                             projection=None):
     """Publish extraction and its reconciled review state as one document mutation."""
     with document_mutation_locks.for_document(document_id):
         old_draft_data = store.read("transcription.json")
@@ -2524,21 +2683,31 @@ def _publish_ai_first_report(document_id: str, store: AIWorkspaceStore, report):
             old_draft = AIDocumentDraft.model_validate(old_draft_data)
             old_review = AIReviewState.model_validate_json(json.dumps(old_review_data, ensure_ascii=False))
             review = reconcile_reprocessed_pages(old_draft, report.draft, old_review)
-        writes = {
+        writes = {}
+        desired = {
             "transcription.json": report.draft.model_dump(mode="json"),
             "review.json": review.model_dump(mode="json"),
         }
+        if progress is not None:
+            desired["progress.json"] = progress
         editor = store.read("editor-draft.json")
         if editor is not None and current_editor(report.draft, editor)["stale"]:
             # History remains private and recoverable; old buffers cannot apply
             # silently to rows from a different extraction revision.
-            writes["editor-draft.json"] = {**editor, "revision": editor["revision"] + 1,
+            desired["editor-draft.json"] = {**editor, "revision": editor["revision"] + 1,
                 "source_document_id": report.draft.source_document_id,
                 "draft_revision_id": report.draft.revision_id, "edits": EditorEdits().model_dump()}
-        writes["report.json"] = report.model_dump(
+        report_data = report.model_dump(
             mode="json", exclude={"draft": True, "pages": {"__all__": {"extraction"}}},
         )
-        store.write_many(writes)
+        if projection is not None:
+            report_data["durable_projection"] = projection
+        desired["report.json"] = report_data
+        for name, payload in desired.items():
+            if store.read(name) != payload:
+                writes[name] = payload
+        if writes:
+            store.write_many(writes)
 
 
 @app.post(

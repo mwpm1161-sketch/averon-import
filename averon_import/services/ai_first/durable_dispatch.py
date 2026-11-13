@@ -34,7 +34,7 @@ _MINT = object()
 _RETRYABLE = frozenset({"ledger_busy", "dispatcher_busy", "database_locked"})
 _PAGE_LOCAL = frozenset({
     "job_dispatch_claim_stale", "job_not_cancellable", "document_generation_changed",
-    "billing_budget_exhausted", "request_cap_exhausted", "durable_job_not_dispatchable",
+    "billing_budget_exhausted", "run_budget_exhausted", "request_cap_exhausted", "durable_job_not_dispatchable",
     "durable_job_page_not_claimable", "durable_job_claim_sequence_mismatch",
 })
 _INTENT_MISMATCH = frozenset({"dispatch_intent_mismatch", "dispatch_reserve_receipt_mismatch"})
@@ -252,7 +252,7 @@ class ResultEvidence:
             raise CoordinationError("result_evidence_size_limit")
         return raw
 
-    def write(self, attempt, epoch, result, outcome, proof, settlement=None):
+    def write(self, attempt, epoch, result, outcome, proof, settlement=None, *, validate=None):
         """Idempotent no-overwrite publication (v1 legacy, v2 job-managed)."""
         self._verify()
         version = 2 if (settlement is not None or result is None) else 1
@@ -262,11 +262,17 @@ class ResultEvidence:
         if version == 2:
             payload["settlement"] = settlement
         envelope = self._payload_bytes(payload)
+        self._validate_payload(envelope, attempt.attempt_id)
+        if validate is not None:
+            validate(payload)
         final = self.path(attempt.attempt_id)
         pending = final.with_suffix(".pending")
         if final.exists():
             if self._read_raw(final) != envelope:
                 raise CoordinationError("result_evidence_conflict")
+            final_payload = self._validate_payload(self._read_raw(final), attempt.attempt_id)
+            if validate is not None:
+                validate(final_payload)
             if pending.exists():
                 if self._read_raw(pending) != envelope:
                     raise CoordinationError("result_evidence_conflict")
@@ -292,15 +298,33 @@ class ResultEvidence:
             if self._read_raw(final) != envelope:
                 raise CoordinationError("result_evidence_conflict") from None
         self._sync_directory()
+        # A successful link is not a verified receipt for the final artifact.
+        self._verify()
+        final_raw = self._read_raw(final)
+        final_payload = self._validate_payload(final_raw, attempt.attempt_id)
+        if final_raw != envelope:
+            raise CoordinationError("result_evidence_conflict")
+        if validate is not None:
+            validate(final_payload)
         pending.unlink()
         self._sync_directory()
 
     def read(self, attempt_id):
         self._verify()
         path = self.path(attempt_id)
-        if not path.exists():
+        if not os.path.lexists(path):
             return None
         return self._validate_payload(self._read_raw(path), attempt_id)
+
+    def inspect(self, attempt_id):
+        """Keep absence distinct from corrupt storage or unresolved publication."""
+        try:
+            payload = self.read(attempt_id)
+            if os.path.lexists(self.path(attempt_id).with_suffix(".pending")):
+                return "pending_unresolved", payload
+            return ("missing" if payload is None else "valid"), payload
+        except (CoordinationError, OSError):
+            return "invalid", None
 
     def _validate_payload(self, raw, attempt_id):
         try:
@@ -334,11 +358,56 @@ class ResultEvidence:
                                                  "response_sha256", "result_sha256", "pricing_sha256"}
                     or type(payload["owner_epoch"]) is not int or payload["owner_epoch"] < 1):
                 raise ValueError
+            self._validate_contents(payload)
             return payload
         except (ValueError, TypeError, KeyError, RecursionError):
             raise CoordinationError("result_evidence_invalid") from None
 
-    def recover_publication(self):
+    @staticmethod
+    def _validate_contents(payload):
+        """Validate financial proof semantics, independently of the envelope hash."""
+        from .orchestration import AdapterPageResult, TokenUsage
+        raw = dict(payload["attempt"])
+        raw["binding"] = Binding(**{**raw["binding"],
+                                    "quota_scope_ids": tuple(raw["binding"]["quota_scope_ids"])})
+        raw["quota_revisions"] = tuple(tuple(pair) for pair in raw["quota_revisions"])
+        attempt, outcome = Attempt(**raw), Outcome(**payload["outcome"])
+        proof = payload["proof"]
+        if (canonical(asdict(attempt)) != canonical(payload["attempt"])
+                or outcome.operation_id != uuid5(UUID(attempt.attempt_id), "settlement").hex
+                or outcome.attempt_id != attempt.attempt_id
+                or outcome.request_digest != attempt.request_digest
+                or outcome.state != "terminal" or proof["state"] != "terminal"
+                or proof["attempt"] != attempt.attempt_id
+                or fingerprint(proof) != outcome.evidence_digest
+                or type(proof["status"]) is not int or not 100 <= proof["status"] < 500):
+            raise ValueError
+        digest(proof["response_sha256"])
+        digest(proof["pricing_sha256"])
+        if proof["usage"] is not None:
+            usage = TokenUsage.model_validate(proof["usage"])
+            if canonical(usage.model_dump(mode="json")) != canonical(proof["usage"]):
+                raise ValueError
+        result = payload["result"]
+        if result is not None:
+            parsed = AdapterPageResult.model_validate(result)
+            usage = parsed.usage.model_dump(mode="json") if parsed.usage is not None else None
+            if (canonical(parsed.model_dump(mode="json")) != canonical(result)
+                    or parsed.extraction.page_number != attempt.page_number
+                    or parsed.http_status != proof["status"] or usage != proof["usage"]
+                    or fingerprint(result) != proof["result_sha256"]):
+                raise ValueError
+        else:
+            parsed = None
+            if proof["result_sha256"] is not None:
+                raise ValueError
+        if payload["version"] == 2:
+            projection = DurableDispatcher._page_projection(parsed, outcome)
+            if payload["settlement"] != {"page_state": projection.state,
+                    "safe_code": projection.safe_code, "result_bytes": projection.result_bytes}:
+                raise ValueError
+
+    def recover_publication(self, *, validate=None):
         """Promote only validated pending files; never settle or index pending."""
         self._verify()
         published, conflicts = [], []
@@ -348,7 +417,9 @@ class ResultEvidence:
             attempt_id = pending.name[:-len(".pending")]
             try:
                 raw = self._read_raw(pending)
-                self._validate_payload(raw, attempt_id)
+                payload = self._validate_payload(raw, attempt_id)
+                if validate is not None:
+                    validate(payload)
                 final = self.path(attempt_id)
                 if final.exists():
                     if self._read_raw(final) != raw:
@@ -361,7 +432,12 @@ class ResultEvidence:
                             raise CoordinationError("result_evidence_conflict") from None
                     self._sync_directory()
                 # Independently re-read and validate the immutable final path.
-                self._validate_payload(self._read_raw(final), attempt_id)
+                final_raw = self._read_raw(final)
+                final_payload = self._validate_payload(final_raw, attempt_id)
+                if final_raw != raw:
+                    raise CoordinationError("result_evidence_conflict")
+                if validate is not None:
+                    validate(final_payload)
                 pending.unlink()
                 self._sync_directory()
                 published.append(attempt_id)
@@ -422,17 +498,25 @@ class DurableDispatcher:
         """
         if not self.job_managed:
             raise CoordinationError("job_managed_required")
+        self._admission_open = False
         adoption = self.ledger.adopt_job_owner_epochs(self._owner)
-        published, conflicts = self.evidence.recover_publication()
+        published, conflicts = self.evidence.recover_publication(
+            validate=self._validate_startup_publication)
         recovery = self.ledger.recover_unsettled(self._owner, evidence=self.evidence)
         barrier = self.ledger.startup_barrier(self._owner)
         clean = (adoption.clean and recovery.clean and not conflicts
                  and not barrier["unauthorized"] and not barrier["unsettled"]
-                 and not barrier["stale_claims"])
+                 and not barrier["stale_claims"] and not barrier["future_epochs"])
         self._admission_open = clean
         return {"adoption": adoption, "published": published,
                 "publication_conflicts": conflicts, "recovery": recovery,
                 "barrier": barrier, "admission_open": clean}
+
+    def _validate_startup_publication(self, payload):
+        if payload.get("version") == 1:
+            self.ledger.validate_legacy_evidence(self._owner, payload)
+        else:
+            self.ledger.validate_job_evidence(self._owner, payload)
 
     def __reduce__(self):
         raise TypeError("durable_dispatcher_is_process_bound")
@@ -504,6 +588,15 @@ class DurableDispatcher:
             raise CoordinationError("generation_conflict")
         with self._condition:
             self._registered.add(client)
+
+    def _detach_idle(self, client):
+        """Release an internal worker's registration after its batch drained."""
+        with self._condition:
+            if self._calls:
+                raise CoordinationError("dispatcher_calls_inflight")
+            self._registered.discard(client)
+            self._pricing.pop(client, None)
+            self._clients.pop(client, None)
 
     def settle_saved_evidence(self, attempt_id, historical_context):
         """Settle one already-authorized attempt without a client, permit or POST.
@@ -595,9 +688,14 @@ class DurableDispatcher:
             raise CoordinationError("dispatcher_unavailable")
         self._owner._check(self.ledger)
 
+    def _check_admission(self):
+        if self.job_managed and not self._admission_open:
+            raise CoordinationError("startup_admission_closed")
+
     def call(self, client, page, body_digest, estimate, *, job_claim=None):
         with self._condition:
             self._check()
+            self._check_admission()
             if client not in self._registered:
                 raise CoordinationError("durable_run_not_registered")
             caller, grant = self._clients[client]
@@ -649,6 +747,7 @@ class DurableDispatcher:
     def prepare(self, client, call, url, body, headers):
         """Internal transport caller only. Replaying reserve never mints a permit."""
         self._check()
+        self._check_admission()
         item = self._request(client, call, url, body, headers)
         call.attempt = item
         try:
@@ -711,6 +810,7 @@ class DurableDispatcher:
                 raise CoordinationError("dispatch_permit_consumed")
             permit._used = True
             self._check()
+            self._check_admission()
             if (call.permit is not permit or permit.epoch != self._owner.epoch
                     or self._request(client, call, url, body, headers) != permit.attempt):
                 raise CoordinationError("dispatch_request_mismatch")
@@ -814,8 +914,13 @@ class DurableDispatcher:
             settlement = (None if projection is None else {
                 "page_state": projection.state, "safe_code": projection.safe_code,
                 "result_bytes": projection.result_bytes})
-            self.evidence.write(call.attempt, self._owner.epoch, result, outcome, proof,
-                                settlement)
+            if claim is None:
+                # Keep the legacy B2 writer invocation compatible, including
+                # existing crash/fsync instrumentation around that seam.
+                self.evidence.write(call.attempt, self._owner.epoch, result, outcome, proof, settlement)
+            else:
+                self.evidence.write(call.attempt, self._owner.epoch, result, outcome, proof,
+                    settlement, validate=lambda payload: self.ledger.validate_job_evidence(self._owner, payload))
         if claim is None:
             self.ledger.record_outcome(self._owner, outcome)
         else:

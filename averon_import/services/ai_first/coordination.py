@@ -547,23 +547,30 @@ class CoordinationLedger:
     def register_run(self, owner, operation_id: str, run: Run):
         if type(run) is not Run:
             raise CoordinationError("invalid_run")
-        payload = asdict(run)
         with self._transaction(owner) as (connection, stamp, _):
-            replay = self._replay(connection, operation_id, "run", payload)
-            if replay is not None:
-                return replay
-            old = connection.execute("SELECT generation FROM documents WHERE tenant_id=? AND document_id=?",
-                                     (run.tenant_id, run.document_id)).fetchone()
-            if old is not None and run.generation <= old[0]:
-                raise CoordinationError("generation_conflict")
-            connection.execute("INSERT INTO documents VALUES(?,?,?,?) ON CONFLICT(tenant_id,document_id)"
-                               " DO UPDATE SET generation=excluded.generation,active_run_id=excluded.active_run_id",
-                               (run.tenant_id, run.document_id, run.generation, run.run_id))
-            connection.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?)", (
-                run.run_id, run.tenant_id, run.document_id, run.generation,
-                run.budget_units, run.request_cap, canonical(payload),
-            ))
-            return self._receipt(connection, owner, stamp, operation_id, "run", payload, {"run_id": run.run_id})
+            return self._register_run_tx(connection, owner, stamp, operation_id, run)
+
+    @classmethod
+    def _register_run_tx(cls, connection, owner, stamp, operation_id: str, run: Run):
+        """Register a B1 run in a caller-owned, owner-fenced transaction."""
+        if type(run) is not Run:
+            raise CoordinationError("invalid_run")
+        payload = asdict(run)
+        replay = cls._replay(connection, operation_id, "run", payload)
+        if replay is not None:
+            return replay
+        old = connection.execute("SELECT generation FROM documents WHERE tenant_id=? AND document_id=?",
+                                 (run.tenant_id, run.document_id)).fetchone()
+        if old is not None and run.generation <= old[0]:
+            raise CoordinationError("generation_conflict")
+        connection.execute("INSERT INTO documents VALUES(?,?,?,?) ON CONFLICT(tenant_id,document_id)"
+                           " DO UPDATE SET generation=excluded.generation,active_run_id=excluded.active_run_id",
+                           (run.tenant_id, run.document_id, run.generation, run.run_id))
+        connection.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?)", (
+            run.run_id, run.tenant_id, run.document_id, run.generation,
+            run.budget_units, run.request_cap, canonical(payload),
+        ))
+        return cls._receipt(connection, owner, stamp, operation_id, "run", payload, {"run_id": run.run_id})
 
     @staticmethod
     def _liability(connection, column, identity):
@@ -1205,9 +1212,9 @@ class CoordinationLedger:
         return "failed"
 
     @classmethod
-    def _rollup_job(cls, connection, job_id):
+    def _rollup_job(cls, connection, job_id, *, terminal_integrity=False):
         """Recompute the job projection from the transaction snapshot."""
-        job = connection.execute("SELECT state,revision FROM durable_jobs WHERE job_id=?",
+        job = connection.execute("SELECT state,revision,finished_at FROM durable_jobs WHERE job_id=?",
                                  (job_id,)).fetchone()
         if job is None:
             raise CoordinationError("durable_job_not_found")
@@ -1238,6 +1245,11 @@ class CoordinationLedger:
         current = job["state"]
         if unknown:
             target = "blocked"
+        elif terminal_integrity and current in ("completed", "completed_with_errors"):
+            # Recovery may remove an unsupported success, never reopen work or
+            # upgrade a terminal job. Its original completion time is history.
+            derived = cls._terminal_target(states)
+            target = current if derived == "completed" else derived
         elif current in ("completed", "completed_with_errors", "cancelled", "failed"):
             target = current
         elif current == "cancelling":
@@ -1257,11 +1269,16 @@ class CoordinationLedger:
             else:
                 target = cls._terminal_target(states)
         if target != current:
-            finished = (_now_iso() if target in
+            finished = (job["finished_at"] if terminal_integrity and current in
+                        ("completed", "completed_with_errors", "cancelled", "failed") else
+                        _now_iso() if target in
                         ("completed", "completed_with_errors", "cancelled", "failed") else None)
-            connection.execute(
+            changed = connection.execute(
                 "UPDATE durable_jobs SET state=?,revision=revision+1,updated_at=?,finished_at=?"
-                " WHERE job_id=?", (target, _now_iso(), finished, job_id))
+                " WHERE job_id=? AND state=? AND revision=?",
+                (target, _now_iso(), finished, job_id, current, job["revision"])).rowcount
+            if changed != 1:
+                raise CoordinationError("recovery_state_conflict")
         return target
 
     @staticmethod
@@ -1299,32 +1316,37 @@ class CoordinationLedger:
         from .durable_job_contracts import AdoptionReport
         integer(batch_size, minimum=1)
         adopted, quarantined = [], []
-        with self._transaction(owner) as (connection, _stamp, _meta):
-            rows = connection.execute(
+        cursor = ""
+        while True:
+            with self._transaction(owner) as (connection, _stamp, _meta):
+                rows = connection.execute(
                 "SELECT j.job_id,j.revision,j.authorized_owner_epoch,j.run_id,j.generation,"
                 "j.execution_state,d.active_run_id,d.generation AS current_generation"
                 " FROM durable_jobs j JOIN documents d USING(tenant_id,document_id)"
                 " WHERE j.state='running' AND (j.authorized_owner_epoch IS NULL"
-                " OR j.authorized_owner_epoch<?) ORDER BY j.job_id LIMIT ?",
-                (owner.epoch, batch_size)).fetchall()
-            for row in rows:
-                if (row["authorized_owner_epoch"] is None
-                        or row["authorized_owner_epoch"] >= owner.epoch
-                        or row["execution_state"] != "ready"
-                        or row["active_run_id"] != row["run_id"]
-                        or row["current_generation"] != row["generation"]):
-                    quarantined.append((row["job_id"], "job_adoption_integrity"))
-                    continue
-                changed = connection.execute(
+                " OR j.authorized_owner_epoch!=?) AND j.job_id>? ORDER BY j.job_id LIMIT ?",
+                (owner.epoch, cursor, batch_size)).fetchall()
+                if not rows:
+                    break
+                for row in rows:
+                    cursor = row["job_id"]
+                    if (row["authorized_owner_epoch"] is None
+                            or row["authorized_owner_epoch"] >= owner.epoch
+                            or row["execution_state"] != "ready"
+                            or row["active_run_id"] != row["run_id"]
+                            or row["current_generation"] != row["generation"]):
+                        quarantined.append((row["job_id"], "job_adoption_integrity"))
+                        continue
+                    changed = connection.execute(
                     "UPDATE durable_jobs SET authorized_owner_epoch=?,revision=revision+1,updated_at=?"
                     " WHERE job_id=? AND state='running' AND revision=?"
                     " AND authorized_owner_epoch=?",
                     (owner.epoch, _now_iso(), row["job_id"], row["revision"],
                      row["authorized_owner_epoch"])).rowcount
-                if changed == 1:
-                    adopted.append(row["job_id"])
-                else:
-                    quarantined.append((row["job_id"], "job_adoption_stale"))
+                    if changed == 1:
+                        adopted.append(row["job_id"])
+                    else:
+                        quarantined.append((row["job_id"], "job_adoption_stale"))
         return AdoptionReport(tuple(adopted), tuple(quarantined))
 
     def verify_registered_run(self, owner, run: Run):
@@ -1411,32 +1433,20 @@ class CoordinationLedger:
 
     def _record_job_outcome_tx(self, connection, owner, stamp, outcome, claim, page, generation):
         from .durable_job_contracts import PageOutcomeProjection
+        if outcome.operation_id != _settlement_operation_id(outcome.attempt_id):
+            raise CoordinationError("operation_conflict")
         existing = connection.execute(
-            "SELECT kind,request_json,result_json FROM operations WHERE operation_id=?",
+            "SELECT * FROM operations WHERE operation_id=?",
             (outcome.operation_id,)).fetchone()
-        if existing is not None:
-            if existing["kind"] != "outcome":
-                raise CoordinationError("operation_conflict")
-            try:
-                saved = json.loads(existing["request_json"])
-            except (TypeError, ValueError):
-                raise CoordinationError("historical_outcome_conflict") from None
-            if (saved.get("attempt_id") != outcome.attempt_id
-                    or saved.get("request_digest") != outcome.request_digest
-                    or saved.get("resulting_attempt_state") != outcome.state
-                    or saved.get("proof_or_evidence_digest") != outcome.evidence_digest
-                    or saved.get("expected_attempt_state") != "intent"):
-                raise CoordinationError("historical_outcome_conflict")
-            return json.loads(existing["result_json"])
         attempt = connection.execute("SELECT * FROM attempts WHERE attempt_id=?",
                                      (outcome.attempt_id,)).fetchone()
         if attempt is None or attempt["request_digest"] != outcome.request_digest:
             raise CoordinationError("evidence_mismatch")
-        if attempt["state"] in ("terminal", "not_sent"):
+        if existing is None and attempt["state"] in ("terminal", "not_sent", "unknown"):
             raise CoordinationError("outcome_conflict")
         page_row = connection.execute(
             "SELECT p.*,j.state AS job_state,j.cancel_revision AS job_cancel_revision,"
-            "j.generation AS job_generation FROM durable_job_pages p"
+            "j.generation AS job_generation,j.tenant_id,j.owner_id,j.document_id FROM durable_job_pages p"
             " JOIN durable_jobs j USING(job_id) WHERE p.job_id=? AND p.page_number=?",
             (claim.job_id, claim.page_number)).fetchone()
         if page_row is None:
@@ -1449,38 +1459,72 @@ class CoordinationLedger:
             raise CoordinationError("job_dispatch_claim_stale")
         if generation is not None and page_row["job_generation"] != generation:
             raise CoordinationError("job_dispatch_claim_stale")
+        if ((claim.tenant_id, claim.owner_id, claim.document_id, claim.generation,
+             claim.owner_epoch, claim.run_id, claim.page_number, claim.claim_seq, claim.candidate_attempt_id)
+                != (page_row["tenant_id"], page_row["owner_id"], page_row["document_id"],
+                    page_row["job_generation"], attempt["owner_epoch"], attempt["run_id"],
+                    attempt["page_number"], attempt["claim_seq"], outcome.attempt_id)):
+            raise CoordinationError("job_dispatch_claim_stale")
         prior_state = attempt["state"]
+        reserve, related_outcome = self._legacy_receipts(connection, attempt)
+        if related_outcome is not None and (existing is None
+                or related_outcome["operation_id"] != outcome.operation_id):
+            raise CoordinationError("historical_outcome_conflict")
+        if not self._receipt_matches(reserve, "reserve", attempt, None):
+            raise CoordinationError("dispatch_reserve_receipt_mismatch")
         reserve_cancel_revision = self._reserve_claim_cancel_revision(
             connection, attempt["operation_id"])
         if reserve_cancel_revision is None:
             reserve_cancel_revision = claim.cancel_revision
+        if claim.cancel_revision != reserve_cancel_revision:
+            raise CoordinationError("job_dispatch_claim_stale")
         if outcome.state == "not_sent":
-            if prior_state != "intent" or page_row["state"] not in (
-                    "intent", "claimed", "failed", "cancelled"):
+            if existing is None and (prior_state != "intent" or page_row["state"] not in (
+                    "intent", "claimed", "failed", "cancelled")):
                 raise CoordinationError("not_sent_unproven")
             cancel_won = (page_row["job_state"] in ("cancelling", "cancelled", "blocked")
                           and page_row["job_cancel_revision"] > reserve_cancel_revision)
+            if existing is not None:
+                cancel_won = page_row["state"] == "cancelled"
             projection = PageOutcomeProjection(
                 "cancelled" if cancel_won else "failed",
                 "cancelled_pre_gate" if cancel_won else "not_sent_pre_gate",
                 0, outcome.evidence_digest)
         elif outcome.state == "terminal":
-            if prior_state != "intent" or page is None:
+            if (existing is None and prior_state != "intent") or page is None:
                 raise CoordinationError("outcome_conflict")
-            if page_row["state"] not in ("send_committed", "settlement_pending"):
+            if page.state not in ("completed", "incomplete", "failed"):
+                raise CoordinationError("invalid_page_projection")
+            if existing is None and page_row["state"] not in ("send_committed", "settlement_pending"):
                 raise CoordinationError("job_dispatch_claim_stale")
             projection = page
         elif outcome.state == "unknown":
-            if prior_state not in ("intent", "unknown"):
+            if existing is None and prior_state != "intent":
                 raise CoordinationError("outcome_conflict")
-            if page is None:
-                projection = None
-            else:
-                if page_row["state"] not in ("send_committed", "unknown_outcome", "blocked"):
-                    raise CoordinationError("job_dispatch_claim_stale")
-                projection = page
+            if existing is None and page_row["state"] not in (
+                    "send_committed", "settlement_pending"):
+                # B1 intent alone does not prove that the atomic send gate won.
+                # A new unknown settlement is legal only after the durable page
+                # projection records that gate; exact immutable receipt replay
+                # remains read-only and is validated below.
+                raise CoordinationError("unknown_outcome_unproven")
+            projection = PageOutcomeProjection("unknown_outcome", "dispatch_unknown", 0,
+                                               outcome.evidence_digest)
+            if page is not None and page != projection:
+                raise CoordinationError("invalid_page_projection")
         else:
             raise CoordinationError("invalid_outcome")
+        if projection.evidence_digest != outcome.evidence_digest:
+            raise CoordinationError("evidence_mismatch")
+        payload = self._settlement_payload(attempt, page_row, outcome, projection,
+                                           reserve_cancel_revision)
+        if existing is not None:
+            if (not self._receipt_matches(existing, "outcome", attempt, outcome.state)
+                    or existing["request_json"] != canonical(payload)
+                    or existing["request_digest"] != fingerprint(payload)
+                    or attempt["actual_units"] != outcome.actual_units):
+                raise CoordinationError("historical_outcome_conflict")
+            return json.loads(existing["result_json"])
         if outcome.state == "unknown":
             self._block_attempt(connection, outcome.attempt_id)
             connection.execute(
@@ -1510,30 +1554,35 @@ class CoordinationLedger:
             if changed != 1:
                 raise CoordinationError("job_dispatch_claim_stale")
         job_state = self._rollup_job(connection, claim.job_id)
-        payload = {
-            "version": 1,
-            "operation_id": outcome.operation_id,
-            "attempt_id": outcome.attempt_id,
-            "run_id": claim.run_id,
-            "job_id": claim.job_id,
-            "generation": generation if generation is not None else page_row["job_generation"],
-            "page_number": claim.page_number,
-            "attempt_no": attempt["attempt_no"],
-            "claim_seq": claim.claim_seq,
-            "request_digest": outcome.request_digest,
-            "prior_owner_epoch": attempt["owner_epoch"],
-            "expected_attempt_state": prior_state,
-            "resulting_attempt_state": outcome.state,
-            "claim_cancel_revision": reserve_cancel_revision,
-            "proof_or_evidence_digest": outcome.evidence_digest,
-            "page_projection": None if projection is None else {
-                "state": projection.state, "safe_code": projection.safe_code,
-                "result_bytes": projection.result_bytes},
-        }
         result = {"attempt_id": outcome.attempt_id, "state": outcome.state,
                   "job_state": job_state}
         return self._receipt(connection, owner, stamp, outcome.operation_id, "outcome",
                              payload, result)
+
+    @staticmethod
+    def _settlement_payload(attempt, page_row, outcome, projection, reserve_cancel_revision):
+        """One logical request shared by live settlement, recovery and replay."""
+        return {
+            "version": 1,
+            "operation_id": outcome.operation_id,
+            "attempt_id": outcome.attempt_id,
+            "run_id": attempt["run_id"],
+            "job_id": page_row["job_id"],
+            "generation": page_row["job_generation"],
+            "page_number": attempt["page_number"],
+            "attempt_no": attempt["attempt_no"],
+            "claim_seq": attempt["claim_seq"],
+            "request_digest": outcome.request_digest,
+            "prior_owner_epoch": attempt["owner_epoch"],
+            "expected_attempt_state": "intent",
+            "resulting_attempt_state": outcome.state,
+            "claim_cancel_revision": reserve_cancel_revision,
+            "proof_or_evidence_digest": outcome.evidence_digest,
+            "actual_units": outcome.actual_units,
+            "page_projection": None if projection is None else {
+                "state": projection.state, "safe_code": projection.safe_code,
+                "result_bytes": projection.result_bytes},
+        }
 
     def settle_pre_gate_not_sent(self, owner, *, attempt_id, claim, page_state="intent",
                                  proof=None):
@@ -1556,60 +1605,44 @@ class CoordinationLedger:
                 PageOutcomeProjection("failed", "not_sent_pre_gate", 0, proof), None)
 
     @staticmethod
-    def _claim_from_recovery_row(row, owner_epoch):
+    def _claim_from_recovery_row(row):
         from .durable_job_contracts import JobPageDispatchClaim
         return JobPageDispatchClaim(
             row["tenant_id"], row["owner_id"], row["document_id"], row["job_id"],
             row["run_id"], row["job_generation"], row["page_number"],
             row["candidate_attempt_id"], row["page_claim_seq"], row["page_revision"],
-            owner_epoch, row.get("claim_cancel_revision") or 0, None)
+            row["attempt_owner_epoch"], row.get("claim_cancel_revision") or 0, None)
 
     def _evidence_page_projection(self, payload):
-        from .durable_job_contracts import PageOutcomeProjection
-        settlement = payload.get("settlement")
-        result = payload.get("result")
-        result_bytes = 0
-        if result is not None:
-            result_bytes = len(canonical(result).encode("utf-8"))
-        if type(settlement) is dict:
-            state = settlement.get("page_state")
-            safe_code = settlement.get("safe_code")
-            if state not in ("completed", "incomplete", "failed"):
-                raise CoordinationError("result_evidence_invalid")
-            stored_bytes = settlement.get("result_bytes", result_bytes)
-            if type(stored_bytes) is not int or not 0 <= stored_bytes <= 16_000_000:
-                raise CoordinationError("result_evidence_invalid")
-            return PageOutcomeProjection(state, safe_code, stored_bytes,
-                                         payload["outcome"]["evidence_digest"])
-        status = None
-        if type(result) is dict:
-            extraction = result.get("extraction")
-            if type(extraction) is dict:
-                status = extraction.get("status")
-                safe_code = extraction.get("error_code")
-            else:
-                safe_code = None
-        else:
-            safe_code = None
-        if status in ("extracted", "no_specification"):
-            state = "completed"
-        elif status == "incomplete":
-            state = "incomplete"
-        elif status == "failed":
-            state = "failed"
-        else:
-            state = "failed"
-            safe_code = safe_code or "result_invalid"
-        return PageOutcomeProjection(state, safe_code, result_bytes,
-                                     payload["outcome"]["evidence_digest"])
+        from .durable_dispatch import DurableDispatcher
+        from .orchestration import AdapterPageResult
+        result = AdapterPageResult.model_validate(payload["result"]) if payload["result"] is not None else None
+        projection = DurableDispatcher._page_projection(result, Outcome(**payload["outcome"]))
+        if payload.get("version") == 2 and payload.get("settlement") != {
+                "page_state": projection.state, "safe_code": projection.safe_code,
+                "result_bytes": projection.result_bytes}:
+            raise CoordinationError("result_evidence_invalid")
+        return projection
 
-    def _legacy_receipts(self, connection, attempt):
+    def _legacy_receipts(self, connection, attempt, *, inspect_r30=False):
         reserve = connection.execute(
-            "SELECT kind,request_digest,request_json,result_json FROM operations"
+            "SELECT * FROM operations"
             " WHERE operation_id=?", (attempt["operation_id"],)).fetchone()
+        canonical_id = _settlement_operation_id(attempt["attempt_id"])
         outcome = connection.execute(
-            "SELECT kind,request_digest,request_json,result_json FROM operations"
-            " WHERE operation_id=?", (_settlement_operation_id(attempt["attempt_id"]),)).fetchone()
+            "SELECT * FROM operations WHERE operation_id=?", (canonical_id,)).fetchone()
+        if inspect_r30:
+            # R-30 needs to detect historical noncanonical outcome receipts.
+            # This JSON lookup intentionally remains recovery-only; ordinary
+            # settlement and publication use the indexed operation_id lookups.
+            extras = connection.execute(
+                "SELECT * FROM operations WHERE kind='outcome' AND operation_id<>? AND ("
+                "CASE WHEN json_valid(request_json) THEN json_extract(request_json,'$.attempt_id') END=? OR "
+                "CASE WHEN json_valid(result_json) THEN json_extract(result_json,'$.attempt_id') END=?)"
+                " ORDER BY operation_id",
+                (canonical_id, attempt["attempt_id"], attempt["attempt_id"])).fetchall()
+            if extras:
+                outcome = extras[0]
         return reserve, outcome
 
     @staticmethod
@@ -1619,22 +1652,191 @@ class CoordinationLedger:
         try:
             request = json.loads(receipt["request_json"])
             result = json.loads(receipt["result_json"])
-        except (TypeError, ValueError):
+            if (type(request) is not dict or type(result) is not dict
+                    or canonical(request) != receipt["request_json"]
+                    or canonical(result) != receipt["result_json"]
+                    or fingerprint(request) != receipt["request_digest"]):
+                return False
+            if kind == "reserve":
+                body = json.loads(attempt["body_json"])
+                raw = dict(body)
+                raw["binding"] = Binding(**{**raw["binding"],
+                    "quota_scope_ids": tuple(raw["binding"]["quota_scope_ids"])})
+                raw["quota_revisions"] = tuple(tuple(pair) for pair in raw["quota_revisions"])
+                parsed = Attempt(**raw)
+                expected = {"attempt_id": attempt["attempt_id"], "owner_epoch": attempt["owner_epoch"]}
+                if type(result.get("owner_epoch")) is not int:
+                    return False
+                extra = {"page_revision", "claim_seq", "claim_cancel_revision", "job_revision"}
+                if set(result) == set(expected) | extra:
+                    if (any(type(result[key]) is not int or result[key] < (0 if key == "claim_cancel_revision" else 1)
+                            for key in extra) or result["claim_seq"] != attempt["claim_seq"]):
+                        return False
+                    expected.update({key: result[key] for key in extra})
+                return (receipt["operation_id"] == attempt["operation_id"]
+                    and receipt["epoch"] == attempt["owner_epoch"]
+                    and request == body and canonical(asdict(parsed)) == attempt["body_json"]
+                    and all(getattr(parsed, key) == attempt[key] for key in
+                        ("attempt_id", "operation_id", "run_id", "page_number", "attempt_no",
+                         "claim_seq", "request_digest", "input_tokens", "output_tokens", "reserve_units",
+                         "billing_revision"))
+                    and parsed.binding.binding_id == attempt["binding_id"]
+                    and parsed.binding.revision == attempt["binding_revision"]
+                    and parsed.binding.billing_scope_id == attempt["billing_scope_id"]
+                    and result == expected)
+            operation_id = _settlement_operation_id(attempt["attempt_id"])
+            if (receipt["operation_id"] != operation_id or attempt["state"] != expected_state
+                    or result.get("attempt_id") != attempt["attempt_id"] or result.get("state") != expected_state):
+                return False
+            if "version" not in request:
+                expected = asdict(Outcome(operation_id, attempt["attempt_id"], attempt["request_digest"],
+                    attempt["evidence_digest"], expected_state, attempt["actual_units"]))
+                return request == expected and result == {"attempt_id": attempt["attempt_id"], "state": expected_state}
+            required = {"version", "operation_id", "attempt_id", "run_id", "job_id", "generation",
+                "page_number", "attempt_no", "claim_seq", "request_digest", "prior_owner_epoch",
+                "expected_attempt_state", "resulting_attempt_state", "claim_cancel_revision",
+                "proof_or_evidence_digest", "actual_units", "page_projection"}
+            from .durable_job_contracts import PageOutcomeProjection
+            projection = request.get("page_projection")
+            if type(projection) is not dict or set(projection) != {"state", "safe_code", "result_bytes"}:
+                return False
+            parsed_projection = PageOutcomeProjection(**projection)
+            if (type(request.get("generation")) is not int or request["generation"] < 1
+                    or type(request.get("claim_cancel_revision")) is not int or request["claim_cancel_revision"] < 0
+                    or (expected_state == "unknown" and (parsed_projection.state != "unknown_outcome"
+                        or result.get("job_state") != "blocked"))):
+                return False
+            return (set(request) == required and request["version"] == 1
+                and all(request[key] == attempt[key] for key in ("attempt_id", "run_id", "page_number",
+                    "attempt_no", "claim_seq", "request_digest", "actual_units"))
+                and request["operation_id"] == operation_id
+                and request["prior_owner_epoch"] == attempt["owner_epoch"]
+                and request["expected_attempt_state"] == "intent"
+                and request["resulting_attempt_state"] == expected_state
+                and request["proof_or_evidence_digest"] == attempt["evidence_digest"]
+                and set(result) == {"attempt_id", "state", "job_state"}
+                and result["job_state"] in ("running", "queued", "paused_restart", "cancelling",
+                    "cancelled", "completed", "completed_with_errors", "failed", "blocked"))
+        except (CoordinationError, KeyError, TypeError, ValueError):
             return False
-        if kind == "reserve":
-            return (request.get("attempt_id") == attempt["attempt_id"]
-                    and request.get("owner_epoch") == attempt["owner_epoch"]
-                    and result.get("attempt_id") == attempt["attempt_id"])
-        return (request.get("attempt_id") == attempt["attempt_id"]
-                and request.get("state") == expected_state
-                and result.get("attempt_id") == attempt["attempt_id"]
-                and result.get("state") == expected_state)
 
-    def _recover_one(self, connection, owner, stamp, row, final_payload, legacy_gate_proof):
+    def validate_job_evidence(self, owner, payload):
+        with self._transaction(owner) as (connection, _stamp, _meta):
+            self._validate_job_evidence_tx(connection, payload)
+
+    def validate_legacy_evidence(self, owner, payload):
+        """Bind a B2 v1 artifact to its immutable B1 attempt before publication.
+
+        This publication-only validator permits a shared B2/B3.4 evidence root.
+        It does not settle B1 and deliberately leaves B3.4 v2 validation on its
+        separate, stricter job-snapshot path.
+        """
+        from .durable_dispatch import ResultEvidence
+        from .orchestration import AdapterPageResult
+        if type(payload) is not dict or payload.get("version") != 1:
+            raise CoordinationError("result_evidence_invalid")
+        try:
+            ResultEvidence._validate_contents(payload)
+            attempt_id = payload["attempt"]["attempt_id"]
+            outcome = Outcome(**payload["outcome"])
+            result = AdapterPageResult.model_validate(payload["result"])
+            if canonical(result.model_dump(mode="json")) != canonical(payload["result"]):
+                raise ValueError
+        except (CoordinationError, KeyError, TypeError, ValueError, RecursionError):
+            raise CoordinationError("result_evidence_invalid") from None
+        with self._transaction(owner) as (connection, _stamp, _meta):
+            attempt = connection.execute("SELECT * FROM attempts WHERE attempt_id=?",
+                                         (attempt_id,)).fetchone()
+            run = connection.execute("SELECT body_json FROM runs WHERE run_id=?",
+                                     (payload["attempt"]["run_id"],)).fetchone()
+            try:
+                run_body = json.loads(run["body_json"]) if run is not None else None
+                source_digest = run_body["source_digest"]
+            except (KeyError, TypeError, ValueError):
+                source_digest = None
+            if (attempt is None or type(run_body) is not dict or type(source_digest) is not str
+                    or canonical(run_body) != run["body_json"]
+                    or canonical(payload["attempt"]) != attempt["body_json"]
+                    or payload["owner_epoch"] != attempt["owner_epoch"]
+                    or result.extraction.source_document_id != "pdf-sha256:" + source_digest
+                    or outcome.request_digest != attempt["request_digest"]
+                    or outcome.evidence_digest != fingerprint(payload["proof"])):
+                raise CoordinationError("result_evidence_identity_mismatch")
+            reserve, outcome_receipt = self._legacy_receipts(connection, attempt)
+            if not self._receipt_matches(reserve, "reserve", attempt, None):
+                raise CoordinationError("dispatch_reserve_receipt_mismatch")
+            if attempt["state"] == "terminal":
+                if (attempt["actual_units"] != outcome.actual_units
+                        or attempt["evidence_digest"] != outcome.evidence_digest
+                        or not self._receipt_matches(outcome_receipt, "outcome", attempt, "terminal")):
+                    raise CoordinationError("historical_outcome_conflict")
+            elif attempt["state"] in ("intent", "send_committed", "unknown"):
+                # A response may be durably published before B2 settles it, or
+                # arrive after B1 conservatively marked the attempt unknown.
+                # Publication is allowed; startup never performs that settlement.
+                if attempt["state"] == "unknown":
+                    if attempt["evidence_digest"] not in (None, outcome.evidence_digest):
+                        raise CoordinationError("historical_outcome_conflict")
+                    if outcome_receipt is not None:
+                        raise CoordinationError("historical_outcome_conflict")
+                elif outcome_receipt is not None:
+                    raise CoordinationError("historical_outcome_conflict")
+            else:
+                raise CoordinationError("historical_attempt_mismatch")
+
+    def _validate_job_evidence_tx(self, connection, payload):
+        from .durable_dispatch import ResultEvidence, usage_units, reserve_units
+        from .orchestration import OrchestrationConfig, AdapterPageResult, TokenUsage
+        try:
+            ResultEvidence._validate_contents(payload)
+            attempt = connection.execute("SELECT * FROM attempts WHERE attempt_id=?",
+                (payload["attempt"]["attempt_id"],)).fetchone()
+            snapshot = connection.execute("SELECT s.* FROM durable_job_snapshots s"
+                " JOIN durable_jobs j USING(snapshot_id) WHERE j.run_id=?",
+                (payload["attempt"]["run_id"],)).fetchone()
+            if attempt is None or snapshot is None:
+                raise ValueError
+            config = OrchestrationConfig.model_validate_json(snapshot["config_json"])
+            run = json.loads(snapshot["run_json"])
+            proof = payload["proof"]
+            usage = TokenUsage.model_validate(proof["usage"]) if proof["usage"] is not None else None
+            binding = json.loads(attempt["body_json"])["binding"]
+            parsed_binding = Binding(**{**binding, "quota_scope_ids": tuple(binding["quota_scope_ids"])})
+            from .durable_job_contracts import validate_snapshot
+            run_record = connection.execute("SELECT body_json FROM runs WHERE run_id=?", (attempt["run_id"],)).fetchone()
+            _, _, _, pricing_digest, snapshot_digest = validate_snapshot(Run(**run), config, parsed_binding)
+            if (canonical(payload["attempt"]) != attempt["body_json"]
+                    or payload["owner_epoch"] != attempt["owner_epoch"]
+                    or run_record is None or run_record["body_json"] != snapshot["run_json"]
+                    or canonical(binding) != snapshot["binding_json"]
+                    or snapshot["pricing_digest"] != pricing_digest or snapshot["snapshot_digest"] != snapshot_digest
+                    or fingerprint({"orchestration": config.model_dump(mode="json"),
+                        "binding_digest": parsed_binding.fingerprint}) != run["config_digest"]
+                    or fingerprint(config.pricing.model_dump(mode="json")) != proof["pricing_sha256"]
+                    or usage_units(config.pricing, usage) != payload["outcome"]["actual_units"]
+                    or reserve_units(config.pricing, attempt["input_tokens"], attempt["output_tokens"])
+                        != attempt["reserve_units"]):
+                raise ValueError
+            if payload["result"] is not None:
+                result = AdapterPageResult.model_validate(payload["result"])
+                if result.extraction.source_document_id != "pdf-sha256:" + run["source_digest"]:
+                    raise ValueError
+            if attempt["state"] in ("terminal", "not_sent") and (
+                    attempt["state"] != "terminal" or attempt["actual_units"] != payload["outcome"]["actual_units"]
+                    or attempt["evidence_digest"] != payload["outcome"]["evidence_digest"]):
+                raise ValueError
+        except (CoordinationError, KeyError, TypeError, ValueError):
+            raise CoordinationError("result_evidence_identity_mismatch") from None
+
+    def _recover_one(self, connection, owner, stamp, row, final_payload, legacy_gate_proof,
+                     evidence_state=None, legacy_cancel_proof=None):
         from .durable_job_contracts import PageOutcomeProjection
         job_id, page = row["job_id"], row["page_number"]
         page_state, attempt_state = row["page_state"], row["attempt_state"]
         attempt_id = row["attempt_id"] or row["page_attempt_id"]
+        if any(epoch is not None and epoch > owner.epoch for epoch in
+               (row["page_owner_epoch"], row["attempt_owner_epoch"], row.get("job_owner_epoch"))):
+            return "quarantine", "job_adoption_integrity"
         if attempt_id is None:
             if page_state == "claimed":
                 if (row["page_owner_epoch"] is not None
@@ -1650,15 +1852,72 @@ class CoordinationLedger:
                     return "quarantine", "recovery_state_conflict"
             return "noop", None
         if attempt_state is None:
-            return "quarantine", "recovery_state_conflict"
+            return self._block_legacy_page(connection, row, "recovery_state_conflict", attach_identity=False)
         if (attempt_id != row["candidate_attempt_id"]
                 or row["page_attempt_id"] not in (None, attempt_id)):
-            return "quarantine", "recovery_identity_conflict"
+            if attempt_state == "intent":
+                return self._quarantine_unknown(connection, row, "recovery_identity_conflict", attach_identity=False)
+            return self._block_legacy_page(connection, row, "recovery_identity_conflict", attach_identity=False)
         claim_cancel = self._reserve_claim_cancel_revision(connection, row["operation_id"])
         row["claim_cancel_revision"] = claim_cancel
-        claim = self._claim_from_recovery_row(row, owner.epoch)
+        claim = self._claim_from_recovery_row(row)
         attempt = connection.execute("SELECT * FROM attempts WHERE attempt_id=?",
                                      (attempt_id,)).fetchone()
+        reserve, outcome_receipt = self._legacy_receipts(
+            connection, attempt, inspect_r30=(attempt_state == "unknown"))
+        from .durable_job_store import _PAGE_NAMESPACE
+        run = connection.execute("SELECT * FROM runs WHERE run_id=?", (row["run_id"],)).fetchone()
+        if (run is None or (run["tenant_id"], run["document_id"], run["generation"])
+                != (row["tenant_id"], row["document_id"], row["job_generation"])
+                or attempt_id != uuid5(_PAGE_NAMESPACE, f'{row["run_id"]}:{page}:1').hex
+                or (row["page_claim_seq"], row["page_owner_epoch"])
+                != (attempt["claim_seq"], attempt["owner_epoch"])
+                or not self._receipt_matches(reserve, "reserve", attempt, None)):
+            if attempt_state == "intent":
+                return self._quarantine_unknown(connection, row, "recovery_receipt_conflict", attach_identity=False)
+            return self._block_legacy_page(connection, row, "recovery_receipt_conflict", attach_identity=False)
+        if attempt_state == "unknown" and page_state in ("unknown_outcome", "blocked"):
+            # Late artifacts, even corrupt ones, are B6 input. Stable quarantine
+            # must never rewrite a projection, its safe code or its timestamps.
+            if not self._r30_unknown_receipt_matches(row, attempt, outcome_receipt):
+                return "quarantine", "recovery_receipt_conflict"
+            self._rollup_job(connection, job_id)
+            return "noop", None
+        if attempt_state == "terminal" and page_state in ("completed", "incomplete", "failed"):
+            return self._recover_terminal_page(connection, row, attempt, outcome_receipt,
+                                               final_payload, evidence_state)
+        if evidence_state in ("invalid", "pending_unresolved"):
+            if attempt_state == "intent":
+                return self._quarantine_unknown(connection, row, "recovery_evidence_conflict")
+            return self._block_legacy_page(connection, row, "recovery_evidence_conflict")
+        if final_payload is not None:
+            try:
+                self._validate_job_evidence_tx(connection, final_payload)
+            except CoordinationError:
+                if attempt_state == "intent":
+                    return self._quarantine_unknown(connection, row, "recovery_evidence_conflict")
+                return self._block_legacy_page(connection, row, "recovery_evidence_conflict")
+        if attempt_state in ("terminal", "not_sent"):
+            if not self._receipt_matches(outcome_receipt, "outcome", attempt, attempt_state):
+                return self._block_legacy_page(connection, row, "recovery_receipt_conflict")
+            saved = json.loads(outcome_receipt["request_json"])
+            if "version" in saved and (saved["job_id"] != job_id
+                    or saved["generation"] != row["job_generation"]
+                    or saved["claim_cancel_revision"] != claim_cancel):
+                return self._block_legacy_page(connection, row, "recovery_receipt_conflict")
+            if "version" in saved:
+                projection = (self._evidence_page_projection(final_payload) if final_payload is not None
+                    else PageOutcomeProjection(**saved["page_projection"], evidence_digest=attempt["evidence_digest"]))
+                if attempt_state == "not_sent" and (projection.state not in ("failed", "cancelled")
+                        or projection.result_bytes != 0 or projection.safe_code !=
+                        ("cancelled_pre_gate" if projection.state == "cancelled" else "not_sent_pre_gate")):
+                    return self._block_legacy_page(connection, row, "recovery_receipt_conflict")
+                expected = self._settlement_payload(attempt,
+                    {"job_id": job_id, "job_generation": row["job_generation"]},
+                    Outcome(_settlement_operation_id(attempt_id), attempt_id, attempt["request_digest"],
+                        attempt["evidence_digest"], attempt_state, attempt["actual_units"]), projection, claim_cancel)
+                if canonical(expected) != outcome_receipt["request_json"]:
+                    return self._block_legacy_page(connection, row, "recovery_receipt_conflict")
         if attempt_state == "intent":
             if page_state == "intent":
                 if final_payload is not None:
@@ -1679,22 +1938,6 @@ class CoordinationLedger:
                 return self._quarantine_unknown(connection, row, "recovery_state_conflict")
             return "quarantine", "recovery_state_conflict"
         if attempt_state == "terminal":
-            if page_state in ("completed", "incomplete"):
-                if payload is None:
-                    # R-10: a success projection without reconstructible final
-                    # evidence is downgraded, never trusted.
-                    changed = connection.execute(
-                        "UPDATE durable_job_pages SET state='failed',safe_code='evidence_missing',"
-                        "revision=revision+1 WHERE job_id=? AND page_number=? AND state=?"
-                        " AND revision=?", (job_id, page, page_state,
-                                            row["page_revision"])).rowcount
-                    if changed != 1:
-                        return "quarantine", "recovery_state_conflict"
-                self._rollup_job(connection, job_id)
-                return "repaired", None
-            if page_state == "failed":
-                self._rollup_job(connection, job_id)
-                return "repaired", None
             if page_state == "send_committed":
                 return self._repair_legacy_terminal(connection, row, attempt, final_payload)
             if page_state in ("unknown_outcome", "blocked"):
@@ -1705,15 +1948,21 @@ class CoordinationLedger:
                 return "noop", None
             if page_state == "cancelled":
                 if row["page_attempt_id"] is None:
-                    return self._repair_legacy_cancelled(connection, row, attempt)
+                    if final_payload is not None:
+                        return self._block_legacy_page(connection, row, "recovery_evidence_conflict")
+                    return self._repair_legacy_cancelled(connection, row, attempt, legacy_cancel_proof)
                 return "noop", None
             if page_state == "claimed":
                 return self._repair_legacy_claimed_not_sent(connection, row, attempt,
                                                             final_payload)
             return "quarantine", "recovery_state_conflict"
         if attempt_state == "unknown":
+            if outcome_receipt is not None and not self._receipt_matches(
+                    outcome_receipt, "outcome", attempt, "unknown"):
+                return self._block_legacy_page(connection, row, "recovery_receipt_conflict",
+                                               attach_identity=False)
             if page_state == "claimed":
-                return self._repair_legacy_unknown(connection, row, attempt)
+                return self._repair_legacy_unknown(connection, row, attempt, outcome_receipt)
             if page_state == "send_committed":
                 changed = connection.execute(
                     "UPDATE durable_job_pages SET state='unknown_outcome',safe_code='dispatch_unknown',"
@@ -1728,6 +1977,68 @@ class CoordinationLedger:
                 return "noop", None
             return "quarantine", "recovery_state_conflict"
         return "quarantine", "recovery_state_conflict"
+
+    def _set_terminal_page_projection(self, connection, row, projection):
+        """Projection-only integrity CAS; never touch B1 or settlement receipts."""
+        before = (row["page_state"], row["page_safe_code"], row["page_result_bytes"],
+                  row["page_evidence_digest"])
+        after = (projection.state, projection.safe_code, projection.result_bytes,
+                 projection.evidence_digest)
+        changed = before != after
+        if changed:
+            updated = connection.execute(
+                "UPDATE durable_job_pages SET state=?,safe_code=?,result_bytes=?,evidence_digest=?,"
+                "revision=revision+1 WHERE job_id=? AND page_number=? AND run_id=?"
+                " AND attempt_id IS ? AND state=? AND revision=?",
+                (*after, row["job_id"], row["page_number"], row["run_id"],
+                 row["page_attempt_id"], row["page_state"], row["page_revision"])).rowcount
+            if updated != 1:
+                raise CoordinationError("recovery_state_conflict")
+        target = self._rollup_job(connection, row["job_id"], terminal_integrity=True)
+        return changed or target != row["job_state"]
+
+    def _fail_terminal_page(self, connection, row, safe_code):
+        from .durable_job_contracts import PageOutcomeProjection
+        self._set_terminal_page_projection(connection, row, PageOutcomeProjection(
+            "failed", safe_code, 0, row["page_evidence_digest"]))
+        return "quarantine", safe_code
+
+    def _recover_terminal_page(self, connection, row, attempt, receipt, payload, evidence_state):
+        """R-09/R-10: validate immutable proof, then repair only page/job projections."""
+        from .durable_job_contracts import PageOutcomeProjection
+        if not self._receipt_matches(receipt, "outcome", attempt, "terminal"):
+            return self._fail_terminal_page(connection, row, "recovery_receipt_conflict")
+        saved = json.loads(receipt["request_json"])
+        outcome = Outcome(_settlement_operation_id(attempt["attempt_id"]), attempt["attempt_id"],
+            attempt["request_digest"], attempt["evidence_digest"], "terminal", attempt["actual_units"])
+        receipt_projection = None
+        if "version" in saved:
+            receipt_projection = PageOutcomeProjection(**saved["page_projection"],
+                                                       evidence_digest=attempt["evidence_digest"])
+            expected = self._settlement_payload(attempt,
+                {"job_id": row["job_id"], "job_generation": row["job_generation"]},
+                outcome, receipt_projection, row["claim_cancel_revision"])
+            if (receipt_projection.state not in ("completed", "incomplete", "failed")
+                    or canonical(expected) != receipt["request_json"]):
+                return self._fail_terminal_page(connection, row, "recovery_receipt_conflict")
+        if payload is None or evidence_state in ("invalid", "pending_unresolved"):
+            # R-10 keeps an already-failed page terminal, even when the original
+            # receipt described success. Missing evidence never changes B1.
+            if row["page_state"] == "failed":
+                changed = self._rollup_job(connection, row["job_id"], terminal_integrity=True) != row["job_state"]
+            else:
+                changed = self._set_terminal_page_projection(connection, row,
+                    PageOutcomeProjection("failed", "evidence_missing", 0, attempt["evidence_digest"]))
+            return ("repaired" if changed else "noop"), None
+        try:
+            self._validate_job_evidence_tx(connection, payload)
+            projection = self._evidence_page_projection(payload)
+        except (CoordinationError, KeyError, TypeError, ValueError):
+            return self._fail_terminal_page(connection, row, "recovery_evidence_conflict")
+        if receipt_projection is not None and projection != receipt_projection:
+            return self._fail_terminal_page(connection, row, "recovery_receipt_conflict")
+        changed = self._set_terminal_page_projection(connection, row, projection)
+        return ("repaired" if changed else "noop"), None
 
     def _recover_pre_gate(self, connection, owner, stamp, row, claim, page_state):
         from .durable_job_contracts import PageOutcomeProjection
@@ -1750,6 +2061,7 @@ class CoordinationLedger:
 
     def _settle_from_evidence(self, connection, owner, stamp, row, claim, payload):
         try:
+            self._validate_job_evidence_tx(connection, payload)
             outcome = Outcome(**payload["outcome"])
             projection = self._evidence_page_projection(payload)
         except (KeyError, TypeError, ValueError):
@@ -1757,54 +2069,40 @@ class CoordinationLedger:
         if (outcome.attempt_id != row["attempt_id"]
                 or outcome.state != "terminal"):
             return "quarantine", "result_evidence_identity_mismatch"
-        try:
-            self._record_job_outcome_tx(connection, owner, stamp, outcome, claim,
-                                        projection, row["job_generation"])
-        except CoordinationError as exc:
-            return "quarantine", exc.code
+        self._record_job_outcome_tx(connection, owner, stamp, outcome, claim,
+                                    projection, row["job_generation"])
         return "settled", None
 
-    def _quarantine_unknown(self, connection, row, safe_code):
+    def _quarantine_unknown(self, connection, row, safe_code, *, attach_identity=True):
         attempt_id = row["attempt_id"]
         if row["attempt_state"] == "intent":
             self._block_attempt(connection, attempt_id)
             connection.execute("UPDATE attempts SET state='unknown' WHERE attempt_id=?",
                                (attempt_id,))
-        if row["page_attempt_id"] is None:
-            changed = connection.execute(
-                "UPDATE durable_job_pages SET attempt_id=?,state='blocked',safe_code=?,"
-                "revision=revision+1 WHERE job_id=? AND page_number=? AND attempt_id IS NULL"
-                " AND revision=?", (attempt_id, safe_code, row["job_id"],
-                                    row["page_number"], row["page_revision"])).rowcount
-            if changed != 1:
-                return "quarantine", "recovery_state_conflict"
-        else:
-            connection.execute(
-                "UPDATE durable_job_pages SET state='blocked',safe_code=?,revision=revision+1"
-                " WHERE job_id=? AND page_number=? AND attempt_id=? AND revision=?",
-                (safe_code, row["job_id"], row["page_number"], attempt_id,
-                 row["page_revision"]))
-        self._rollup_job(connection, row["job_id"])
-        return "quarantine", safe_code
+        return self._block_legacy_page(connection, row, safe_code, attach_identity=attach_identity)
 
-    def _block_legacy_page(self, connection, row, safe_code):
+    def _block_legacy_page(self, connection, row, safe_code, *, attach_identity=True):
         """Projection-only quarantine: attach exact identity and block the page.
 
         B1 attempt state, owner epoch, evidence digest and receipts are never
         written by this path.
         """
+        if row["attempt_state"] == "terminal" and row["page_state"] in ("completed", "incomplete", "failed"):
+            return self._fail_terminal_page(connection, row, safe_code)
         attempt_id = row["attempt_id"] or row["candidate_attempt_id"]
+        if row["page_state"] == "blocked" and row["job_state"] == "blocked":
+            return "quarantine", safe_code
         if row["page_attempt_id"] is None:
             changed = connection.execute(
                 "UPDATE durable_job_pages SET attempt_id=?,state='blocked',safe_code=?,"
                 "revision=revision+1 WHERE job_id=? AND page_number=? AND attempt_id IS NULL"
-                " AND revision=?", (attempt_id, safe_code, row["job_id"],
+                " AND revision=?", (attempt_id if attach_identity else None, safe_code, row["job_id"],
                                     row["page_number"], row["page_revision"])).rowcount
         else:
             changed = connection.execute(
                 "UPDATE durable_job_pages SET state='blocked',safe_code=?,revision=revision+1"
                 " WHERE job_id=? AND page_number=? AND attempt_id=? AND revision=?",
-                (safe_code, row["job_id"], row["page_number"], attempt_id,
+                (safe_code, row["job_id"], row["page_number"], row["page_attempt_id"],
                  row["page_revision"])).rowcount
         if changed != 1:
             return "quarantine", "recovery_state_conflict"
@@ -1822,9 +2120,10 @@ class CoordinationLedger:
                 or payload is None):
             return self._block_legacy_page(connection, row, "recovery_receipt_conflict")
         try:
+            self._validate_job_evidence_tx(connection, payload)
             projection = self._evidence_page_projection(payload)
             saved_outcome = Outcome(**payload["outcome"])
-        except (KeyError, TypeError, ValueError):
+        except (CoordinationError, KeyError, TypeError, ValueError):
             return self._block_legacy_page(connection, row, "result_evidence_invalid")
         if (saved_outcome.attempt_id != attempt["attempt_id"]
                 or saved_outcome.evidence_digest != attempt["evidence_digest"]
@@ -1860,15 +2159,38 @@ class CoordinationLedger:
         self._rollup_job(connection, row["job_id"])
         return "repaired", None
 
-    def _repair_legacy_cancelled(self, connection, row, attempt):
+    def _repair_legacy_cancelled(self, connection, row, attempt, legacy_cancel_proof=None):
         reserve, outcome_receipt = self._legacy_receipts(connection, attempt)
         if (not self._receipt_matches(reserve, "reserve", attempt, None)
                 or not self._receipt_matches(outcome_receipt, "outcome", attempt, "not_sent")):
             return self._block_legacy_page(connection, row, "recovery_receipt_conflict")
-        command = connection.execute(
-            "SELECT receipt_json FROM durable_job_commands WHERE job_id=? AND kind='cancel'"
-            " ORDER BY rowid DESC LIMIT 1", (row["job_id"],)).fetchone()
-        if command is None:
+        commands = connection.execute(
+            "SELECT * FROM durable_job_commands WHERE job_id=? AND kind='cancel' ORDER BY rowid",
+            (row["job_id"],)).fetchall()
+        reserve_result = json.loads(reserve["result_json"])
+        original_cancel = reserve_result.get("claim_cancel_revision")
+        valid = False
+        try:
+            if (type(original_cancel) is int and len(commands) == row["job_cancel_revision"]
+                    and 0 <= original_cancel < len(commands)):
+                command = commands[original_cancel]
+                receipt = json.loads(command["receipt_json"])
+                expected_digest = fingerprint({"document_id": row["document_id"], "job_id": row["job_id"],
+                    "expected_revision": receipt["revision"] - 1, "kind": "cancel"})
+                valid = (set(receipt) == {"operation_id", "job_id", "kind", "revision", "state", "request_digest"}
+                    and canonical(receipt) == command["receipt_json"]
+                    and command["tenant_id"] == row["tenant_id"] and command["owner_id"] == row["owner_id"]
+                    and receipt["operation_id"] == command["operation_id"]
+                    and receipt["job_id"] == row["job_id"] and receipt["kind"] == "cancel"
+                    and receipt["state"] in ("cancelling", "cancelled")
+                    and receipt["request_digest"] == command["request_digest"] == expected_digest
+                    and receipt["revision"] > reserve_result["job_revision"])
+        except (KeyError, TypeError, ValueError):
+            valid = False
+        # Rows cannot identify which historical binary wrote `cancelled`.
+        # The caller must independently attest that exact old projection contract
+        # from immutable deployment provenance, just as for the R-02 gate proof.
+        if not valid or legacy_cancel_proof is None or not legacy_cancel_proof(row):
             return self._block_legacy_page(connection, row, "recovery_receipt_conflict")
         changed = connection.execute(
             "UPDATE durable_job_pages SET attempt_id=?,revision=revision+1 WHERE job_id=?"
@@ -1880,10 +2202,44 @@ class CoordinationLedger:
         self._rollup_job(connection, row["job_id"])
         return "repaired", None
 
-    def _repair_legacy_unknown(self, connection, row, attempt):
-        reserve, _outcome_receipt = self._legacy_receipts(connection, attempt)
-        if not self._receipt_matches(reserve, "reserve", attempt, None):
-            return "quarantine", "recovery_receipt_conflict"
+    def _r30_unknown_receipt_matches(self, row, attempt, outcome_receipt):
+        """Validate any unexpected R-30 outcome receipt without settling it."""
+        if outcome_receipt is None:
+            return True
+        if not self._receipt_matches(outcome_receipt, "outcome", attempt, "unknown"):
+            return False
+        try:
+            request = json.loads(outcome_receipt["request_json"])
+            if "version" not in request:
+                # Real B2 receipts have only Outcome and its two-field result.
+                return True
+            if row["page_state"] == "claimed" or row["page_attempt_id"] != attempt["attempt_id"]:
+                # B3.4 wrote unknown_outcome and this receipt atomically. There
+                # is no attested historical contract permitting a claimed/null
+                # projection after that commit; exact receipt is not causality.
+                return False
+            from .durable_job_contracts import PageOutcomeProjection
+            projection = PageOutcomeProjection(
+                "unknown_outcome", "dispatch_unknown", 0, attempt["evidence_digest"])
+            expected = self._settlement_payload(
+                attempt, {"job_id": row["job_id"],
+                          "job_generation": row["job_generation"]},
+                Outcome(_settlement_operation_id(attempt["attempt_id"]),
+                    attempt["attempt_id"], attempt["request_digest"],
+                    attempt["evidence_digest"], "unknown", attempt["actual_units"]),
+                projection, row["claim_cancel_revision"])
+            return canonical(expected) == outcome_receipt["request_json"]
+        except (CoordinationError, KeyError, TypeError, ValueError):
+            return False
+
+    def _repair_legacy_unknown(self, connection, row, attempt, outcome_receipt):
+        reserve, _canonical_outcome = self._legacy_receipts(connection, attempt)
+        if (not self._receipt_matches(reserve, "reserve", attempt, None)
+                or not self._r30_unknown_receipt_matches(row, attempt, outcome_receipt)):
+            # A contradictory unexpected receipt cannot prove that the
+            # legacy page belongs to this attempt. Quarantine without linking it.
+            return self._block_legacy_page(connection, row, "recovery_receipt_conflict",
+                                           attach_identity=False)
         changed = connection.execute(
             "UPDATE durable_job_pages SET attempt_id=?,state='blocked',safe_code='recovery_state_conflict',"
             "revision=revision+1 WHERE job_id=? AND page_number=? AND attempt_id IS NULL"
@@ -1895,61 +2251,69 @@ class CoordinationLedger:
         return "repaired", None
 
     def recover_unsettled(self, owner, *, evidence, batch_size: int = 50,
-                          legacy_gate_proof=None):
+                          legacy_gate_proof=None, legacy_cancel_proof=None):
         """Classify prior-owner attempts; settle new ones and repair legacy projections."""
         from .durable_job_contracts import RecoveryReport
         integer(batch_size, minimum=1)
-        with self._connection() as connection:
-            connection.row_factory = sqlite3.Row
-            connection.execute("BEGIN")
-            candidates = [dict(row) for row in connection.execute(
+        # Every invocation traverses the finite key space in bounded batches.
+        # A restart safely rescans stable pairs, whose verification is read-only.
+        query = (
                 "SELECT p.job_id,p.run_id,p.page_number,p.state AS page_state,"
                 "p.attempt_id AS page_attempt_id,p.candidate_attempt_id,"
                 "p.claim_seq AS page_claim_seq,p.owner_epoch AS page_owner_epoch,"
                 "p.revision AS page_revision,p.evidence_digest AS page_evidence_digest,"
+                "p.safe_code AS page_safe_code,p.result_bytes AS page_result_bytes,"
                 "j.tenant_id,j.owner_id,j.document_id,j.state AS job_state,"
                 "j.cancel_revision AS job_cancel_revision,j.generation AS job_generation,"
+                "j.authorized_owner_epoch AS job_owner_epoch,"
                 "a.attempt_id,a.state AS attempt_state,a.attempt_no,"
                 "a.claim_seq AS attempt_claim_seq,a.owner_epoch AS attempt_owner_epoch,"
                 "a.request_digest,a.operation_id"
                 " FROM durable_job_pages p JOIN durable_jobs j USING(job_id)"
                 " LEFT JOIN attempts a ON a.run_id=p.run_id AND a.page_number=p.page_number"
-                " WHERE j.state IN ('queued','running','cancelling','paused_restart','blocked')"
-                " AND (a.attempt_id IS NOT NULL OR p.attempt_id IS NOT NULL OR p.state='claimed')"
-                " ORDER BY p.job_id,p.page_number LIMIT ?", (batch_size,))]
-            connection.commit()
-        cache = {}
-        for row in candidates:
-            attempt_id = row["attempt_id"] or row["page_attempt_id"]
-            if attempt_id is not None and attempt_id not in cache:
-                try:
-                    cache[attempt_id] = evidence.read(attempt_id)
-                except CoordinationError:
-                    # Unvalidatable evidence is never proof of success; the
-                    # classifier below quarantines a gated page as unknown.
-                    cache[attempt_id] = None
+                " WHERE (a.attempt_id IS NOT NULL OR p.attempt_id IS NOT NULL OR p.state='claimed')")
         settled, repaired, quarantined, released, paused = [], [], [], [], []
-        for row in candidates:
-            attempt_id = row["attempt_id"] or row["page_attempt_id"]
-            payload = cache.get(attempt_id) if attempt_id is not None else None
-            try:
-                with self._transaction(owner) as (connection, stamp, _meta):
-                    outcome, code = self._recover_one(connection, owner, stamp, row,
-                                                      payload, legacy_gate_proof)
-            except CoordinationError as exc:
-                quarantined.append((row["job_id"], exc.code))
-                continue
-            key = row["job_id"]
-            if outcome == "settled":
-                settled.append(key)
-            elif outcome == "repaired":
-                repaired.append(key)
-            elif outcome == "released":
-                released.append(key)
-            elif outcome == "paused":
-                paused.append(key)
-            elif outcome == "quarantine":
-                quarantined.append((key, code))
+        cursor = ("", 0)
+        while True:
+            with self._connection() as connection:
+                connection.row_factory = sqlite3.Row
+                candidates = [dict(row) for row in connection.execute(query +
+                    " AND (p.job_id,p.page_number)>(?,?) ORDER BY p.job_id,p.page_number LIMIT ?",
+                    (*cursor, batch_size))]
+            if not candidates:
+                break
+            for candidate in candidates:
+                cursor = (candidate["job_id"], candidate["page_number"])
+                attempt_id = candidate["attempt_id"] or candidate["page_attempt_id"]
+                evidence_state, payload = (evidence.inspect(attempt_id) if attempt_id else ("missing", None))
+                try:
+                    with self._transaction(owner) as (connection, stamp, _meta):
+                        # Cancel and other command-side writes may have won since
+                        # the batch read. Classify the current transaction snapshot.
+                        current = connection.execute(query + " AND p.job_id=? AND p.page_number=?",
+                                                     cursor).fetchone()
+                        if current is None:
+                            continue
+                        row = dict(current)
+                        if row["attempt_id"] != candidate["attempt_id"]:
+                            outcome, code = "quarantine", "recovery_identity_conflict"
+                        else:
+                            outcome, code = self._recover_one(connection, owner, stamp, row,
+                                payload, legacy_gate_proof, evidence_state, legacy_cancel_proof)
+                except CoordinationError as exc:
+                    quarantined.append((cursor[0], exc.code))
+                    continue
+                key = cursor[0]
+                if outcome == "settled":
+                    settled.append(key)
+                elif outcome == "repaired":
+                    repaired.append(key)
+                elif outcome == "released":
+                    released.append(key)
+                elif outcome == "paused":
+                    paused.append(key)
+                elif outcome == "quarantine":
+                    quarantined.append((key, code))
         return RecoveryReport(tuple(settled), tuple(repaired), tuple(quarantined),
                               tuple(released), tuple(paused))
 
@@ -1958,21 +2322,27 @@ class CoordinationLedger:
         with self._transaction(owner) as (connection, _stamp, _meta):
             unauthorized = tuple(row[0] for row in connection.execute(
                 "SELECT job_id FROM durable_jobs WHERE state='running'"
-                " AND (authorized_owner_epoch IS NULL OR authorized_owner_epoch<?)"
+                " AND (authorized_owner_epoch IS NULL OR authorized_owner_epoch!=?)"
                 " ORDER BY job_id", (owner.epoch,)))
             unsettled = tuple(row[0] for row in connection.execute(
                 "SELECT a.attempt_id FROM attempts a JOIN durable_job_pages p"
                 " ON p.run_id=a.run_id AND p.page_number=a.page_number"
                 " JOIN durable_jobs j USING(job_id) WHERE j.state IN"
                 " ('queued','running','cancelling','paused_restart','blocked')"
-                " AND a.state='intent' AND p.state NOT IN ('failed','cancelled','blocked')"
+                " AND a.state='intent'"
                 " ORDER BY a.attempt_id"))
             stale_claims = tuple(row[0] for row in connection.execute(
                 "SELECT p.job_id FROM durable_job_pages p WHERE p.state='claimed'"
                 " AND p.attempt_id IS NULL AND p.owner_epoch IS NOT NULL AND p.owner_epoch<?"
                 " ORDER BY p.job_id", (owner.epoch,)))
+            future_epochs = tuple(row[0] for row in connection.execute(
+                "SELECT job_id FROM durable_jobs WHERE authorized_owner_epoch>?"
+                " UNION SELECT job_id FROM durable_job_pages WHERE owner_epoch>?"
+                " UNION SELECT p.job_id FROM attempts a JOIN durable_job_pages p"
+                " ON p.run_id=a.run_id AND p.page_number=a.page_number WHERE a.owner_epoch>?",
+                (owner.epoch, owner.epoch, owner.epoch)))
         return {"unauthorized": unauthorized, "unsettled": unsettled,
-                "stale_claims": stale_claims}
+                "stale_claims": stale_claims, "future_epochs": future_epochs}
 
     def revise_billing(self, owner, operation_id, scope_id, expected_revision, ceiling_units):
         identifier(scope_id)
