@@ -21,7 +21,6 @@ from averon_import.services.one_c_history.models import (
 from averon_import.services.one_c_history.repository import OneCHistoryRepository
 from averon_import.services.one_c_history.activity import OneCHistoryActivityConflict, OneCHistoryActivityRegistry
 from averon_import.services.one_c_history.read_model import OneCHistoryReadError
-from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
 from averon_import.services.one_c_history.xlsx_import import (
     MAX_PREVIEW_ROWS,
     MAX_UPLOAD_BYTES,
@@ -730,6 +729,9 @@ class OneCHistoryImportService:
                     semantic_import_fingerprint=semantic_import_fingerprint,
                 )
                 try:
+                    # Defer the provider import to avoid the sourcing/package-init cycle.
+                    from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
+
                     activation_warnings = await asyncio.to_thread(
                         self.repository.activate,
                         staging,

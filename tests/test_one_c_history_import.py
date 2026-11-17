@@ -7,6 +7,8 @@ import io
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 import zipfile
@@ -146,6 +148,34 @@ def _parse_detected_workbook(path: Path):
         event_header_signature=detected.get("event_header_signature"),
     )
     return detected, parsed
+
+
+@pytest.mark.parametrize(
+    ("first_module", "second_module"),
+    [
+        ("averon_import.services.sourcing", "averon_import.services.one_c_history"),
+        ("averon_import.services.one_c_history", "averon_import.services.sourcing"),
+    ],
+)
+def test_sourcing_and_one_c_history_imports_are_order_independent(
+    first_module, second_module,
+):
+    code = "\n".join((
+        "import importlib",
+        f"importlib.import_module({first_module!r})",
+        f"importlib.import_module({second_module!r})",
+        "from averon_import.services.one_c_history.service import OneCHistoryImportService",
+        "from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider",
+    ))
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
 
 
 def _write_flat_comment_rows_xlsx(path: Path, *, data_rows: int, header_row: int = 50) -> None:
