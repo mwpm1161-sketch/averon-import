@@ -333,6 +333,86 @@ def test_negative_quantity_return_is_selected_for_diagnostics_but_never_safe(tmp
     assert result.candidates[0].data_provenance["purchased_quantity"] == Decimal("-2")
 
 
+@pytest.mark.parametrize("route", ["lookup", "search", "manual_search", "materialize_manual_ref"])
+def test_negative_correction_price_is_preserved_but_never_becomes_offer_price(tmp_path, route):
+    repository, provider = _provider(tmp_path, [
+        _event(row=2, when="2026-07-01", price="10", reported="10", amount="20", quantity="2"),
+        _event(
+            row=3,
+            when="2026-09-01",
+            price="-10",
+            reported="-10",
+            amount="-20",
+            quantity="2",
+            document_type="Корректировка поступления",
+        ),
+    ])
+    snapshot = repository.read_catalog_snapshot()
+    assert snapshot is not None
+    item = snapshot.items[0]
+    correction = next(event for event in item.events if event.source_row == 3)
+    assert correction.quantity == Decimal("2")
+    assert correction.amount_gross == Decimal("-20")
+    assert correction.effective_unit_price_gross == Decimal("-10")
+
+    if route == "lookup":
+        result = provider.lookup(_intent())
+        assert result.outcome == HistoryMatchOutcome.REVIEW
+        assert result.selected_offer is None
+        offer = result.candidates[0]
+    elif route == "search":
+        offer = provider.search(_intent())[0]
+    elif route == "manual_search":
+        result = provider.manual_search(_intent(), "Насос тестовый")[0]
+        offer = result["offer"]
+        assert result["integrity_valid"] is False
+    else:
+        result = provider.materialize_manual_ref(
+            _intent(),
+            history_item_id=item.item_id,
+            variant_id=item.variants[0].variant_id,
+        )
+        assert result is not None
+        assert result["integrity_valid"] is False
+        offer = result["offer"]
+
+    assert offer.price is None
+    assert offer.data_provenance["selected_event_id"].endswith(":3")
+    assert offer.data_provenance["reported_unit_price_gross"] == Decimal("-10")
+    assert offer.data_provenance["effective_unit_price_gross"] == Decimal("-10")
+    assert offer.data_provenance["offer_price_suppressed"] is True
+
+
+@pytest.mark.parametrize("nonfinite_price", ["NaN", "Infinity", "-Infinity"])
+def test_nonfinite_history_price_is_rejected_by_read_model_and_requires_review(tmp_path, nonfinite_price):
+    _repository, provider = _provider(tmp_path, [
+        _event(row=2, when="2026-07-01", price="10", reported="10", amount="20", quantity="2"),
+        _event(
+            row=3,
+            when="2026-09-01",
+            price=nonfinite_price,
+            reported=nonfinite_price,
+            amount=nonfinite_price,
+            quantity="2",
+            document_type="Корректировка поступления",
+        ),
+    ])
+
+    snapshot = _repository.read_catalog_snapshot()
+    assert snapshot is not None
+    correction = next(event for event in snapshot.items[0].events if event.source_row == 3)
+    assert correction.numeric_values_valid is False
+    assert correction.effective_unit_price_gross is None
+
+    result = provider.lookup(_intent())
+
+    assert result.outcome == HistoryMatchOutcome.REVIEW
+    assert result.selected_offer is None
+    assert result.candidates[0].price == Decimal("10")
+    assert result.candidates[0].data_provenance["selected_event_id"].endswith(":2")
+    assert result.candidates[0].data_provenance["later_event_requires_review"] is True
+
+
 @pytest.mark.parametrize("document_type", ["Корректировка поступления", "Неизвестная операция"])
 def test_unconfirmed_document_type_cannot_create_safe_history_price(tmp_path, document_type):
     _, provider = _provider(tmp_path, [

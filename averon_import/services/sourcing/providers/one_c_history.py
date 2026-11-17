@@ -947,6 +947,11 @@ class OneCHistoryProvider:
         raw_unit = event.raw_unit if event is not None else (variant.raw_unit or item.raw_unit)
         unit_family = normalize_unit_family(raw_unit)
         selected_price = event.effective_unit_price_gross if event is not None else None
+        offer_price = (
+            selected_price
+            if selected_price is None or (selected_price.is_finite() and selected_price >= 0)
+            else None
+        )
         source_currency = event.currency if event is not None else None
         currency, currency_basis = _effective_history_currency(source_currency)
         counterparty, counterparty_truncated = _bounded_display_text(
@@ -972,6 +977,7 @@ class OneCHistoryProvider:
             "price_basis": event.price_basis if event is not None else "",
             "reported_unit_price_gross": event.reported_unit_price_gross if event is not None else None,
             "effective_unit_price_gross": selected_price,
+            "offer_price_suppressed": selected_price is not None and offer_price is None,
             "later_event_requires_review": _later_event_requires_review(item.events, event),
             "currency_basis": currency_basis,
             "unit_family": unit_family,
@@ -996,7 +1002,7 @@ class OneCHistoryProvider:
             article=article,
             manufacturer=manufacturer,
             brand="",
-            price=selected_price,
+            price=offer_price,
             currency=currency,
             price_unit=raw_unit,
             availability=None,
