@@ -222,6 +222,32 @@ def test_unusable_newest_event_does_not_replace_latest_usable_price(tmp_path):
     assert offer.data_provenance["selected_event_id"].endswith(":2")
 
 
+def test_later_unpriced_correction_requires_review_for_older_confirmed_price(tmp_path):
+    events = [
+        _event(row=2, when="2026-07-01", price="10.5", reported="10.5", amount="21"),
+        _event(
+            row=3,
+            when="2026-09-01",
+            price=None,
+            reported=None,
+            amount=None,
+            price_usable=False,
+            document_type="Корректировка поступления",
+        ),
+    ]
+    _, provider = _provider(tmp_path, events)
+
+    result = provider.lookup(_intent())
+
+    assert result.outcome == HistoryMatchOutcome.REVIEW
+    assert result.selected_offer is None
+    assert result.reason_code == "history_requires_review"
+    assert len(result.candidates) == 1
+    assert result.candidates[0].price == Decimal("10.5")
+    assert result.candidates[0].data_provenance["selected_event_id"].endswith(":2")
+    assert result.candidates[0].data_provenance["later_event_requires_review"] is True
+
+
 def test_item_without_usable_price_remains_unpriced_and_cannot_be_safe(tmp_path):
     _, provider = _provider(tmp_path, [
         _event(price=None, reported=None, amount=None, price_usable=False),

@@ -233,6 +233,21 @@ def _history_price_source_eligible(event: OneCHistoryEvent) -> bool:
     )
 
 
+def _later_event_requires_review(
+    events: tuple[OneCHistoryEvent, ...], selected: OneCHistoryEvent | None,
+) -> bool:
+    """A newer event with unproven price impact prevents a safe historical match."""
+    if selected is None:
+        return False
+    selected_key = _event_sort_key(selected)
+    return any(
+        event.event_id != selected.event_id
+        and (not event.document_date or _event_sort_key(event) > selected_key)
+        and not _history_price_source_eligible(event)
+        for event in events
+    )
+
+
 def _intent_queries(intent: ProductIntent) -> tuple[str, ...]:
     values = [intent.normalized_name, intent.model, intent.article, *intent.search_queries]
     normalized = []
@@ -535,6 +550,7 @@ class OneCHistoryProvider:
                 and event is not None
                 and event.item_id == indexed.item.item_id
                 and _history_price_source_eligible(event)
+                and not _later_event_requires_review(indexed.item.events, event)
             )
             offer = offer.model_copy(update={
                 "data_provenance": {
@@ -591,6 +607,7 @@ class OneCHistoryProvider:
             and event is not None
             and event.item_id == indexed.item.item_id
             and _history_price_source_eligible(event)
+            and not _later_event_requires_review(indexed.item.events, event)
         )
         offer = offer.model_copy(update={
             "data_provenance": {
@@ -955,6 +972,7 @@ class OneCHistoryProvider:
             "price_basis": event.price_basis if event is not None else "",
             "reported_unit_price_gross": event.reported_unit_price_gross if event is not None else None,
             "effective_unit_price_gross": selected_price,
+            "later_event_requires_review": _later_event_requires_review(item.events, event),
             "currency_basis": currency_basis,
             "unit_family": unit_family,
         }
@@ -1022,6 +1040,7 @@ class OneCHistoryProvider:
             or not item.provenance_valid
             or not retrieved.variant.provenance_valid
             or not event.provenance_valid
+            or _later_event_requires_review(item.events, event)
         ):
             return False
         if provenance.get("selected_event_id") != event.event_id or event.item_id != item.item_id:
@@ -1085,6 +1104,7 @@ class OneCHistoryProvider:
             or event is None
             or not event.provenance_valid
             or not _history_price_source_eligible(event)
+            or _later_event_requires_review(item.events, event)
             or resolved_match.offer.price is None
             or resolved_match.offer.price != event.effective_unit_price_gross
             or resolved_match.offer.provider != "one_c_history"

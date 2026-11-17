@@ -609,8 +609,11 @@ def _is_numeric_price_value(value: object) -> bool:
     text = _cell_value(value)
     if text is None:
         return False
-    scalar = text.replace("\u00a0", "").replace("\u202f", "").replace(" ", "")
-    return bool(re.fullmatch(r"[+-]?(?:(?:\d+(?:[.,]\d*)?)|(?:[.,]\d+))(?:[eE][+-]?\d+)?", scalar))
+    scalar = unicodedata.normalize("NFKC", text).strip()
+    currency = r"(?:₽|руб(?:\.|ля|лей)?|rub)"
+    scalar = re.sub(rf"(?i)^{currency}\s*|\s*{currency}$", "", scalar).strip()
+    numeric = r"[+-]?(?:(?:\d{1,3}(?:[ .,]\d{3})+|\d+)(?:[.,]\d+)?|[.,]\d+)(?:[eE][+-]?\d+)?"
+    return bool(re.fullmatch(numeric, scalar)) and _parse_decimal(text) is not None
 
 
 def _shared_group_label_is_text(
@@ -648,11 +651,23 @@ def _has_event_context(
     )
 
 
-def _has_numeric_purchase_value(row: tuple, event_mapping: dict[str, int | None]) -> bool:
+def _has_numeric_purchase_value(
+    row: tuple,
+    event_mapping: dict[str, int | None],
+    group_mapping: dict[str, int | None],
+) -> bool:
+    group_identity_columns = {
+        index for field in ("item_name", "item_code", "unit", "article", "manufacturer", "characteristic")
+        if (index := group_mapping.get(field)) is not None
+    }
     return any(
         (index := event_mapping.get(field)) is not None
         and index < len(row)
-        and _parse_decimal(row[index]) is not None
+        and (
+            index not in group_identity_columns
+            or (field == "reported_unit_price_gross" and index == group_mapping.get("item_name"))
+        )
+        and _is_numeric_price_value(row[index])
         for field in ("quantity", "reported_unit_price_gross", "amount_gross")
     )
 
@@ -689,13 +704,7 @@ def _row_has_event_evidence(
     if price_index is None or price_index >= len(row):
         return False
     value = row[price_index]
-    if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
-        return _parse_decimal(value) is not None
-    text = _cell_value(value)
-    if text is None:
-        return False
-    scalar = text.replace("\u00a0", "").replace("\u202f", "").replace(" ", "")
-    return bool(re.fullmatch(r"[+-]?(?:(?:\d+(?:[.,]\d*)?)|(?:[.,]\d+))(?:[eE][+-]?\d+)?", scalar))
+    return _is_numeric_price_value(value)
 
 
 def _infer_layout(sheet, header_row: int, mapping: dict[str, int | None]) -> str:
@@ -951,8 +960,6 @@ def parse_workbook(
         group_count = 0
         observed_rows = 0
         skipped_row_count = 0
-        ambiguous_row_numbers: list[int] = []
-        ambiguous_group_row_numbers: list[int] = []
 
         for row_number, cells in enumerate(
             sheet.iter_rows(min_row=first_data_row, values_only=False), start=first_data_row
@@ -971,8 +978,22 @@ def parse_workbook(
                 # In grouped reports, group and event headers have independent
                 # meanings. In particular, the same physical column can hold
                 # an item label on a group row and a price on event rows.
+                shared_text_group = _shared_group_label_is_text(row, group_mapping, event_mapping)
+                if shared_text_group and (
+                    _has_event_context(row, group_mapping, event_mapping)
+                    or _has_numeric_purchase_value(row, event_mapping, group_mapping)
+                ):
+                    raise OneCImportError(
+                        f"Строка {row_number}: текст в общей колонке названия/цены конфликтует с признаками события закупки."
+                    )
                 event_present = _row_has_event_evidence(row, group_mapping, event_mapping)
                 if not event_present:
+                    if _has_numeric_purchase_value(row, event_mapping, group_mapping):
+                        # Refuse ambiguous totals or sparse purchases here. A
+                        # warning could be hidden by the bounded preview list.
+                        raise OneCImportError(
+                            f"Строка {row_number}: числовые поля похожи на событие закупки, но его роль не подтверждена."
+                        )
                     raw_group_name = _cell_value(_mapped(row, group_mapping, "item_name")) or ""
                     raw_group_code = _cell_value(_mapped(row, group_mapping, "item_code"))
                     if raw_group_code and re.fullmatch(r"[-+]?\d+\.0+", raw_group_code):
@@ -986,12 +1007,6 @@ def parse_workbook(
                         and _is_numeric_price_value(_mapped(row, group_mapping, "item_name"))
                     )
                     if (raw_group_name or raw_group_code) and not (numeric_shared_label and not raw_group_code):
-                        if (
-                            _shared_group_label_is_text(row, group_mapping, event_mapping)
-                            and _has_numeric_purchase_value(row, event_mapping)
-                            and not _has_event_context(row, group_mapping, event_mapping)
-                        ):
-                            ambiguous_group_row_numbers.append(row_number)
                         raw_group_unit = _cell_value(_mapped(row, group_mapping, "unit")) or ""
                         name, unit = _split_name_unit(raw_group_name, raw_group_unit, item_name_parse_strategy)
                         group_count += 1
@@ -1020,10 +1035,6 @@ def parse_workbook(
                         )
                     else:
                         skipped_row_count += 1
-                        if _has_numeric_purchase_value(row, event_mapping) and not _has_event_context(
-                            row, group_mapping, event_mapping,
-                        ):
-                            ambiguous_row_numbers.append(row_number)
                     continue
 
                 if current_item is None or not (current_item.item_name or current_item.item_code):
@@ -1205,20 +1216,6 @@ def parse_workbook(
         group_event_code_conflicts = sum(issue["code"] == "group_event_code_conflict" for issue in identity_issues)
         if group_event_code_conflicts:
             warnings.append({"code": "group_event_code_conflict", "count": group_event_code_conflicts, "message": "Код из строки события отличается от кода группы; для идентичности сохранён код группы, оба исходных значения оставлены в provenance."})
-        if ambiguous_row_numbers:
-            warnings.append({
-                "code": "ambiguous_rows_skipped",
-                "count": len(ambiguous_row_numbers),
-                "rows": ambiguous_row_numbers[:MAX_WARNING_EXAMPLES],
-                "message": "Строки с числовыми полями без подтверждений закупочного события пропущены как неоднозначные.",
-            })
-        if ambiguous_group_row_numbers:
-            warnings.append({
-                "code": "group_rows_with_event_values",
-                "count": len(ambiguous_group_row_numbers),
-                "rows": ambiguous_group_row_numbers[:MAX_WARNING_EXAMPLES],
-                "message": "Строки с текстом в общем поле названия группы и цены сохранены как группы, хотя содержат числовые поля события; проверьте эти строки исходного отчёта.",
-            })
         if not events:
             raise OneCImportError("В выбранной структуре не найдены строки событий закупки.")
         return ParsedWorkbook(

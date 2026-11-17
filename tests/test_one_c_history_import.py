@@ -21,6 +21,7 @@ from averon_import.services.one_c_history.models import ImportMappingRequest, Im
 from averon_import.services.one_c_history.activity import OneCHistoryActivityConflict, OneCHistoryActivityRegistry
 from averon_import.services.one_c_history.repository import OneCHistoryRepository
 from averon_import.services.one_c_history.service import OneCHistoryImportService
+from averon_import.services.one_c_history import xlsx_import
 from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
 from averon_import.services.one_c_history.xlsx_import import (
     OneCImportError,
@@ -1789,7 +1790,7 @@ def test_sourcing_projection_failure_does_not_replace_active_history(tmp_path, m
     assert service.repository.active_metadata()["sha256"] == first["active_import"]["sha256"]
 
 
-def test_ambiguous_group_and_numeric_total_rows_do_not_become_purchase_events(tmp_path):
+def test_text_group_with_numeric_event_fields_without_context_is_rejected(tmp_path):
     path = tmp_path / "ambiguous-hierarchy.xlsx"
     workbook = Workbook()
     sheet = workbook.active
@@ -1808,18 +1809,136 @@ def test_ambiguous_group_and_numeric_total_rows_do_not_become_purchase_events(tm
                 sheet.cell(row=row_number, column=column, value=value)
     workbook.save(path)
 
+    with pytest.raises(OneCImportError, match=r"(?i)строка 13"):
+        _parse_detected_workbook(path)
+
+
+def test_ordinary_two_level_text_group_name_remains_supported(tmp_path):
+    path = tmp_path / "ordinary-group-name.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    for row_number, values in (
+        (9, ["Номенклатура, ед. изм.", None, None, None, None, None]),
+        (10, ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент"]),
+        (11, ["Группа обычная", None, None, None, None, None]),
+        (12, [10, 1, 10, datetime(2026, 6, 1), "Поступление №1", "Поставщик"]),
+    ):
+        for column, value in enumerate(values, start=1):
+            if value is not None:
+                sheet.cell(row=row_number, column=column, value=value)
+    workbook.save(path)
+
     _detected, parsed = _parse_detected_workbook(path)
 
+    assert parsed.group_count == 1
     assert [(event.item_name, event.effective_unit_price_gross) for event in parsed.events] == [
-        ("Группа A", "10"), ("Группа B", "20"),
+        ("Группа обычная", "10"),
     ]
-    assert [event.source_row for event in parsed.events] == [12, 14]
-    assert parsed.group_count == 2
-    assert parsed.skipped_row_count == 1
-    skipped = next(warning for warning in parsed.warnings if warning["code"] == "ambiguous_rows_skipped")
-    assert skipped["rows"] == [15]
-    group_warning = next(warning for warning in parsed.warnings if warning["code"] == "group_rows_with_event_values")
-    assert group_warning["rows"] == [13]
+    assert not any(warning["code"] == "group_rows_with_event_values" for warning in parsed.warnings)
+
+
+@pytest.mark.parametrize("raw_price", ["1.234,56", "1 234,56 ₽"])
+def test_two_level_text_price_is_parsed_as_price_not_fake_group(tmp_path, raw_price):
+    path = tmp_path / "localized-text-price.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    for row_number, values in (
+        (9, ["Номенклатура, ед. изм.", None, None, None, None, None]),
+        (10, ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент"]),
+        (11, ["Шайба", None, None, None, None, None]),
+        (12, [raw_price, 2, 2469.12, datetime(2026, 6, 1), "Поступление №1", "Поставщик"]),
+    ):
+        for column, value in enumerate(values, start=1):
+            if value is not None:
+                sheet.cell(row=row_number, column=column, value=value)
+    workbook.save(path)
+
+    _detected, parsed = _parse_detected_workbook(path)
+
+    assert parsed.group_count == 1
+    assert [(event.item_name, event.effective_unit_price_gross) for event in parsed.events] == [
+        ("Шайба", "1234.56"),
+    ]
+
+
+def test_two_level_textual_group_with_numeric_event_fields_and_context_is_rejected(tmp_path):
+    path = tmp_path / "conflicting-group-event-row.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    for row_number, values in (
+        (9, ["Номенклатура, ед. изм.", None, None, None, None, None]),
+        (10, ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент"]),
+        (11, ["Группа A", None, None, None, None, None]),
+        (12, [10, 1, 10, datetime(2026, 6, 1), "Поступление №1", "Поставщик"]),
+        (13, ["Группа B", 2, 40, datetime(2026, 6, 2), "Поступление №2", "Поставщик"]),
+    ):
+        for column, value in enumerate(values, start=1):
+            if value is not None:
+                sheet.cell(row=row_number, column=column, value=value)
+    workbook.save(path)
+
+    with pytest.raises(OneCImportError, match=r"(?i)строка 13"):
+        _parse_detected_workbook(path)
+
+
+@pytest.mark.parametrize("group_name", ["Клапан М-500", "Шайба М8", "Штуцер 1/2"])
+def test_product_name_digits_are_not_numeric_purchase_evidence(tmp_path, group_name):
+    path = tmp_path / "numeric-product-name.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    for row_number, values in (
+        (9, ["Номенклатура, ед. изм.", None, None, None, None, None]),
+        (10, ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент"]),
+        (11, [group_name, None, None, None, None, None]),
+        (12, [10, 1, 10, datetime(2026, 6, 1), "Поступление №1", "Поставщик"]),
+    ):
+        for column, value in enumerate(values, start=1):
+            if value is not None:
+                sheet.cell(row=row_number, column=column, value=value)
+    workbook.save(path)
+
+    _detected, parsed = _parse_detected_workbook(path)
+
+    assert parsed.group_count == 1
+    assert [(event.item_name, event.effective_unit_price_gross) for event in parsed.events] == [
+        (group_name, "10"),
+    ]
+    assert not any(warning["code"] == "group_rows_with_event_values" for warning in parsed.warnings)
+
+
+def test_sparse_numeric_purchase_row_refuses_import_without_warning_preview_and_keeps_snapshot(tmp_path, monkeypatch):
+    service = _make_service(tmp_path)
+    _preview, first = asyncio.run(_import_preview(service, _flat_xlsx_bytes(tmp_path / "valid.xlsx")))
+    original_bytes = service.repository.database_path.read_bytes()
+    original_snapshot = service.repository.read_catalog_snapshot()
+    monkeypatch.setattr(xlsx_import, "MAX_WARNING_EXAMPLES", 0)
+
+    path = tmp_path / "sparse-purchase-event.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    for row_number, values in (
+        (9, ["Номенклатура, ед. изм.", None, None, None, None]),
+        (10, ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода"]),
+        (11, ["Шайба", None, None, None, None]),
+        (12, [10, 1, 10, datetime(2026, 6, 1), "Поступление №1"]),
+        (13, [20, 2, 40, None, None]),
+    ):
+        for column, value in enumerate(values, start=1):
+            if value is not None:
+                sheet.cell(row=row_number, column=column, value=value)
+    workbook.save(path)
+
+    with pytest.raises(OneCImportError, match=r"(?i)строка 13"):
+        asyncio.run(_import_preview(service, path.read_bytes()))
+
+    assert service.repository.database_path.read_bytes() == original_bytes
+    assert service.repository.active_metadata()["sha256"] == first["active_import"]["sha256"]
+    assert service.repository.read_catalog_snapshot() == original_snapshot
 
 
 def test_saved_parser_v2_profile_remains_usable_after_parser_upgrade(tmp_path):
