@@ -49,6 +49,10 @@ _MIN_FUZZY_SCORE = 58
 _COMPANY_DEFAULT_HISTORY_CURRENCY = "RUB"
 _WAREHOUSE_DISPLAY_MAX_BYTES = 128
 _COUNTERPARTY_DISPLAY_MAX_BYTES = 120
+_SAFE_PRICE_DOCUMENT_TYPES = {
+    "поступление товаров и услуг",
+    "авансовый отчет",
+}
 _MATCHER_ARTICLE_TRANSLATION = str.maketrans({
     "а": "a", "в": "v", "е": "e", "з": "z", "и": "i", "к": "k",
     "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r",
@@ -197,17 +201,36 @@ def _event_sort_key(event: OneCHistoryEvent) -> tuple[str, int, str]:
     return event.document_date, event.source_row, event.event_id
 
 
-def _usable_price_event(events: tuple[OneCHistoryEvent, ...]) -> OneCHistoryEvent | None:
-    usable = [
+def _selected_price_event(events: tuple[OneCHistoryEvent, ...]) -> OneCHistoryEvent | None:
+    """Select the newest price-bearing source event, retaining conflicts for REVIEW."""
+    price_bearing = [
         event for event in events
         if event.price_usable
         and event.provenance_valid
         and event.numeric_values_valid
         and event.effective_unit_price_gross is not None
         and event.effective_unit_price_gross.is_finite()
-        and event.effective_unit_price_gross >= 0
     ]
-    return max(usable, key=_event_sort_key, default=None)
+    return max(price_bearing, key=_event_sort_key, default=None)
+
+
+def _history_price_source_eligible(event: OneCHistoryEvent) -> bool:
+    """A historical price is safe only for a known purchase operation and positive quantity."""
+    quantity = event.quantity
+    price = event.effective_unit_price_gross
+    document_type = unicodedata.normalize("NFKC", event.document_type).casefold().replace("ё", "е").strip()
+    return bool(
+        event.provenance_valid
+        and event.numeric_values_valid
+        and event.price_usable
+        and quantity is not None
+        and quantity.is_finite()
+        and quantity > 0
+        and price is not None
+        and price.is_finite()
+        and price > 0
+        and document_type in _SAFE_PRICE_DOCUMENT_TYPES
+    )
 
 
 def _intent_queries(intent: ProductIntent) -> tuple[str, ...]:
@@ -380,7 +403,7 @@ class OneCHistoryProvider:
                 item=item,
                 searchable_variants=variants,
                 indexed_variants=tuple(indexed_variants),
-                selected_price_event=_usable_price_event(item.events),
+                selected_price_event=_selected_price_event(item.events),
             ))
         item_sort_key = lambda ref: (
             indexed_items[ref[0]].item.item_id,
@@ -511,12 +534,7 @@ class OneCHistoryProvider:
                 and variant.provenance_valid
                 and event is not None
                 and event.item_id == indexed.item.item_id
-                and event.provenance_valid
-                and event.numeric_values_valid
-                and event.price_usable
-                and event.effective_unit_price_gross is not None
-                and event.effective_unit_price_gross.is_finite()
-                and event.effective_unit_price_gross > 0
+                and _history_price_source_eligible(event)
             )
             offer = offer.model_copy(update={
                 "data_provenance": {
@@ -572,12 +590,7 @@ class OneCHistoryProvider:
             and variant.provenance_valid
             and event is not None
             and event.item_id == indexed.item.item_id
-            and event.provenance_valid
-            and event.numeric_values_valid
-            and event.price_usable
-            and event.effective_unit_price_gross is not None
-            and event.effective_unit_price_gross.is_finite()
-            and event.effective_unit_price_gross > 0
+            and _history_price_source_eligible(event)
         )
         offer = offer.model_copy(update={
             "data_provenance": {
@@ -1015,7 +1028,7 @@ class OneCHistoryProvider:
             return False
         if provenance.get("effective_unit_price_gross") != event.effective_unit_price_gross:
             return False
-        if not event.price_usable or not event.numeric_values_valid or offer.price is None or offer.price <= 0:
+        if not _history_price_source_eligible(event) or offer.price is None:
             return False
         if _valid_purchase_date(event.document_date) is None:
             return False
@@ -1071,11 +1084,7 @@ class OneCHistoryProvider:
             or not variant.provenance_valid
             or event is None
             or not event.provenance_valid
-            or not event.numeric_values_valid
-            or not event.price_usable
-            or event.effective_unit_price_gross is None
-            or not event.effective_unit_price_gross.is_finite()
-            or event.effective_unit_price_gross <= 0
+            or not _history_price_source_eligible(event)
             or resolved_match.offer.price is None
             or resolved_match.offer.price != event.effective_unit_price_gross
             or resolved_match.offer.provider != "one_c_history"

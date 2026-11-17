@@ -21,7 +21,8 @@ from averon_import.core.unit_normalization import normalize_unit_family
 from averon_import.services.one_c_history.models import FIELD_NAMES
 
 
-PARSER_VERSION = 2
+PARSER_VERSION = 3
+SUPPORTED_PROFILE_PARSER_VERSIONS = frozenset(range(1, PARSER_VERSION + 1))
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_ZIP_MEMBERS = 1500
 MAX_UNCOMPRESSED_BYTES = 120 * 1024 * 1024
@@ -602,17 +603,81 @@ def _has_mapped_value(row: tuple, mapping: dict[str, int | None], fields: tuple[
     )
 
 
+def _is_numeric_price_value(value: object) -> bool:
+    if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
+        return _parse_decimal(value) is not None
+    text = _cell_value(value)
+    if text is None:
+        return False
+    scalar = text.replace("\u00a0", "").replace("\u202f", "").replace(" ", "")
+    return bool(re.fullmatch(r"[+-]?(?:(?:\d+(?:[.,]\d*)?)|(?:[.,]\d+))(?:[eE][+-]?\d+)?", scalar))
+
+
+def _shared_group_label_is_text(
+    row: tuple,
+    group_mapping: dict[str, int | None],
+    event_mapping: dict[str, int | None],
+) -> bool:
+    group_name_index = group_mapping.get("item_name")
+    price_index = event_mapping.get("reported_unit_price_gross")
+    if group_name_index is None or group_name_index != price_index or group_name_index >= len(row):
+        return False
+    return _cell_value(row[group_name_index]) is not None and not _is_numeric_price_value(row[group_name_index])
+
+
+def _has_event_context(
+    row: tuple,
+    group_mapping: dict[str, int | None],
+    event_mapping: dict[str, int | None],
+) -> bool:
+    if _has_mapped_value(row, event_mapping, (
+        "document_date", "document_type", "document_reference", "counterparty", "contract",
+        "document_stable_reference", "document_line_number",
+    )):
+        return True
+    event_code_index = event_mapping.get("item_code")
+    group_identity_columns = {
+        index for field in ("item_name", "item_code", "unit", "article", "manufacturer", "characteristic")
+        if (index := group_mapping.get(field)) is not None
+    }
+    return (
+        event_code_index is not None
+        and event_code_index not in group_identity_columns
+        and event_code_index < len(row)
+        and _cell_value(row[event_code_index]) is not None
+    )
+
+
+def _has_numeric_purchase_value(row: tuple, event_mapping: dict[str, int | None]) -> bool:
+    return any(
+        (index := event_mapping.get(field)) is not None
+        and index < len(row)
+        and _parse_decimal(row[index]) is not None
+        for field in ("quantity", "reported_unit_price_gross", "amount_gross")
+    )
+
+
 def _row_has_event_evidence(
     row: tuple,
     group_mapping: dict[str, int | None],
     event_mapping: dict[str, int | None],
 ) -> bool:
+    # In two-level TDSheets one physical column can mean a group label on a
+    # group row and unit price on an event row. Text in that shared cell is
+    # source-backed group evidence even when adjacent mapped quantity/amount
+    # columns happen to be populated on the same row.
+    if _shared_group_label_is_text(row, group_mapping, event_mapping):
+        return False
     present_fields = [
         field for field in EVENT_FIELDS
         if (index := event_mapping.get(field)) is not None
         and index < len(row) and _cell_value(row[index]) is not None
     ]
     if not present_fields:
+        return False
+    # Numeric totals and similarly sparse rows have no purchase-event context.
+    # Treat them as ambiguous instead of attaching them to the previous group.
+    if not _has_event_context(row, group_mapping, event_mapping):
         return False
     group_identity_columns = {
         index for field in ("item_name", "item_code", "unit", "article", "manufacturer", "characteristic")
@@ -886,6 +951,8 @@ def parse_workbook(
         group_count = 0
         observed_rows = 0
         skipped_row_count = 0
+        ambiguous_row_numbers: list[int] = []
+        ambiguous_group_row_numbers: list[int] = []
 
         for row_number, cells in enumerate(
             sheet.iter_rows(min_row=first_data_row, values_only=False), start=first_data_row
@@ -910,7 +977,21 @@ def parse_workbook(
                     raw_group_code = _cell_value(_mapped(row, group_mapping, "item_code"))
                     if raw_group_code and re.fullmatch(r"[-+]?\d+\.0+", raw_group_code):
                         raw_group_code = raw_group_code.split(".", 1)[0]
-                    if raw_group_name or raw_group_code:
+                    shared_name_price_cell = (
+                        group_mapping.get("item_name") is not None
+                        and group_mapping.get("item_name") == event_mapping.get("reported_unit_price_gross")
+                    )
+                    numeric_shared_label = (
+                        shared_name_price_cell
+                        and _is_numeric_price_value(_mapped(row, group_mapping, "item_name"))
+                    )
+                    if (raw_group_name or raw_group_code) and not (numeric_shared_label and not raw_group_code):
+                        if (
+                            _shared_group_label_is_text(row, group_mapping, event_mapping)
+                            and _has_numeric_purchase_value(row, event_mapping)
+                            and not _has_event_context(row, group_mapping, event_mapping)
+                        ):
+                            ambiguous_group_row_numbers.append(row_number)
                         raw_group_unit = _cell_value(_mapped(row, group_mapping, "unit")) or ""
                         name, unit = _split_name_unit(raw_group_name, raw_group_unit, item_name_parse_strategy)
                         group_count += 1
@@ -939,6 +1020,10 @@ def parse_workbook(
                         )
                     else:
                         skipped_row_count += 1
+                        if _has_numeric_purchase_value(row, event_mapping) and not _has_event_context(
+                            row, group_mapping, event_mapping,
+                        ):
+                            ambiguous_row_numbers.append(row_number)
                     continue
 
                 if current_item is None or not (current_item.item_name or current_item.item_code):
@@ -1120,6 +1205,20 @@ def parse_workbook(
         group_event_code_conflicts = sum(issue["code"] == "group_event_code_conflict" for issue in identity_issues)
         if group_event_code_conflicts:
             warnings.append({"code": "group_event_code_conflict", "count": group_event_code_conflicts, "message": "Код из строки события отличается от кода группы; для идентичности сохранён код группы, оба исходных значения оставлены в provenance."})
+        if ambiguous_row_numbers:
+            warnings.append({
+                "code": "ambiguous_rows_skipped",
+                "count": len(ambiguous_row_numbers),
+                "rows": ambiguous_row_numbers[:MAX_WARNING_EXAMPLES],
+                "message": "Строки с числовыми полями без подтверждений закупочного события пропущены как неоднозначные.",
+            })
+        if ambiguous_group_row_numbers:
+            warnings.append({
+                "code": "group_rows_with_event_values",
+                "count": len(ambiguous_group_row_numbers),
+                "rows": ambiguous_group_row_numbers[:MAX_WARNING_EXAMPLES],
+                "message": "Строки с текстом в общем поле названия группы и цены сохранены как группы, хотя содержат числовые поля события; проверьте эти строки исходного отчёта.",
+            })
         if not events:
             raise OneCImportError("В выбранной структуре не найдены строки событий закупки.")
         return ParsedWorkbook(
@@ -1172,7 +1271,7 @@ def summarize_rows(parsed: ParsedWorkbook) -> list[dict]:
 
 
 __all__ = [
-    "FIELD_ALIASES", "MAX_PREVIEW_ROWS", "PARSER_VERSION", "ParsedWorkbook",
+    "FIELD_ALIASES", "MAX_PREVIEW_ROWS", "PARSER_VERSION", "SUPPORTED_PROFILE_PARSER_VERSIONS", "ParsedWorkbook",
     "OneCImportError", "detect_workbook", "header_signature", "inspect_sheet", "parse_workbook",
     "preflight_xlsx",
 ]

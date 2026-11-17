@@ -21,6 +21,7 @@ from averon_import.services.one_c_history.models import ImportMappingRequest, Im
 from averon_import.services.one_c_history.activity import OneCHistoryActivityConflict, OneCHistoryActivityRegistry
 from averon_import.services.one_c_history.repository import OneCHistoryRepository
 from averon_import.services.one_c_history.service import OneCHistoryImportService
+from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
 from averon_import.services.one_c_history.xlsx_import import (
     OneCImportError,
     EFFECTIVE_UNIT_PRICE_PRECISION,
@@ -1734,3 +1735,123 @@ def test_formula_cells_are_rejected_without_execution(tmp_path):
             header_row=detected["header_row"], headers=detected["headers"], layout_type=detected["layout_type"],
             field_mapping=detected["field_mapping"], item_name_parse_strategy=detected["item_name_parse_strategy"],
         )
+
+
+def test_unreadable_staging_snapshot_does_not_replace_active_history(tmp_path):
+    service = _make_service(tmp_path)
+    valid_payload = _flat_xlsx_bytes(tmp_path / "valid.xlsx")
+    _preview, first = asyncio.run(_import_preview(service, valid_payload))
+    original_bytes = service.repository.database_path.read_bytes()
+    original_snapshot = service.repository.read_catalog_snapshot()
+    assert original_snapshot is not None
+
+    headers = [
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество", "Цена с НДС",
+        "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент",
+    ]
+    invalid_payload = _xlsx_bytes(tmp_path / "missing-name.xlsx", headers=headers, rows=[
+        ["001", "Шайба A", "шт", 2, 10, 20, datetime(2026, 6, 1), "Поступление A", "Поставщик"],
+        ["002", "Шайба B", "шт", 1, 7, 7, datetime(2026, 6, 2), "Поступление B", "Поставщик"],
+        ["003", None, "шт", 1, 5, 5, datetime(2026, 6, 3), "Поступление без имени", "Поставщик"],
+    ])
+
+    with pytest.raises(OneCImportError, match=r"(?i)строка 4") as error:
+        asyncio.run(_import_preview(service, invalid_payload))
+
+    assert "наименован" in str(error.value).casefold()
+    assert service.repository.database_path.read_bytes() == original_bytes
+    assert service.repository.active_metadata()["sha256"] == first["active_import"]["sha256"]
+    assert service.repository.read_catalog_snapshot() == original_snapshot
+
+
+def test_sourcing_projection_failure_does_not_replace_active_history(tmp_path, monkeypatch):
+    service = _make_service(tmp_path)
+    valid_payload = _flat_xlsx_bytes(tmp_path / "valid.xlsx")
+    _preview, first = asyncio.run(_import_preview(service, valid_payload))
+    original_bytes = service.repository.database_path.read_bytes()
+    rows = [
+        ["001", "Шайба", "шт", 2, 8, 16, "Поставщик"],
+    ]
+    payload = _xlsx_bytes(
+        tmp_path / "projection-failure.xlsx",
+        headers=["Код номенклатуры", "Наименование", "Ед. изм.", "Количество", "Цена с НДС", "Сумма с НДС", "Контрагент"],
+        rows=rows,
+    )
+
+    def reject_projection(_snapshot):
+        raise ValueError("injected projection failure")
+
+    monkeypatch.setattr(OneCHistoryProvider, "_build_projection", staticmethod(reject_projection))
+    with pytest.raises(OneCImportError, match="Текущий снимок не изменён"):
+        asyncio.run(_import_preview(service, payload))
+
+    assert service.repository.database_path.read_bytes() == original_bytes
+    assert service.repository.active_metadata()["sha256"] == first["active_import"]["sha256"]
+
+
+def test_ambiguous_group_and_numeric_total_rows_do_not_become_purchase_events(tmp_path):
+    path = tmp_path / "ambiguous-hierarchy.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    for row_number, values in (
+        (9, ["Номенклатура", None, None, None, None, None]),
+        (10, ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент"]),
+        (11, ["Группа A", None, None, None, None, None]),
+        (12, [10, 1, 10, datetime(2026, 6, 1), "Поступление A", "Поставщик"]),
+        (13, ["Группа B", 2, 40, None, None, None]),
+        (14, [20, 1, 20, datetime(2026, 6, 2), "Поступление B", "Поставщик"]),
+        (15, [30, 3, 90, None, None, None]),
+    ):
+        for column, value in enumerate(values, start=1):
+            if value is not None:
+                sheet.cell(row=row_number, column=column, value=value)
+    workbook.save(path)
+
+    _detected, parsed = _parse_detected_workbook(path)
+
+    assert [(event.item_name, event.effective_unit_price_gross) for event in parsed.events] == [
+        ("Группа A", "10"), ("Группа B", "20"),
+    ]
+    assert [event.source_row for event in parsed.events] == [12, 14]
+    assert parsed.group_count == 2
+    assert parsed.skipped_row_count == 1
+    skipped = next(warning for warning in parsed.warnings if warning["code"] == "ambiguous_rows_skipped")
+    assert skipped["rows"] == [15]
+    group_warning = next(warning for warning in parsed.warnings if warning["code"] == "group_rows_with_event_values")
+    assert group_warning["rows"] == [13]
+
+
+def test_saved_parser_v2_profile_remains_usable_after_parser_upgrade(tmp_path):
+    service = _make_service(tmp_path / "service")
+    path = tmp_path / "parser-v2-profile.xlsx"
+    payload = _flat_xlsx_bytes(path)
+    detected = detect_workbook(path)
+    mapping = {key: index for key, index in detected["event_field_mapping"].items() if index is not None}
+    profile = service.repository.save_profile(ImportProfile(
+        name="Parser v2 mapping",
+        layout_type=detected["layout_type"],
+        sheet_name=detected["sheet_name"],
+        header_row=detected["header_row"],
+        field_mapping=mapping,
+        event_field_mapping=mapping,
+        header_signature=detected["header_signature"],
+        parser_version=2,
+    ))
+
+    preview = asyncio.run(service.create_preview(_upload(payload), profile_id=profile.profile_id))
+    assert preview["mapping_required"] is False
+    request = ImportMappingRequest(
+        preview_id=preview["preview_id"],
+        sheet_name=preview["sheet_name"],
+        header_row=preview["header_row"],
+        layout_type=preview["layout_type"],
+        field_mapping=preview["field_mapping"],
+        event_field_mapping=preview["event_field_mapping"],
+        item_name_parse_strategy=preview["item_name_parse_strategy"],
+    )
+    result = asyncio.run(service.import_confirmed(request))
+
+    assert result["status"] == "succeeded"
+    assert result["active_import"]["mapping_provenance"]["profile_id"] == profile.profile_id
+    assert service.repository.profile(profile.profile_id).parser_version == 2

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -22,7 +23,11 @@ from averon_import.services.one_c_history.read_model import (
     OneCHistoryReadError,
     OneCHistoryVariant,
 )
-from averon_import.services.one_c_history.xlsx_import import PARSER_VERSION, ParsedWorkbook
+from averon_import.services.one_c_history.xlsx_import import (
+    PARSER_VERSION,
+    SUPPORTED_PROFILE_PARSER_VERSIONS,
+    ParsedWorkbook,
+)
 
 
 class OneCHistoryRepository:
@@ -83,14 +88,11 @@ class OneCHistoryRepository:
         return next((item for item in self.profiles() if item.profile_id == profile_id), None)
 
     def compatible_profiles(self, *, sheet_name: str, signature: str) -> list[ImportProfile]:
-        supported_versions = {PARSER_VERSION}
-        if PARSER_VERSION == 2:
-            supported_versions.add(1)
         return [
             item for item in self.profiles()
             if item.sheet_name == sheet_name
             and item.header_signature == signature
-            and item.parser_version in supported_versions
+            and item.parser_version in SUPPORTED_PROFILE_PARSER_VERSIONS
         ]
 
     def compatible_profile(self, *, sheet_name: str, signature: str) -> ImportProfile | None:
@@ -340,14 +342,21 @@ class OneCHistoryRepository:
         return unicodedata.normalize("NFKC", value).strip()
 
     def read_catalog_snapshot(self) -> OneCHistoryCatalogSnapshot | None:
-        """Read one consistent immutable projection while activation is excluded."""
+        """Read one consistent immutable projection of the active snapshot."""
+        return self._read_catalog_snapshot(self.database_path)
 
-        if not self.database_path.is_file():
+    def _read_catalog_snapshot(self, database_path: Path) -> OneCHistoryCatalogSnapshot | None:
+        """Run the canonical reader against an explicit snapshot file."""
+        if not database_path.is_file():
             return None
         with self._lock:
             connection: sqlite3.Connection | None = None
             try:
-                connection = self._connect()
+                connection = (
+                    self._connect()
+                    if database_path == self.database_path
+                    else self._connect(database_path)
+                )
                 metadata, version = self._metadata_and_version(connection)
                 item_rows = connection.execute(
                     "SELECT item_id,source_item_code,display_name,raw_unit,unit_family,"
@@ -404,6 +413,18 @@ class OneCHistoryRepository:
                     if (canonical_family or family) and family != (canonical_family or ""):
                         integrity_conflicts.add("unit_family_provenance_invalid")
                     if not item_id or item_id in item_payload or not display_name:
+                        if item_id and not display_name:
+                            missing_name_rows = [
+                                self._source_row(event_row["source_row"])
+                                for event_row in event_rows
+                                if event_row["item_id"] == item_id
+                                and not self._source_text(event_row["item_name"])[0]
+                            ]
+                            source_rows = [row for row, valid in missing_name_rows if valid]
+                            if source_rows:
+                                raise OneCHistoryReadError(
+                                    f"Строка {min(source_rows)}: в закупочном событии отсутствует наименование номенклатуры."
+                                )
                         raise OneCHistoryReadError("История закупок недоступна")
                     item_payload[item_id] = {
                         "item_id": item_id,
@@ -829,8 +850,18 @@ class OneCHistoryRepository:
                 sidecar.unlink(missing_ok=True)
             raise
 
-    def activate(self, staging: Path) -> list[str]:
+    def activate(
+        self,
+        staging: Path,
+        *,
+        validate_snapshot: Callable[[OneCHistoryCatalogSnapshot], object] | None = None,
+    ) -> list[str]:
         with self._lock:
+            snapshot = self._read_catalog_snapshot(staging)
+            if snapshot is None:
+                raise OneCHistoryReadError("Проверочный снимок истории не найден.")
+            if validate_snapshot is not None:
+                validate_snapshot(snapshot)
             os.replace(staging, self.database_path)
             warnings = []
             try:

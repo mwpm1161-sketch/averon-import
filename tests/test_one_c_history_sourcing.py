@@ -49,6 +49,7 @@ def _event(
     quantity="2",
     price_usable=True,
     counterparty="Контрагент синтетический",
+    document_type="Поступление товаров и услуг",
     warehouse="",
     currency=None,
     group_number=1,
@@ -63,7 +64,7 @@ def _event(
         group_number=group_number,
         source_row=row,
         document_date=when,
-        document_type="Поступление товаров и услуг",
+        document_type=document_type,
         document_reference=f"synthetic-{row}",
         counterparty=counterparty,
         contract="synthetic contract",
@@ -289,6 +290,44 @@ def test_exact_article_match_with_compatible_unit_and_price_is_safe(tmp_path):
     assert result.selected_offer is not None
     assert result.match_results[0].decision == MatchDecision.MATCH
     assert result.selected_offer.data_provenance["source"] == "one_c_history"
+
+
+def test_negative_quantity_return_is_selected_for_diagnostics_but_never_safe(tmp_path):
+    _, provider = _provider(tmp_path, [
+        _event(row=2, when="2026-06-01", price="10", reported="10", amount="20", quantity="2"),
+        _event(row=3, when="2026-09-01", price="10", reported="10", amount="-20", quantity="-2"),
+    ])
+
+    result = provider.lookup(_intent())
+
+    assert result.outcome == HistoryMatchOutcome.REVIEW
+    assert result.selected_offer is None
+    assert result.candidates[0].price == Decimal("10")
+    assert result.candidates[0].data_provenance["selected_event_id"].endswith(":3")
+    assert result.candidates[0].data_provenance["purchased_quantity"] == Decimal("-2")
+
+
+@pytest.mark.parametrize("document_type", ["Корректировка поступления", "Неизвестная операция"])
+def test_unconfirmed_document_type_cannot_create_safe_history_price(tmp_path, document_type):
+    _, provider = _provider(tmp_path, [
+        _event(row=2, when="2026-06-01"),
+        _event(row=3, when="2026-09-01", document_type=document_type),
+    ])
+
+    result = provider.lookup(_intent())
+
+    assert result.outcome == HistoryMatchOutcome.REVIEW
+    assert result.selected_offer is None
+    assert result.candidates[0].data_provenance["selected_event_id"].endswith(":3")
+
+
+def test_advance_report_without_counterparty_can_remain_a_confirmed_history_purchase(tmp_path):
+    _, provider = _provider(tmp_path, [_event(document_type="Авансовый отчет", counterparty="")])
+
+    result = provider.lookup(_intent())
+
+    assert result.outcome == HistoryMatchOutcome.SAFE_MATCH
+    assert result.selected_offer is not None
 
 
 def test_provider_warehouse_is_from_same_selected_event_as_historical_price(tmp_path):

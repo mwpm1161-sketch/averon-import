@@ -20,10 +20,13 @@ from averon_import.services.one_c_history.models import (
 )
 from averon_import.services.one_c_history.repository import OneCHistoryRepository
 from averon_import.services.one_c_history.activity import OneCHistoryActivityConflict, OneCHistoryActivityRegistry
+from averon_import.services.one_c_history.read_model import OneCHistoryReadError
+from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
 from averon_import.services.one_c_history.xlsx_import import (
     MAX_PREVIEW_ROWS,
     MAX_UPLOAD_BYTES,
     PARSER_VERSION,
+    SUPPORTED_PROFILE_PARSER_VERSIONS,
     OneCImportError,
     ParsedWorkbook,
     detect_workbook,
@@ -168,7 +171,7 @@ class OneCHistoryImportService:
                 incompatible_profile = not (
                     requested_profile.sheet_name == detected["sheet_name"]
                     and requested_profile.header_signature == detected["header_signature"]
-                    and requested_profile.parser_version in ({PARSER_VERSION, 1} if PARSER_VERSION == 2 else {PARSER_VERSION})
+                    and requested_profile.parser_version in SUPPORTED_PROFILE_PARSER_VERSIONS
                 )
                 if incompatible_profile:
                     requested_profile = None
@@ -194,7 +197,7 @@ class OneCHistoryImportService:
 
             if profile_to_apply:
                 detected["layout_type"] = profile_to_apply.layout_type
-                old_profile_bridge = profile_to_apply.parser_version == 1 and PARSER_VERSION == 2
+                old_profile_bridge = profile_to_apply.parser_version == 1 and PARSER_VERSION >= 2
                 detected_warehouse = detected.get("event_field_mapping", {}).get("warehouse")
                 old_group_mapping = profile_to_apply.group_field_mapping or profile_to_apply.field_mapping
                 old_event_mapping = profile_to_apply.event_field_mapping or profile_to_apply.field_mapping
@@ -726,7 +729,15 @@ class OneCHistoryImportService:
                     profile_id=profile_id, mapping_provenance=provenance,
                     semantic_import_fingerprint=semantic_import_fingerprint,
                 )
-                post_commit_warnings.extend(self.repository.activate(staging))
+                try:
+                    activation_warnings = await asyncio.to_thread(
+                        self.repository.activate,
+                        staging,
+                        validate_snapshot=OneCHistoryProvider._build_projection,
+                    )
+                except OneCHistoryReadError as exc:
+                    raise OneCImportError(str(exc)) from exc
+                post_commit_warnings.extend(activation_warnings)
                 committed = True
                 staging = None
             try:
