@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import tempfile
 import unicodedata
@@ -16,6 +17,7 @@ import zipfile
 from xml.etree import ElementTree
 
 from openpyxl import load_workbook
+from openpyxl.utils.cell import range_boundaries
 
 from averon_import.core.unit_normalization import normalize_unit_family
 from averon_import.services.one_c_history.models import FIELD_NAMES
@@ -35,6 +37,9 @@ MAX_HEADER_LENGTH = 512
 MAX_PREVIEW_ROWS = 12
 MAX_WARNING_EXAMPLES = 5
 EFFECTIVE_UNIT_PRICE_PRECISION = 50
+MAX_EXCEL_ROWS = 1_048_576
+MAX_EXCEL_COLUMNS = 16_384
+_OFFICE_REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
 FIELD_ALIASES = {
     "item_code": {"кодноменклатуры", "номенклатурныйкод", "номерноменклатуры", "номеркодноменклатуры", "номенклатурныйномер", "itemcode", "nomenclaturenumber", "1citemcode"},
@@ -194,6 +199,12 @@ class ParsedWorkbook:
         ]
 
 
+@dataclass(frozen=True)
+class _XlsxPreflightResult:
+    normalized_path: Path | None
+    worksheet_bounds: dict[str, tuple[int, int, int, int]]
+
+
 def _header_key(value: object) -> str:
     text = unicodedata.normalize("NFKC", str(value or "")).casefold().replace("ё", "е")
     return re.sub(r"[^a-zа-я0-9]+", "", text)
@@ -254,8 +265,265 @@ def _relationship_mentions_lowercase_shared_strings(archive: zipfile.ZipFile) ->
     return False
 
 
-def preflight_xlsx(path: Path) -> Path | None:
-    """Validate OOXML bounds; return a temporary narrow shared-string fix if needed."""
+def _local_xml_name(tag: object) -> str:
+    return str(tag).rsplit("}", 1)[-1]
+
+
+def _resolve_package_target(base_dir: str, target: str) -> str:
+    target = target.replace("\\", "/")
+    part = posixpath.normpath(
+        target.lstrip("/") if target.startswith("/") else posixpath.join(base_dir, target)
+    )
+    if part in {"", ".", ".."} or part.startswith("../"):
+        raise OneCImportError("Структура связей XLSX содержит путь вне архива.")
+    return part
+
+
+def _relationships(archive: zipfile.ZipFile, part: str, members: dict[str, str]) -> dict[str, tuple[str, str]]:
+    member = members.get(part)
+    if member is None:
+        raise OneCImportError("Структура связей XLSX неполная.")
+    try:
+        root = ElementTree.fromstring(archive.read(member))
+    except (KeyError, ElementTree.ParseError, OSError, zipfile.BadZipFile) as exc:
+        raise OneCImportError("Метаданные связей XLSX повреждены.") from exc
+    if _local_xml_name(root.tag) != "Relationships":
+        raise OneCImportError("Метаданные связей XLSX повреждены.")
+    result: dict[str, tuple[str, str]] = {}
+    for node in root:
+        if _local_xml_name(node.tag) != "Relationship":
+            continue
+        relationship_id = str(node.attrib.get("Id") or "")
+        relationship_type = str(node.attrib.get("Type") or "")
+        target = str(node.attrib.get("Target") or "")
+        if (
+            not relationship_id
+            or not relationship_type
+            or not target
+            or str(node.attrib.get("TargetMode") or "").casefold() == "external"
+            or relationship_id in result
+        ):
+            raise OneCImportError("Метаданные связей XLSX повреждены или не поддерживаются.")
+        result[relationship_id] = (relationship_type, target)
+    return result
+
+
+def _parse_excel_cell_reference(reference: str, *, sheet_name: str) -> tuple[int, int]:
+    match = re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]*)", reference)
+    if match is None:
+        raise OneCImportError(f"Лист «{sheet_name}» содержит некорректную координату ячейки.")
+    if len(match.group(2)) > 7:
+        raise OneCImportError(f"Лист «{sheet_name}» содержит координату за пределами XLSX.")
+    column = 0
+    for letter in match.group(1):
+        column = column * 26 + ord(letter) - ord("A") + 1
+    row = int(match.group(2))
+    if row > MAX_EXCEL_ROWS or column > MAX_EXCEL_COLUMNS:
+        raise OneCImportError(f"Лист «{sheet_name}» содержит координату за пределами XLSX.")
+    return row, column
+
+
+def _cell_has_stored_value(cell: ElementTree.Element) -> bool:
+    for child in cell:
+        child_name = _local_xml_name(child.tag)
+        if child_name == "f":
+            return True
+        if child_name == "v" and child.text not in (None, ""):
+            return True
+        if child_name == "is" and any(
+            _local_xml_name(text_node.tag) == "t" and text_node.text not in (None, "")
+            for text_node in child.iter()
+        ):
+            return True
+    return False
+
+
+def _scan_worksheet_bounds(
+    archive: zipfile.ZipFile, member: str, *, sheet_name: str,
+) -> tuple[int, int, int, int]:
+    """Stream worksheet XML and derive bounds from value-bearing cell coordinates."""
+    stack: list[ElementTree.Element] = []
+    row_number: int | None = None
+    row_active = False
+    last_row_number = 0
+    last_column_number = 0
+    min_row = min_column = MAX_EXCEL_ROWS + 1
+    max_row = max_column = 0
+    worksheet_seen = False
+    sheet_data_seen = False
+    dimension_seen = False
+    try:
+        with archive.open(member) as source:
+            for event, element in ElementTree.iterparse(source, events=("start", "end")):
+                name = _local_xml_name(element.tag)
+                if event == "start":
+                    parent_name = _local_xml_name(stack[-1].tag) if stack else ""
+                    if not stack:
+                        worksheet_seen = name == "worksheet"
+                        if not worksheet_seen:
+                            raise OneCImportError(f"Компонент листа «{sheet_name}» имеет неподдерживаемую XML-структуру.")
+                    if name == "sheetData" and parent_name == "worksheet":
+                        if sheet_data_seen:
+                            raise OneCImportError(f"Лист «{sheet_name}» содержит повторные области данных.")
+                        sheet_data_seen = True
+                    if name == "dimension" and parent_name == "worksheet":
+                        if dimension_seen:
+                            raise OneCImportError(f"Лист «{sheet_name}» содержит повторные метаданные диапазона.")
+                        dimension_seen = True
+                        reference = element.attrib.get("ref")
+                        try:
+                            parsed_dimension = range_boundaries(reference) if reference else None
+                        except (TypeError, ValueError):
+                            parsed_dimension = None
+                        if parsed_dimension is None:
+                            raise OneCImportError(
+                                f"Лист «{sheet_name}»: атрибут dimension повреждён; полноту чтения подтвердить нельзя."
+                            )
+                    if name == "row":
+                        if parent_name != "sheetData":
+                            raise OneCImportError(f"Лист «{sheet_name}» содержит строку вне области данных.")
+                        if row_active:
+                            raise OneCImportError(f"Лист «{sheet_name}» содержит вложенные строки XLSX.")
+                        row_active = True
+                        raw_row = element.attrib.get("r")
+                        row_number = None
+                        if raw_row is not None:
+                            if len(raw_row) > 7 or not re.fullmatch(r"[1-9][0-9]*", raw_row):
+                                raise OneCImportError(f"Лист «{sheet_name}» содержит некорректный номер строки.")
+                            row_number = int(raw_row)
+                            if row_number > MAX_EXCEL_ROWS or row_number <= last_row_number:
+                                raise OneCImportError(f"Лист «{sheet_name}» содержит некорректный номер строки.")
+                            last_row_number = row_number
+                        last_column_number = 0
+                    stack.append(element)
+                    continue
+
+                if name == "c":
+                    parent = stack[-2] if len(stack) > 1 else None
+                    if parent is None or _local_xml_name(parent.tag) != "row" or not row_active:
+                        raise OneCImportError(f"Лист «{sheet_name}» содержит ячейку вне корректной строки.")
+                    reference = element.attrib.get("r")
+                    significant = _cell_has_stored_value(element)
+                    if reference is None:
+                        if significant:
+                            raise OneCImportError(
+                                f"Лист «{sheet_name}» содержит ячейку с данными без координаты."
+                            )
+                    else:
+                        cell_row, cell_column = _parse_excel_cell_reference(reference, sheet_name=sheet_name)
+                        if row_number is not None and cell_row != row_number:
+                            raise OneCImportError(
+                                f"Лист «{sheet_name}» содержит координату ячейки, не совпадающую с номером строки."
+                            )
+                        if cell_column <= last_column_number:
+                            raise OneCImportError(
+                                f"Лист «{sheet_name}» содержит повторные или переставленные координаты ячеек."
+                            )
+                        last_column_number = cell_column
+                        if significant:
+                            if row_number is None:
+                                raise OneCImportError(
+                                    f"Лист «{sheet_name}» содержит данные без явного номера строки."
+                                )
+                            min_row = min(min_row, cell_row)
+                            min_column = min(min_column, cell_column)
+                            max_row = max(max_row, cell_row)
+                            max_column = max(max_column, cell_column)
+                    if parent is not None:
+                        parent.remove(element)
+                    element.clear()
+                elif name == "row":
+                    parent = stack[-2] if len(stack) > 1 else None
+                    if parent is not None and _local_xml_name(parent.tag) == "sheetData":
+                        if not row_active:
+                            raise OneCImportError(f"Лист «{sheet_name}» содержит некорректную строку XLSX.")
+                        row_active = False
+                        row_number = None
+                        parent.remove(element)
+                        element.clear()
+                    else:
+                        element.clear()
+                elif not any(_local_xml_name(ancestor.tag) == "c" for ancestor in stack[:-1]):
+                    parent = stack[-2] if len(stack) > 1 else None
+                    if parent is not None:
+                        parent.remove(element)
+                    element.clear()
+                stack.pop()
+    except OneCImportError:
+        raise
+    except (ElementTree.ParseError, KeyError, OSError, EOFError, zipfile.BadZipFile, RuntimeError) as exc:
+        raise OneCImportError(
+            f"Не удалось проверить XML листа «{sheet_name}»; полноту чтения подтвердить нельзя."
+        ) from exc
+    if not worksheet_seen:
+        raise OneCImportError(f"Компонент листа «{sheet_name}» имеет неподдерживаемую XML-структуру.")
+    if max_row == 0:
+        return 1, 1, 1, 1
+    return min_row, min_column, max_row, max_column
+
+
+def _scan_workbook_worksheets(
+    archive: zipfile.ZipFile, members: dict[str, str],
+) -> dict[str, tuple[int, int, int, int]]:
+    root_relationships = _relationships(archive, "_rels/.rels", members)
+    office_document = [
+        target for relationship_type, target in root_relationships.values()
+        if relationship_type.casefold().endswith("/officedocument")
+    ]
+    if len(office_document) != 1:
+        raise OneCImportError("В книге XLSX не удалось однозначно определить workbook.")
+    workbook_part = _resolve_package_target("", office_document[0])
+    workbook_member = members.get(workbook_part)
+    if workbook_member is None:
+        raise OneCImportError("В книге XLSX отсутствует workbook.")
+    workbook_relationship_part = posixpath.join(
+        posixpath.dirname(workbook_part), "_rels", posixpath.basename(workbook_part) + ".rels",
+    )
+    workbook_relationships = _relationships(archive, workbook_relationship_part, members)
+    sheet_entries: list[tuple[str, str]] = []
+    stack: list[str] = []
+    try:
+        with archive.open(workbook_member) as source:
+            for event, element in ElementTree.iterparse(source, events=("start", "end")):
+                name = _local_xml_name(element.tag)
+                if event == "start":
+                    stack.append(name)
+                    continue
+                if name == "sheet" and len(stack) > 1 and stack[-2] == "sheets":
+                    sheet_name = str(element.attrib.get("name") or "")
+                    relationship_id = str(element.attrib.get(f"{{{_OFFICE_REL_NS}}}id") or "")
+                    if not sheet_name or not relationship_id:
+                        raise OneCImportError("Метаданные листов XLSX повреждены.")
+                    sheet_entries.append((sheet_name, relationship_id))
+                element.clear()
+                stack.pop()
+    except OneCImportError:
+        raise
+    except (ElementTree.ParseError, KeyError, OSError, EOFError, zipfile.BadZipFile, RuntimeError) as exc:
+        raise OneCImportError("Метаданные листов XLSX повреждены.") from exc
+    if not sheet_entries or len({name for name, _relationship_id in sheet_entries}) != len(sheet_entries):
+        raise OneCImportError("Метаданные листов XLSX пусты или содержат повторные имена.")
+
+    bounds: dict[str, tuple[int, int, int, int]] = {}
+    used_parts: set[str] = set()
+    base_dir = posixpath.dirname(workbook_part)
+    for sheet_name, relationship_id in sheet_entries:
+        relationship = workbook_relationships.get(relationship_id)
+        if relationship is None:
+            raise OneCImportError("Для листа XLSX отсутствует запись связи.")
+        relationship_type, target = relationship
+        if relationship_type.casefold().endswith("/worksheet"):
+            part = _resolve_package_target(base_dir, target)
+            member = members.get(part)
+            if member is None or part in used_parts:
+                raise OneCImportError("Компонент листа XLSX отсутствует или связан несколько раз.")
+            used_parts.add(part)
+            bounds[sheet_name] = _scan_worksheet_bounds(archive, member, sheet_name=sheet_name)
+    return bounds
+
+
+def _preflight_xlsx_with_bounds(path: Path) -> _XlsxPreflightResult:
+    """Validate package limits and worksheet coordinates without trusting dimensions."""
     try:
         archive = zipfile.ZipFile(path)
     except (OSError, zipfile.BadZipFile) as exc:
@@ -267,6 +535,7 @@ def preflight_xlsx(path: Path) -> Path | None:
         total_uncompressed = 0
         names: set[str] = set()
         folded_names: set[str] = set()
+        member_lookup: dict[str, str] = {}
         for info in infos:
             name = info.filename.replace("\\", "/")
             parts = Path(name).parts
@@ -276,6 +545,7 @@ def preflight_xlsx(path: Path) -> Path | None:
                 raise OneCImportError("Архив XLSX содержит повторные компоненты без учёта регистра.")
             names.add(name)
             folded_names.add(name.casefold())
+            member_lookup[name] = info.filename
             if info.file_size < 0 or info.compress_size < 0:
                 raise OneCImportError("Архив XLSX повреждён.")
             total_uncompressed += info.file_size
@@ -296,10 +566,11 @@ def preflight_xlsx(path: Path) -> Path | None:
                 if any(str(node.attrib.get("TargetMode", "")).casefold() == "external" for node in relationship_root):
                     raise OneCImportError("Внешние ссылки в XLSX не поддерживаются.")
 
+        worksheet_bounds = _scan_workbook_worksheets(archive, member_lookup)
         canonical = "xl/sharedStrings.xml"
         case_variants = [info for info in infos if info.filename.casefold() == canonical.casefold()]
         if canonical in names or not case_variants or not _relationship_mentions_lowercase_shared_strings(archive):
-            return None
+            return _XlsxPreflightResult(None, worksheet_bounds)
         if len(case_variants) != 1 or case_variants[0].filename != "xl/SharedStrings.xml":
             raise OneCImportError("Несовпадение регистра компонента sharedStrings не поддерживается.")
         fd, temp_name = tempfile.mkstemp(prefix="averon-onec-normalized-", suffix=".xlsx", dir=path.parent)
@@ -317,17 +588,46 @@ def preflight_xlsx(path: Path) -> Path | None:
                     with archive.open(info, "r") as source, output.open(replacement, "w") as destination:
                         while chunk := source.read(1024 * 1024):
                             destination.write(chunk)
-            return normalized_path
+            return _XlsxPreflightResult(normalized_path, worksheet_bounds)
         except Exception:
             normalized_path.unlink(missing_ok=True)
             raise
 
 
+def preflight_xlsx(path: Path) -> Path | None:
+    """Validate package safety and physical worksheet coordinates."""
+    return _preflight_xlsx_with_bounds(path).normalized_path
+
+
 def _open_workbook(path: Path):
-    normalized = preflight_xlsx(path)
+    preflight = _preflight_xlsx_with_bounds(path)
+    normalized = preflight.normalized_path
+    workbook = None
     try:
-        return load_workbook(normalized or path, read_only=True, data_only=False, keep_links=False), normalized
+        workbook = load_workbook(normalized or path, read_only=True, data_only=False, keep_links=False)
+        for sheet in workbook.worksheets:
+            bounds = preflight.worksheet_bounds.get(sheet.title)
+            if bounds is None:
+                raise OneCImportError("Не удалось проверить физические границы листа XLSX.")
+            min_row, min_column, max_row, max_column = bounds
+            # Read-only openpyxl otherwise treats worksheet.dimension as a
+            # hard iterator boundary. Replace all four cached bounds with the
+            # coordinates verified from worksheet XML.
+            sheet.reset_dimensions()
+            sheet._min_row = min_row
+            sheet._min_column = min_column
+            sheet._max_row = max_row
+            sheet._max_column = max_column
+        return workbook, normalized
+    except OneCImportError:
+        if workbook is not None:
+            workbook.close()
+        if normalized:
+            normalized.unlink(missing_ok=True)
+        raise
     except Exception as exc:
+        if workbook is not None:
+            workbook.close()
         if normalized:
             normalized.unlink(missing_ok=True)
         raise OneCImportError("Не удалось прочитать книгу XLSX. Проверьте формат и структуру файла.") from exc
@@ -507,7 +807,7 @@ def inspect_sheet_mapping(
             raise OneCImportError("Выбранный лист отсутствует в книге.")
         sheet = workbook[sheet_name]
         if (sheet.max_column or 0) > MAX_COLUMNS:
-            raise OneCImportError("Размер листа XLSX превышает допустимые пределы.")
+            raise OneCImportError("В листе XLSX слишком много столбцов.")
         if group_header_row is None and event_header_row is None:
             structure = _detect_sheet_structure(sheet)
             data_header_row = structure.get("event_header_row") or structure["header_row"]
@@ -728,9 +1028,11 @@ def detect_workbook(path: Path) -> dict:
     try:
         sheets = list(workbook.sheetnames)
         candidates = []
+        too_wide_sheet_found = False
         for sheet_name in sheets:
             sheet = workbook[sheet_name]
             if (sheet.max_column or 0) > MAX_COLUMNS:
+                too_wide_sheet_found = True
                 continue
             try:
                 structure = _detect_sheet_structure(sheet)
@@ -740,6 +1042,8 @@ def detect_workbook(path: Path) -> dict:
             score += sum(index is not None for index in structure["group_field_mapping"].values())
             candidates.append((sheet_name, structure, sheet, score))
         if not candidates:
+            if too_wide_sheet_found:
+                raise OneCImportError("В листе XLSX слишком много столбцов.")
             raise OneCImportError("В книге нет листа с заголовками для ручного сопоставления.")
         tdsheet = next((candidate for candidate in candidates if candidate[0].casefold() == "tdsheet"), None)
         recognized = [candidate for candidate in candidates if candidate[3] > 0]

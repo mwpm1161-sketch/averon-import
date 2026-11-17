@@ -68,6 +68,53 @@ def _flat_xlsx_bytes(path: Path, *, shift=0, sheet_name="TDSheet", name="Шай�
     return path.read_bytes()
 
 
+def _two_event_flat_xlsx_bytes(
+    path: Path, *, sheet_name="TDSheet", extra_value_column: int | None = None,
+) -> bytes:
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = sheet_name
+    sheet.append([
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена с НДС", "Сумма с НДС", "Контрагент",
+    ])
+    sheet.append(["ITEM-1", "Шайба", "шт", 2, 5, 10, "Поставщик A"])
+    sheet.append(["ITEM-1", "Шайба", "шт", 1, 7, 7, "Поставщик B"])
+    if extra_value_column is not None:
+        sheet.cell(row=1, column=extra_value_column, value="Вне допустимого диапазона")
+    workbook.save(path)
+    return path.read_bytes()
+
+
+def _rewrite_sheet_xml(path: Path, transform, *, sheet_part="xl/worksheets/sheet1.xml") -> None:
+    temp_path = path.with_suffix(".rewritten.xlsx")
+    with zipfile.ZipFile(path) as source, zipfile.ZipFile(temp_path, "w") as destination:
+        for info in source.infolist():
+            payload = source.read(info.filename)
+            if info.filename == sheet_part:
+                payload = transform(payload)
+            destination.writestr(info, payload)
+    temp_path.replace(path)
+
+
+def _set_sheet_dimension(path: Path, dimension: str | None, *, sheet_part="xl/worksheets/sheet1.xml") -> None:
+    main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+    def update(payload: bytes) -> bytes:
+        root = ET.fromstring(payload)
+        node = root.find(f"{{{main_ns}}}dimension")
+        if dimension is None:
+            if node is not None:
+                root.remove(node)
+        elif node is None:
+            root.insert(0, ET.Element(f"{{{main_ns}}}dimension", {"ref": dimension}))
+        else:
+            node.set("ref", dimension)
+        return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+    _rewrite_sheet_xml(path, update, sheet_part=sheet_part)
+
+
 def _flat_warehouse_xlsx_bytes(path: Path, *, warehouse_a="Склад A", warehouse_b="Склад B", duplicate=False) -> bytes:
     workbook = Workbook()
     sheet = workbook.active
@@ -246,6 +293,210 @@ def test_one_c_header_scan_boundary_rows_preserve_flat_and_two_level_headers(tmp
     assert (detected.get("event_header_row") or detected["header_row"]) == header_row
     assert detected["layout_type"] == ("hierarchical_grouped" if layout == "two_level" else "flat")
     assert len(parsed.events) == (2 if layout == "two_level" else 1)
+
+
+def test_understated_worksheet_dimension_does_not_hide_physical_purchase_rows(tmp_path):
+    path = tmp_path / "understated-dimension.xlsx"
+    _two_event_flat_xlsx_bytes(path)
+    _set_sheet_dimension(path, "A1:G2")
+
+    with zipfile.ZipFile(path) as archive:
+        sheet_xml = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    physical_cells = {cell.attrib.get("r") for cell in sheet_xml.findall(f".//{{{main_ns}}}c")}
+    assert "A3" in physical_cells
+
+    _detected, parsed = _parse_detected_workbook(path)
+
+    assert [event.source_row for event in parsed.events] == [2, 3]
+
+
+def test_overstated_dimension_is_ignored_and_actual_bounds_are_bounded(tmp_path):
+    path = tmp_path / "overstated-dimension.xlsx"
+    _two_event_flat_xlsx_bytes(path)
+    _set_sheet_dimension(path, "A1:XFD1048576")
+
+    _detected, parsed = _parse_detected_workbook(path)
+
+    assert [event.source_row for event in parsed.events] == [2, 3]
+    assert parsed.physical_row_count == 3
+
+
+def test_missing_dimension_is_recovered_from_cell_coordinates(tmp_path):
+    path = tmp_path / "missing-dimension.xlsx"
+    _two_event_flat_xlsx_bytes(path)
+    _set_sheet_dimension(path, None)
+
+    _detected, parsed = _parse_detected_workbook(path)
+
+    assert [event.source_row for event in parsed.events] == [2, 3]
+
+
+def test_malformed_dimension_fails_with_a_controlled_error(tmp_path):
+    path = tmp_path / "malformed-dimension.xlsx"
+    _two_event_flat_xlsx_bytes(path)
+    _set_sheet_dimension(path, "not-a-cell-range")
+
+    with pytest.raises(OneCImportError, match="атрибут dimension повреждён"):
+        detect_workbook(path)
+
+
+def test_zero_range_dimension_is_replaced_by_verified_cell_bounds(tmp_path):
+    path = tmp_path / "zero-range-dimension.xlsx"
+    _two_event_flat_xlsx_bytes(path)
+    _set_sheet_dimension(path, "A1:A0")
+
+    _detected, parsed = _parse_detected_workbook(path)
+
+    assert [event.source_row for event in parsed.events] == [2, 3]
+
+
+@pytest.mark.parametrize(
+    ("invalid_reference", "message"),
+    [
+        ("A0", "некорректную координату ячейки"),
+        ("A4", "не совпадающую с номером строки"),
+        ("A999999999999999999999999999", "координату за пределами XLSX"),
+    ],
+)
+def test_invalid_cell_coordinates_are_not_silently_repaired(tmp_path, invalid_reference, message):
+    path = tmp_path / "invalid-cell-coordinate.xlsx"
+    _two_event_flat_xlsx_bytes(path)
+
+    def invalidate_cell(payload: bytes) -> bytes:
+        main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        root = ET.fromstring(payload)
+        target = next(cell for cell in root.findall(f".//{{{main_ns}}}c") if cell.attrib.get("r") == "A3")
+        target.set("r", invalid_reference)
+        return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+    _rewrite_sheet_xml(path, invalidate_cell)
+
+    with pytest.raises(OneCImportError, match=message):
+        detect_workbook(path)
+
+
+def test_formula_beyond_understated_dimension_is_still_rejected(tmp_path):
+    path = tmp_path / "formula-beyond-dimension.xlsx"
+    _two_event_flat_xlsx_bytes(path)
+
+    def add_formula(payload: bytes) -> bytes:
+        main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        root = ET.fromstring(payload)
+        cell = next(cell for cell in root.findall(f".//{{{main_ns}}}c") if cell.attrib.get("r") == "E3")
+        for child in list(cell):
+            cell.remove(child)
+        ET.SubElement(cell, f"{{{main_ns}}}f").text = "1+1"
+        return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+    _rewrite_sheet_xml(path, add_formula)
+    _set_sheet_dimension(path, "A1:G2")
+
+    detected = detect_workbook(path)
+    with pytest.raises(OneCImportError, match="Формулы"):
+        parse_workbook(
+            path, filename=path.name, file_sha256="e" * 64,
+            sheet_name=detected["sheet_name"], header_row=detected["header_row"],
+            headers=detected["headers"], layout_type=detected["layout_type"],
+            field_mapping=detected["field_mapping"],
+            item_name_parse_strategy=detected["item_name_parse_strategy"],
+        )
+
+
+def test_sparse_rows_keep_excel_source_numbers_and_style_only_rows_are_ignored(tmp_path):
+    path = tmp_path / "sparse-rows.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    sheet.append([
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена с НДС", "Сумма с НДС", "Контрагент",
+    ])
+    sheet.cell(row=5, column=1, value="ITEM-1")
+    for column, value in enumerate(["Шайба", "шт", 2, 5, 10, "Поставщик A"], start=2):
+        sheet.cell(row=5, column=column, value=value)
+    sheet.cell(row=100, column=1, value="ITEM-1")
+    for column, value in enumerate(["Шайба", "шт", 1, 7, 7, "Поставщик B"], start=2):
+        sheet.cell(row=100, column=column, value=value)
+    sheet.cell(row=100_000, column=1).number_format = "0.00"
+    workbook.save(path)
+    _set_sheet_dimension(path, "A1:G2")
+
+    _detected, parsed = _parse_detected_workbook(path)
+
+    assert [event.source_row for event in parsed.events] == [5, 100]
+    assert parsed.physical_row_count == 100
+
+
+def test_value_beyond_column_limit_is_rejected_not_truncated(tmp_path):
+    path = tmp_path / "wide-data.xlsx"
+    _two_event_flat_xlsx_bytes(path, extra_value_column=101)
+
+    with pytest.raises(OneCImportError, match="слишком много столбцов"):
+        detect_workbook(path)
+    with pytest.raises(OneCImportError, match="слишком много столбцов"):
+        inspect_sheet_mapping(path, "TDSheet")
+
+
+def test_style_only_cells_beyond_column_limit_do_not_count_as_data(tmp_path):
+    path = tmp_path / "wide-style-only.xlsx"
+    _two_event_flat_xlsx_bytes(path)
+
+    def add_style_only_cell(payload: bytes) -> bytes:
+        main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        root = ET.fromstring(payload)
+        sheet_data = root.find(f"{{{main_ns}}}sheetData")
+        row = next(row for row in sheet_data.findall(f"{{{main_ns}}}row") if row.attrib.get("r") == "1")
+        ET.SubElement(row, f"{{{main_ns}}}c", {"r": "CW1", "s": "1"})
+        return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+    _rewrite_sheet_xml(path, add_style_only_cell)
+
+    _detected, parsed = _parse_detected_workbook(path)
+
+    assert len(parsed.events) == 2
+
+
+def test_selected_sheet_detection_preview_mapping_and_import_share_physical_bounds(tmp_path):
+    path = tmp_path / "multiple-sheets-understated.xlsx"
+    workbook = Workbook()
+    other = workbook.active
+    other.title = "Other"
+    tdsheet = workbook.create_sheet("TDSheet")
+    headers = [
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена с НДС", "Сумма с НДС", "Контрагент",
+    ]
+    for sheet, supplier in ((other, "Other Supplier"), (tdsheet, "TDSheet Supplier")):
+        sheet.append(headers)
+        sheet.append(["ITEM-1", "Шайба", "шт", 2, 5, 10, supplier])
+        sheet.append(["ITEM-1", "Шайба", "шт", 1, 7, 7, supplier])
+    workbook.save(path)
+    _set_sheet_dimension(path, "A1:G2", sheet_part="xl/worksheets/sheet2.xml")
+
+    detected = detect_workbook(path)
+    inspected = inspect_sheet_mapping(path, "TDSheet")
+    assert detected["sheet_name"] == "TDSheet"
+    assert inspected["sheet_name"] == "TDSheet"
+
+    service = _make_service(tmp_path / "multi-sheet-service")
+    preview = asyncio.run(service.create_preview(_upload(path.read_bytes())))
+    assert preview["sheet_name"] == "TDSheet"
+    assert preview["summary"]["event_count"] == 2
+    preview_mapping = asyncio.run(
+        service.inspect_preview_sheet(preview["preview_id"], "TDSheet", header_row=1),
+    )
+    assert preview_mapping["headers"] == detected["headers"]
+    request = ImportMappingRequest(
+        preview_id=preview["preview_id"], sheet_name=preview["sheet_name"],
+        header_row=preview["header_row"], layout_type=preview["layout_type"],
+        field_mapping=preview["field_mapping"],
+        item_name_parse_strategy=preview["item_name_parse_strategy"],
+    )
+    imported = asyncio.run(service.import_confirmed(request))
+    assert imported["status"] == "succeeded"
+    with sqlite3.connect(service.repository.database_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM purchase_events").fetchone()[0] == 2
 
 
 def test_one_c_import_accepts_61907_physical_rows_and_persists_each_event_once(tmp_path):
