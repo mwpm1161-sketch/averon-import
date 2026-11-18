@@ -993,6 +993,122 @@ def test_manual_duplicate_header_mapping_is_saved_and_reused_only_as_parser_v5_p
     asyncio.run(exercise())
 
 
+def test_grouped_single_header_duplicate_event_price_needs_no_group_price_mapping(tmp_path):
+    headers = [
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена", "Цена с НДС", "Сумма с НДС", "Дата документа",
+        "Документ прихода", "Контрагент",
+    ]
+    path = tmp_path / "grouped-single-header-duplicate-price.xlsx"
+    payload = _xlsx_bytes(path, headers=headers, rows=[
+        ["GROUP-1", "Клапан тестовый", "шт", None, None, None, None, None, None, None],
+        [None, None, None, 2, 10, 12, 24, datetime(2026, 6, 1), "Поступление товаров и услуг №1", "Поставщик"],
+    ])
+    service = _make_service(tmp_path / "service")
+    selected_price_column = headers.index("Цена")
+
+    async def exercise():
+        preview = await service.create_preview(_upload(payload))
+        assert preview["layout_type"] == "hierarchical_grouped"
+        assert preview["group_header_row"] == preview["event_header_row"]
+        assert preview["mapping_required"] is True
+        assert "reported_unit_price_gross" in preview["ambiguous_header_fields"]["group"]
+        assert "reported_unit_price_gross" in preview["ambiguous_header_fields"]["event"]
+
+        event_mapping = dict(preview["event_field_mapping"])
+        event_mapping["reported_unit_price_gross"] = selected_price_column
+        analyzed = await service.analyze_preview(
+            preview["preview_id"],
+            PreviewMappingRequest(
+                sheet_name=preview["sheet_name"], header_row=preview["header_row"],
+                group_header_row=preview["group_header_row"], event_header_row=preview["event_header_row"],
+                layout_type=preview["layout_type"], field_mapping=event_mapping,
+                group_field_mapping=preview["group_field_mapping"], event_field_mapping=event_mapping,
+                item_name_parse_strategy=preview["item_name_parse_strategy"],
+            ),
+        )
+        assert analyzed["mapping_required"] is False
+        assert analyzed["event_field_mapping"]["reported_unit_price_gross"] == selected_price_column
+        imported = await service.import_confirmed(ImportMappingRequest(
+            preview_id=preview["preview_id"], sheet_name=analyzed["sheet_name"],
+            header_row=analyzed["header_row"], group_header_row=analyzed["group_header_row"],
+            event_header_row=analyzed["event_header_row"], layout_type=analyzed["layout_type"],
+            field_mapping=analyzed["field_mapping"], group_field_mapping=analyzed["group_field_mapping"],
+            event_field_mapping=analyzed["event_field_mapping"],
+            item_name_parse_strategy=analyzed["item_name_parse_strategy"], save_profile=True,
+            profile_name="Grouped single-header price",
+        ))
+        assert imported["status"] == "succeeded"
+        profile = service.repository.profile(imported["profile_id"])
+        assert profile is not None and profile.parser_version == 5
+
+        reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
+        assert reused["mapping_required"] is False
+        assert reused["event_field_mapping"]["reported_unit_price_gross"] == selected_price_column
+
+    asyncio.run(exercise())
+
+
+def test_two_level_tdsheet_duplicate_price_headers_map_only_active_role(tmp_path):
+    path = tmp_path / "two-level-duplicate-price.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    for row_number, values in (
+        (9, ["Код номенклатуры", "Наименование", "Ед. изм.", "Цена", "Цена с НДС", None, None, None, None, None]),
+        (10, [None, None, "Ед. изм.", "Цена", "Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент"]),
+        (11, ["GROUP-2", "Шайба тестовая", "шт", None, None, None, None, None, None, None]),
+        (12, [None, None, "шт", 10, 12, 2, 24, datetime(2026, 6, 2), "Поступление товаров и услуг №2", "Поставщик"]),
+    ):
+        for column, value in enumerate(values, start=1):
+            if value is not None:
+                sheet.cell(row=row_number, column=column, value=value)
+    workbook.save(path)
+    payload = path.read_bytes()
+    service = _make_service(tmp_path / "service")
+    selected_price_column = 3
+
+    async def exercise():
+        preview = await service.create_preview(_upload(payload))
+        assert preview["layout_type"] == "hierarchical_grouped"
+        assert (preview["group_header_row"], preview["event_header_row"]) == (9, 10)
+        assert preview["mapping_required"] is True
+        assert "reported_unit_price_gross" in preview["ambiguous_header_fields"]["group"]
+        assert "reported_unit_price_gross" in preview["ambiguous_header_fields"]["event"]
+
+        event_mapping = dict(preview["event_field_mapping"])
+        event_mapping["reported_unit_price_gross"] = selected_price_column
+        analyzed = await service.analyze_preview(
+            preview["preview_id"],
+            PreviewMappingRequest(
+                sheet_name=preview["sheet_name"], header_row=preview["header_row"],
+                group_header_row=preview["group_header_row"], event_header_row=preview["event_header_row"],
+                layout_type=preview["layout_type"], field_mapping=event_mapping,
+                group_field_mapping=preview["group_field_mapping"], event_field_mapping=event_mapping,
+                item_name_parse_strategy=preview["item_name_parse_strategy"],
+            ),
+        )
+        assert analyzed["mapping_required"] is False
+        imported = await service.import_confirmed(ImportMappingRequest(
+            preview_id=preview["preview_id"], sheet_name=analyzed["sheet_name"],
+            header_row=analyzed["header_row"], group_header_row=analyzed["group_header_row"],
+            event_header_row=analyzed["event_header_row"], layout_type=analyzed["layout_type"],
+            field_mapping=analyzed["field_mapping"], group_field_mapping=analyzed["group_field_mapping"],
+            event_field_mapping=analyzed["event_field_mapping"],
+            item_name_parse_strategy=analyzed["item_name_parse_strategy"], save_profile=True,
+            profile_name="Two-level duplicate price",
+        ))
+        assert imported["status"] == "succeeded"
+        profile = service.repository.profile(imported["profile_id"])
+        assert profile is not None and profile.parser_version == 5
+
+        reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
+        assert reused["mapping_required"] is False
+        assert reused["event_field_mapping"]["reported_unit_price_gross"] == selected_price_column
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize(("event_unit", "price_usable"), [("кг", False), ("штука", True)])
 def test_group_event_units_are_compared_and_conflict_blocks_safe_match(tmp_path, event_unit, price_usable):
     path = tmp_path / "group-event-unit-conflict.xlsx"
