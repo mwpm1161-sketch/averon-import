@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 from collections.abc import Callable
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -9,8 +10,11 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
+import subprocess
 import tempfile
 import threading
+import time
 from typing import Any
 import unicodedata
 
@@ -24,10 +28,18 @@ from averon_import.services.one_c_history.read_model import (
     OneCHistoryVariant,
 )
 from averon_import.services.one_c_history.xlsx_import import (
+    MAX_UPLOAD_BYTES,
     PARSER_VERSION,
     SUPPORTED_PROFILE_PARSER_VERSIONS,
+    OneCImportError,
     ParsedWorkbook,
 )
+
+
+MAX_ORIGINAL_SOURCE_STORAGE_BYTES = 1024 * 1024 * 1024
+ORIGINAL_SOURCE_RETENTION_SECONDS = 365 * 24 * 60 * 60
+ORIGINAL_SOURCE_TEMP_RETENTION_SECONDS = 60 * 60
+_SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 
 
 class OneCHistoryRepository:
@@ -39,6 +51,8 @@ class OneCHistoryRepository:
         self.database_path = self.root / "history.sqlite3"
         self.profiles_path = self.root / "import_profiles.json"
         self.status_path = self.root / "import_status.json"
+        self.original_sources_root = self.root / "original_sources"
+        self._original_source_root_secured = False
         self._lock = threading.RLock()
         self.max_profiles = 100
 
@@ -188,6 +202,305 @@ class OneCHistoryRepository:
                 if connection is not None:
                     connection.close()
 
+    def _original_source_path(self, file_sha256: str, *, create_parent: bool = False) -> Path:
+        if not isinstance(file_sha256, str) or not _SHA256_RE.fullmatch(file_sha256):
+            raise OneCHistoryReadError("Идентификатор исходной книги повреждён.")
+        root = self.original_sources_root
+        if os.path.lexists(root) and (root.is_symlink() or not root.is_dir()):
+            raise OneCHistoryReadError("Хранилище исходных книг недоступно.")
+        if create_parent:
+            root_existed = root.exists()
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if os.name == "nt" and not self._original_source_root_secured:
+                self._restrict_windows_source_acl(root)
+                self._original_source_root_secured = True
+            try:
+                root.chmod(0o700)
+            except OSError:
+                pass
+            if not root_existed:
+                self._fsync_directory_path(self.root)
+        shard = root / file_sha256[:2]
+        if os.path.lexists(shard) and (shard.is_symlink() or not shard.is_dir()):
+            raise OneCHistoryReadError("Хранилище исходных книг повреждено.")
+        if create_parent:
+            shard_existed = shard.exists()
+            shard.mkdir(mode=0o700, exist_ok=True)
+            try:
+                shard.chmod(0o700)
+            except OSError:
+                pass
+            if not shard_existed:
+                self._fsync_directory_path(root)
+        return shard / f"{file_sha256}.xlsx"
+
+    @staticmethod
+    def _restrict_windows_source_acl(path: Path) -> None:
+        try:
+            identity = subprocess.run(
+                ["whoami", "/user", "/fo", "csv", "/nh"],
+                check=True, capture_output=True, text=True, timeout=10,
+            )
+            rows = csv.reader(line for line in identity.stdout.splitlines() if line.strip())
+            sid = next(
+                value[1] for value in rows
+                if len(value) > 1 and re.fullmatch(r"S-\d-(?:\d+-)*\d+", value[1])
+            )
+            subprocess.run(
+                [
+                    "icacls", str(path), "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F",
+                    "/grant", "*S-1-5-18:(OI)(CI)F", "/grant", "*S-1-5-32-544:(OI)(CI)F",
+                ],
+                check=True, capture_output=True, text=True, timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError, StopIteration, IndexError, csv.Error) as exc:
+            raise OneCHistoryReadError("Не удалось ограничить доступ к архиву исходных книг.") from exc
+
+    @staticmethod
+    def _source_file_digest(path: Path) -> tuple[str, int]:
+        if path.is_symlink():
+            raise OneCHistoryReadError("Исходная книга отсутствует или имеет небезопасный тип файла.")
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        digest = hashlib.sha256()
+        try:
+            descriptor = os.open(path, flags)
+        except OSError as exc:
+            raise OneCHistoryReadError("Исходная книга отсутствует или недоступна.") from exc
+        with os.fdopen(descriptor, "rb") as source:
+            file_stat = os.fstat(source.fileno())
+            if not stat.S_ISREG(file_stat.st_mode):
+                raise OneCHistoryReadError("Исходная книга имеет небезопасный тип файла.")
+            if file_stat.st_size <= 0 or file_stat.st_size > MAX_UPLOAD_BYTES:
+                raise OneCHistoryReadError("Размер сохранённой исходной книги недопустим.")
+            size = 0
+            while chunk := source.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise OneCHistoryReadError("Размер сохранённой исходной книги недопустим.")
+                digest.update(chunk)
+            if size != file_stat.st_size:
+                raise OneCHistoryReadError("Исходная книга изменилась во время проверки.")
+        return digest.hexdigest(), size
+
+    def _source_storage_bytes(self) -> int:
+        root = self.original_sources_root
+        if not root.exists():
+            return 0
+        total = 0
+        for shard in root.iterdir():
+            if shard.is_symlink():
+                continue
+            if not shard.is_dir():
+                total += shard.stat().st_size
+                continue
+            for path in shard.iterdir():
+                if path.is_symlink():
+                    continue
+                if path.is_file():
+                    total += path.stat().st_size
+        return total
+
+    def cleanup_original_sources(self, *, now: float | None = None) -> dict[str, int]:
+        """Retain sources for 365 days after last import; always pin the active source."""
+        with self._lock:
+            root = self.original_sources_root
+            if not root.exists():
+                return {"removed_sources": 0, "removed_bytes": 0, "removed_temps": 0}
+            if root.is_symlink() or not root.is_dir():
+                raise OneCHistoryReadError("Хранилище исходных книг недоступно.")
+            active = self.active_metadata() or {}
+            pinned_shas = {active.get("sha256")}
+            active_source = active.get("original_source")
+            if isinstance(active_source, dict):
+                pinned_shas.add(active_source.get("sha256"))
+            cutoff = (time.time() if now is None else now) - ORIGINAL_SOURCE_RETENTION_SECONDS
+            removed_sources = removed_bytes = removed_temps = 0
+            for shard in root.iterdir():
+                if shard.is_symlink() or not shard.is_dir():
+                    continue
+                for path in shard.iterdir():
+                    try:
+                        if path.is_symlink() or not path.is_file():
+                            continue
+                        modified = path.stat().st_mtime
+                        if path.name.startswith(".source-") and path.name.endswith(".tmp"):
+                            if modified < (time.time() if now is None else now) - ORIGINAL_SOURCE_TEMP_RETENTION_SECONDS:
+                                path.unlink(missing_ok=True)
+                                removed_temps += 1
+                            continue
+                        match = re.fullmatch(r"([a-f0-9]{64})\.xlsx", path.name)
+                        if not match or shard.name != match.group(1)[:2]:
+                            continue
+                        if match.group(1) in pinned_shas or modified >= cutoff:
+                            continue
+                        size = path.stat().st_size
+                        try:
+                            os.chmod(path, 0o600)
+                        except OSError:
+                            pass
+                        path.unlink(missing_ok=True)
+                        removed_sources += 1
+                        removed_bytes += size
+                    except OSError:
+                        continue
+                try:
+                    shard.rmdir()
+                except OSError:
+                    pass
+            return {
+                "removed_sources": removed_sources,
+                "removed_bytes": removed_bytes,
+                "removed_temps": removed_temps,
+            }
+
+    def persist_original_source(
+        self,
+        source_path: Path,
+        *,
+        expected_sha256: str,
+        expected_size_bytes: int,
+    ) -> dict[str, Any]:
+        """Durably publish exact original bytes under their content hash."""
+        source_path = Path(source_path)
+        try:
+            actual_sha256, actual_size = self._source_file_digest(source_path)
+        except (OSError, OneCHistoryReadError) as exc:
+            raise OneCImportError("Не удалось проверить оригинал XLSX перед сохранением.") from exc
+        if (
+            actual_sha256 != expected_sha256
+            or type(expected_size_bytes) is not int
+            or actual_size != expected_size_bytes
+        ):
+            raise OneCImportError("Контрольная сумма оригинального XLSX изменилась; импорт отменён.")
+
+        with self._lock:
+            self.cleanup_original_sources()
+            target = self._original_source_path(expected_sha256, create_parent=True)
+            if os.path.lexists(target) and not target.is_symlink() and target.is_file():
+                try:
+                    stored_sha, stored_size = self._source_file_digest(target)
+                    if stored_sha == expected_sha256 and stored_size == actual_size:
+                        os.utime(target, None)
+                        try:
+                            os.chmod(target, 0o400)
+                        except OSError:
+                            pass
+                        return self._original_source_descriptor(target, expected_sha256, actual_size)
+                except (OSError, OneCHistoryReadError):
+                    pass
+
+            used_bytes = self._source_storage_bytes()
+            if os.path.lexists(target) and not target.is_symlink() and target.is_file():
+                used_bytes -= target.stat().st_size
+            if used_bytes + actual_size > MAX_ORIGINAL_SOURCE_STORAGE_BYTES:
+                raise OneCImportError(
+                    "Архив исходных XLSX достиг лимита хранения. Освободите место по политике хранения и повторите импорт."
+                )
+
+            descriptor = None
+            temporary: Path | None = None
+            replaced = False
+            try:
+                descriptor, temporary_name = tempfile.mkstemp(
+                    prefix=".source-", suffix=".tmp", dir=target.parent,
+                )
+                temporary = Path(temporary_name)
+                try:
+                    os.chmod(temporary, 0o600)
+                except OSError:
+                    pass
+                digest = hashlib.sha256()
+                size = 0
+                with source_path.open("rb") as source, os.fdopen(descriptor, "wb") as destination:
+                    descriptor = None
+                    while chunk := source.read(1024 * 1024):
+                        size += len(chunk)
+                        if size > MAX_UPLOAD_BYTES:
+                            raise OneCImportError("Размер оригинального XLSX превышает допустимый предел.")
+                        digest.update(chunk)
+                        if destination.write(chunk) != len(chunk):
+                            raise OSError("short write")
+                    destination.flush()
+                    os.fsync(destination.fileno())
+                if size != expected_size_bytes or digest.hexdigest() != expected_sha256:
+                    raise OneCImportError("Контрольная сумма оригинального XLSX изменилась; импорт отменён.")
+                if target.exists() and not target.is_symlink() and target.is_file():
+                    try:
+                        os.chmod(target, 0o600)
+                    except OSError:
+                        pass
+                os.replace(temporary, target)
+                replaced = True
+                try:
+                    os.chmod(target, 0o400)
+                except OSError:
+                    pass
+                self._fsync_directory_path(target.parent)
+                return self._original_source_descriptor(target, expected_sha256, actual_size)
+            except Exception:
+                if descriptor is not None:
+                    os.close(descriptor)
+                if not replaced and target.exists() and not target.is_symlink() and target.is_file():
+                    try:
+                        os.chmod(target, 0o400)
+                    except OSError:
+                        pass
+                raise
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+
+    @staticmethod
+    def _original_source_descriptor(path: Path, file_sha256: str, size_bytes: int) -> dict[str, Any]:
+        stored_at = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
+        return {
+            "sha256": file_sha256,
+            "size_bytes": size_bytes,
+            "parser_version": PARSER_VERSION,
+            "stored_at": stored_at,
+        }
+
+    def read_original_source(self, file_sha256: str, *, expected_size_bytes: int | None = None) -> bytes:
+        """Read and verify one private archived source; no HTTP route exposes this method."""
+        path = self._original_source_path(file_sha256)
+        try:
+            if path.is_symlink() or not path.is_file():
+                raise OneCHistoryReadError("Сохранённый оригинал XLSX отсутствует.")
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+            descriptor = os.open(path, flags)
+            with os.fdopen(descriptor, "rb") as source:
+                file_stat = os.fstat(source.fileno())
+                size = file_stat.st_size
+                if not stat.S_ISREG(file_stat.st_mode):
+                    raise OneCHistoryReadError("Сохранённый оригинал XLSX имеет небезопасный тип файла.")
+                if size <= 0 or size > MAX_UPLOAD_BYTES or (expected_size_bytes is not None and size != expected_size_bytes):
+                    raise OneCHistoryReadError("Размер сохранённого оригинала XLSX не совпадает со snapshot.")
+                payload = source.read(MAX_UPLOAD_BYTES + 1)
+            if len(payload) != size or hashlib.sha256(payload).hexdigest() != file_sha256:
+                raise OneCHistoryReadError("Сохранённый оригинал XLSX повреждён или не совпадает по SHA-256.")
+            return payload
+        except OSError as exc:
+            raise OneCHistoryReadError("Сохранённый оригинал XLSX недоступен.") from exc
+
+    def has_valid_original_source(self, snapshot_metadata: dict) -> bool:
+        source = snapshot_metadata.get("original_source") if isinstance(snapshot_metadata, dict) else None
+        if not isinstance(source, dict):
+            return False
+        file_sha256 = snapshot_metadata.get("sha256")
+        parser_version = snapshot_metadata.get("parser_version")
+        if (
+            source.get("sha256") != file_sha256
+            or source.get("parser_version") != parser_version
+            or type(source.get("size_bytes")) is not int
+            or source["size_bytes"] <= 0
+        ):
+            return False
+        try:
+            self.read_original_source(file_sha256, expected_size_bytes=source["size_bytes"])
+            return True
+        except OneCHistoryReadError:
+            return False
+
     @staticmethod
     def _metadata_and_version(connection: sqlite3.Connection) -> tuple[dict[str, Any], str]:
         try:
@@ -214,6 +527,18 @@ class OneCHistoryRepository:
             return values, version
         except (sqlite3.Error, ValueError, TypeError, UnicodeError) as exc:
             raise OneCHistoryReadError("История закупок недоступна") from exc
+
+    def _metadata_for_path(self, path: Path) -> dict[str, Any]:
+        connection: sqlite3.Connection | None = None
+        try:
+            connection = self._connect(path)
+            rows = connection.execute("SELECT key, value FROM import_metadata").fetchall()
+            return {str(row["key"]): json.loads(row["value"]) for row in rows}
+        except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
+            raise OneCHistoryReadError("Проверочный снимок истории недоступен.") from exc
+        finally:
+            if connection is not None:
+                connection.close()
 
     def catalog_version(self) -> str | None:
         """Return a deterministic version for the active snapshot, or None if absent."""
@@ -677,7 +1002,15 @@ class OneCHistoryRepository:
         profile_id: str | None,
         mapping_provenance: dict | None = None,
         semantic_import_fingerprint: str,
+        original_source: dict[str, Any] | None = None,
     ) -> Path:
+        if original_source is not None and (
+            original_source.get("sha256") != parsed.file_sha256
+            or original_source.get("parser_version") != PARSER_VERSION
+            or type(original_source.get("size_bytes")) is not int
+            or original_source["size_bytes"] <= 0
+        ):
+            raise OneCImportError("Исходный XLSX не соответствует проверяемому snapshot.")
         staging = self.root / f".history-{parsed.file_sha256[:12]}-{os.getpid()}-{threading.get_ident()}.staging.sqlite3"
         staging.unlink(missing_ok=True)
         metadata = {
@@ -712,6 +1045,8 @@ class OneCHistoryRepository:
             "header_signature": parsed.header_signature,
             "mapping_provenance": mapping_provenance or {},
         }
+        if original_source is not None:
+            metadata["original_source"] = dict(original_source)
         connection: sqlite3.Connection | None = None
         try:
             connection = self._connect(staging)
@@ -873,8 +1208,13 @@ class OneCHistoryRepository:
         staging: Path,
         *,
         validate_snapshot: Callable[[OneCHistoryCatalogSnapshot], object] | None = None,
+        require_original_source: bool = False,
     ) -> list[str]:
         with self._lock:
+            if require_original_source:
+                staged_metadata = self._metadata_for_path(staging)
+                if not self.has_valid_original_source(staged_metadata):
+                    raise OneCHistoryReadError("Исходный XLSX не подтверждён для активируемого snapshot.")
             snapshot = self._read_catalog_snapshot(staging)
             if snapshot is None:
                 raise OneCHistoryReadError("Проверочный снимок истории не найден.")
@@ -894,6 +1234,16 @@ class OneCHistoryRepository:
         if os.name == "nt":
             return
         directory_fd = os.open(self.root, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+
+    @staticmethod
+    def _fsync_directory_path(path: Path) -> None:
+        if os.name == "nt":
+            return
+        directory_fd = os.open(path, os.O_RDONLY)
         try:
             os.fsync(directory_fd)
         finally:

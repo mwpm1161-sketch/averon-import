@@ -3,12 +3,16 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 from decimal import Context, Decimal, ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, getcontext, localcontext, setcontext
+import hashlib
 import io
 import json
+import os
+import stat
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 import zipfile
@@ -22,7 +26,9 @@ from averon_import.core.unit_normalization import normalize_unit_family
 from averon_import.services.one_c_history.models import ImportMappingRequest, ImportProfile, PreviewMappingRequest
 from averon_import.services.one_c_history.activity import OneCHistoryActivityConflict, OneCHistoryActivityRegistry
 from averon_import.services.one_c_history.repository import OneCHistoryRepository
+from averon_import.services.one_c_history import repository as one_c_history_repository
 from averon_import.services.one_c_history.service import OneCHistoryImportService
+from averon_import.services.one_c_history.read_model import OneCHistoryReadError
 from averon_import.services.one_c_history import xlsx_import
 from averon_import.services.sourcing.providers.one_c_history import HistoryMatchOutcome, OneCHistoryProvider
 from averon_import.services.sourcing.models import ProductIntent
@@ -1264,6 +1270,115 @@ async def _import_preview(service: OneCHistoryImportService, payload: bytes, fil
     return preview, await service.import_confirmed(request)
 
 
+def test_successful_import_retains_original_xlsx_bytes_and_hash(tmp_path):
+    service = _make_service(tmp_path / "store")
+    payload = _xlsx_bytes(tmp_path / "source.xlsx", rows=_hierarchical_rows())
+
+    _preview, result = asyncio.run(_import_preview(service, payload))
+
+    assert result["status"] == "succeeded"
+    source = result["active_import"]["original_source"]
+    assert source["sha256"] == hashlib.sha256(payload).hexdigest()
+    assert source["parser_version"] == result["active_import"]["parser_version"]
+    assert source["size_bytes"] == len(payload)
+    assert service.repository.read_original_source(source["sha256"]) == payload
+    assert service.repository.has_valid_original_source(result["active_import"])
+    assert "original_source" not in service.repository.public_status(include_audit=False)["active_import"]
+    if os.name != "nt":
+        source_path = service.repository._original_source_path(source["sha256"])
+        assert stat.S_IMODE(service.repository.original_sources_root.stat().st_mode) == 0o700
+        assert stat.S_IMODE(source_path.parent.stat().st_mode) == 0o700
+        assert stat.S_IMODE(source_path.stat().st_mode) == 0o400
+
+
+def test_original_source_hash_mismatch_is_rejected_before_archive_write(tmp_path):
+    repository = _make_service(tmp_path / "store").repository
+    payload_path = tmp_path / "source.xlsx"
+    payload_path.write_bytes(_xlsx_bytes(tmp_path / "workbook.xlsx", rows=_hierarchical_rows()))
+
+    with pytest.raises(OneCImportError, match="Контрольная сумма оригинального XLSX изменилась"):
+        repository.persist_original_source(
+            payload_path, expected_sha256="f" * 64, expected_size_bytes=payload_path.stat().st_size,
+        )
+
+    assert not repository.original_sources_root.exists()
+
+
+def test_corrupt_active_original_source_is_detected_and_repaired_on_reimport(tmp_path):
+    service = _make_service(tmp_path / "store")
+    payload = _xlsx_bytes(tmp_path / "source.xlsx", rows=_hierarchical_rows())
+    _preview, first = asyncio.run(_import_preview(service, payload))
+    source = first["active_import"]["original_source"]
+    source_path = service.repository._original_source_path(source["sha256"])
+    os.chmod(source_path, 0o600)
+    source_path.write_bytes(b"corrupted original xlsx")
+
+    assert service.repository.has_valid_original_source(service.repository.active_metadata()) is False
+    with pytest.raises(OneCHistoryReadError, match="повреждён"):
+        service.repository.read_original_source(source["sha256"])
+
+    _preview, repaired = asyncio.run(_import_preview(service, payload))
+
+    assert repaired["status"] == "succeeded"
+    assert repaired["idempotent"] is False
+    assert service.repository.read_original_source(source["sha256"]) == payload
+    assert service.repository.has_valid_original_source(service.repository.active_metadata())
+
+
+def test_original_source_retention_cleanup_keeps_active_source(tmp_path):
+    service = _make_service(tmp_path / "store")
+    first_payload = _xlsx_bytes(tmp_path / "first.xlsx", rows=_hierarchical_rows())
+    _preview, first = asyncio.run(_import_preview(service, first_payload))
+    first_sha = first["active_import"]["original_source"]["sha256"]
+    first_path = service.repository._original_source_path(first_sha)
+    second_rows = _hierarchical_rows()
+    second_rows[1][1] = "26.00"
+    second_payload = _xlsx_bytes(tmp_path / "second.xlsx", rows=second_rows)
+    _preview, second = asyncio.run(_import_preview(service, second_payload))
+    second_sha = second["active_import"]["original_source"]["sha256"]
+    second_path = service.repository._original_source_path(second_sha)
+
+    now = time.time()
+    expired_time = now - one_c_history_repository.ORIGINAL_SOURCE_RETENTION_SECONDS - 10
+    os.utime(first_path, (expired_time, expired_time))
+    stale_temp = second_path.parent / ".source-crashed.tmp"
+    stale_temp.write_bytes(b"incomplete")
+    stale_temp_time = now - one_c_history_repository.ORIGINAL_SOURCE_TEMP_RETENTION_SECONDS - 10
+    os.utime(stale_temp, (stale_temp_time, stale_temp_time))
+    cleanup = service.repository.cleanup_original_sources(now=now)
+
+    assert cleanup["removed_sources"] == 1
+    assert cleanup["removed_bytes"] == len(first_payload)
+    assert cleanup["removed_temps"] == 1
+    assert not stale_temp.exists()
+    assert not first_path.exists()
+    assert service.repository.read_original_source(second_sha) == second_payload
+
+    os.utime(second_path, (expired_time, expired_time))
+    service.repository.cleanup_original_sources(now=now + one_c_history_repository.ORIGINAL_SOURCE_RETENTION_SECONDS * 2)
+    assert second_path.exists()
+    assert service.repository.read_original_source(second_sha) == second_payload
+
+
+def test_original_source_quota_rejects_new_import_without_replacing_active_snapshot(tmp_path, monkeypatch):
+    service = _make_service(tmp_path / "store")
+    first_payload = _xlsx_bytes(tmp_path / "first.xlsx", rows=_hierarchical_rows())
+    _preview, first = asyncio.run(_import_preview(service, first_payload))
+    active_bytes = service.repository.database_path.read_bytes()
+    source_size = first["active_import"]["original_source"]["size_bytes"]
+    monkeypatch.setattr(one_c_history_repository, "MAX_ORIGINAL_SOURCE_STORAGE_BYTES", source_size)
+    second_rows = _hierarchical_rows()
+    second_rows[1][1] = "27.00"
+    second_payload = _xlsx_bytes(tmp_path / "second.xlsx", rows=second_rows)
+
+    with pytest.raises(OneCImportError, match="лимита хранения"):
+        asyncio.run(_import_preview(service, second_payload))
+
+    assert service.repository.database_path.read_bytes() == active_bytes
+    assert service.repository.active_metadata()["sha256"] == first["active_import"]["sha256"]
+    assert service.repository.read_original_source(first["active_import"]["sha256"]) == first_payload
+
+
 def test_hierarchical_report_preserves_duplicate_groups_events_and_prices(tmp_path):
     path = tmp_path / "hierarchical.xlsx"
     payload = _xlsx_bytes(path, rows=_hierarchical_rows())
@@ -1965,6 +2080,7 @@ def test_activation_replace_failure_keeps_previous_snapshot(tmp_path, monkeypatc
     second_rows = _hierarchical_rows()
     second_rows[1][1] = "99.00"
     second_payload = _xlsx_bytes(tmp_path / "second.xlsx", rows=second_rows)
+    second_sha = hashlib.sha256(second_payload).hexdigest()
     original_replace = __import__("os").replace
 
     def fail_snapshot_replace(source, destination):
@@ -1977,7 +2093,71 @@ def test_activation_replace_failure_keeps_previous_snapshot(tmp_path, monkeypatc
         asyncio.run(_import_preview(service, second_payload))
 
     assert service.repository.database_path.read_bytes() == old_bytes
-    assert service.repository.active_metadata()["sha256"] == first["active_import"]["sha256"]
+    active = service.repository.active_metadata()
+    assert active["sha256"] == first["active_import"]["sha256"]
+    assert active["original_source"]["sha256"] == first["active_import"]["sha256"]
+    assert service.repository.has_valid_original_source(active)
+    assert service.repository.read_original_source(active["sha256"]) == first_payload
+    # A crash before snapshot replacement may leave a harmless unreferenced archive.
+    assert service.repository.read_original_source(second_sha) == second_payload
+
+
+def test_original_source_write_failure_keeps_previous_snapshot_and_archive(tmp_path, monkeypatch):
+    service = _make_service(tmp_path)
+    first_payload = _xlsx_bytes(tmp_path / "first.xlsx", rows=_hierarchical_rows())
+    _first_preview, first = asyncio.run(_import_preview(service, first_payload))
+    old_bytes = service.repository.database_path.read_bytes()
+    second_rows = _hierarchical_rows()
+    second_rows[1][1] = "98.00"
+    second_payload = _xlsx_bytes(tmp_path / "second.xlsx", rows=second_rows)
+    second_sha = hashlib.sha256(second_payload).hexdigest()
+    second_path = service.repository.original_sources_root / second_sha[:2] / f"{second_sha}.xlsx"
+    original_replace = os.replace
+
+    def fail_source_replace(source, destination):
+        if Path(destination) == second_path:
+            raise OSError("injected original source write failure")
+        return original_replace(source, destination)
+
+    monkeypatch.setattr("averon_import.services.one_c_history.repository.os.replace", fail_source_replace)
+    with pytest.raises(OneCImportError, match="Не удалось активировать историю"):
+        asyncio.run(_import_preview(service, second_payload))
+
+    active = service.repository.active_metadata()
+    assert service.repository.database_path.read_bytes() == old_bytes
+    assert active["sha256"] == first["active_import"]["sha256"]
+    assert service.repository.read_original_source(active["sha256"]) == first_payload
+    assert not second_path.exists()
+    assert not list(second_path.parent.glob(".source-*.tmp"))
+
+
+def test_activation_rechecks_original_source_hash_before_snapshot_replace(tmp_path, monkeypatch):
+    service = _make_service(tmp_path)
+    first_payload = _xlsx_bytes(tmp_path / "first.xlsx", rows=_hierarchical_rows())
+    _first_preview, first = asyncio.run(_import_preview(service, first_payload))
+    old_bytes = service.repository.database_path.read_bytes()
+    second_rows = _hierarchical_rows()
+    second_rows[1][1] = "97.00"
+    second_payload = _xlsx_bytes(tmp_path / "second.xlsx", rows=second_rows)
+    original_build = service.repository.build_staging_snapshot
+    second_sha = hashlib.sha256(second_payload).hexdigest()
+    second_path = service.repository.original_sources_root / second_sha[:2] / f"{second_sha}.xlsx"
+
+    def corrupt_source_after_staging(*args, **kwargs):
+        staging = original_build(*args, **kwargs)
+        os.chmod(second_path, 0o600)
+        second_path.write_bytes(b"tampered between staging and activation")
+        return staging
+
+    monkeypatch.setattr(service.repository, "build_staging_snapshot", corrupt_source_after_staging)
+    with pytest.raises(OneCImportError, match="Исходный XLSX не подтверждён"):
+        asyncio.run(_import_preview(service, second_payload))
+
+    active = service.repository.active_metadata()
+    assert service.repository.database_path.read_bytes() == old_bytes
+    assert active["sha256"] == first["active_import"]["sha256"]
+    assert service.repository.has_valid_original_source(active)
+    assert service.repository.read_original_source(active["sha256"]) == first_payload
 
 
 def test_post_replace_directory_sync_failure_reports_committed_snapshot(tmp_path, monkeypatch):
@@ -2266,6 +2446,9 @@ def test_same_sha_is_idempotent_and_profiles_survive_snapshot_replacement(tmp_pa
     second = asyncio.run(service.import_confirmed(second_request))
     assert second["idempotent"] is True
     assert first["active_import"]["semantic_import_fingerprint"] == second["active_import"]["semantic_import_fingerprint"]
+    source_sha = first["active_import"]["original_source"]["sha256"]
+    assert second["active_import"]["original_source"]["sha256"] == source_sha
+    assert service.repository.read_original_source(source_sha) == payload
     service.repository.database_path.unlink()
     assert service.repository.profile(profile_id).name == "Основной отчёт"
     assert first_preview["sha256"] == second_preview["sha256"]

@@ -775,6 +775,7 @@ class OneCHistoryImportService:
                 active
                 and active.get("sha256") == file_sha256
                 and active.get("semantic_import_fingerprint") == semantic_import_fingerprint
+                and self.repository.has_valid_original_source(active)
             ):
                 self.repository.record_attempt(
                     "already_active", file_sha256=file_sha256, warning_count=len(parsed.warnings),
@@ -790,6 +791,12 @@ class OneCHistoryImportService:
 
             with self._import_lock:
                 self.repository.record_attempt("building", file_sha256=file_sha256)
+                original_source = await asyncio.to_thread(
+                    self.repository.persist_original_source,
+                    pending.path,
+                    expected_sha256=file_sha256,
+                    expected_size_bytes=pending.file_size_bytes,
+                )
                 provenance_body = {
                     "profile_id": profile_id,
                     "profile_revision": profile_revision,
@@ -815,6 +822,7 @@ class OneCHistoryImportService:
                     self.repository.build_staging_snapshot, parsed,
                     profile_id=profile_id, mapping_provenance=provenance,
                     semantic_import_fingerprint=semantic_import_fingerprint,
+                    original_source=original_source,
                 )
                 try:
                     # Defer the provider import to avoid the sourcing/package-init cycle.
@@ -824,6 +832,7 @@ class OneCHistoryImportService:
                         self.repository.activate,
                         staging,
                         validate_snapshot=OneCHistoryProvider._build_projection,
+                        require_original_source=True,
                     )
                 except OneCHistoryReadError as exc:
                     raise OneCImportError(str(exc)) from exc
