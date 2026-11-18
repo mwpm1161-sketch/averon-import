@@ -1186,6 +1186,17 @@ def _present_mapped_fields(row: tuple, mapping: dict[str, int | None], fields) -
     ]
 
 
+def _unmapped_cell_coordinates(cells, *mappings: dict[str, int | None]) -> list[str]:
+    mapped_columns = {
+        index for mapping in mappings for index in mapping.values()
+        if type(index) is int and index >= 0
+    }
+    return [
+        cell.coordinate for index, cell in enumerate(cells)
+        if index not in mapped_columns and _cell_value(cell.value) is not None
+    ]
+
+
 def _explicit_total_label(value: object) -> bool:
     text = unicodedata.normalize("NFKC", _cell_value(value) or "").casefold()
     text = re.sub(r"[\s:;,.]+$", "", text).strip()
@@ -1670,6 +1681,8 @@ def parse_workbook(
                     raise OneCImportError(
                         f"Строка {row_number}: метка итога конфликтует с контекстом события закупки."
                     )
+                if layout_type == "hierarchical_grouped":
+                    current_item = None
                 skipped_row_count += 1
                 row_ledger.append(_source_row_ledger_entry(
                     sheet_name, row_number, cells,
@@ -1757,7 +1770,10 @@ def parse_workbook(
                         skipped_row_count += 1
                         group_signals = _present_mapped_fields(row, group_mapping, FIELD_NAMES)
                         event_signals = _present_mapped_fields(row, event_mapping, EVENT_FIELDS)
-                        uncertain = bool(group_signals or event_signals)
+                        unmapped_coordinates = _unmapped_cell_coordinates(
+                            cells, group_mapping, event_mapping,
+                        )
+                        uncertain = bool(group_signals or event_signals or unmapped_coordinates)
                         row_ledger.append(_source_row_ledger_entry(
                             sheet_name, row_number, cells,
                             role="uncertain" if uncertain else "skipped",
@@ -1766,6 +1782,7 @@ def parse_workbook(
                                 "rule": "no_event_evidence_or_group_identity",
                                 "group_fields_present": group_signals,
                                 "event_fields_present": event_signals,
+                                "unmapped_cell_coordinates": unmapped_coordinates,
                             },
                         ))
                     continue
@@ -1820,7 +1837,8 @@ def parse_workbook(
                 if not event_present:
                     skipped_row_count += 1
                     fields_present = _present_mapped_fields(row, event_mapping, FIELD_NAMES)
-                    uncertain = bool(fields_present)
+                    unmapped_coordinates = _unmapped_cell_coordinates(cells, event_mapping)
+                    uncertain = bool(fields_present or unmapped_coordinates)
                     row_ledger.append(_source_row_ledger_entry(
                         sheet_name, row_number, cells,
                         role="uncertain" if uncertain else "skipped",
@@ -1828,6 +1846,7 @@ def parse_workbook(
                         classification_basis={
                             "rule": "no_event_evidence",
                             "mapped_fields_present": fields_present,
+                            "unmapped_cell_coordinates": unmapped_coordinates,
                         },
                     ))
                     continue

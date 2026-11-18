@@ -1402,6 +1402,75 @@ def test_flat_row_ledger_covers_preamble_gaps_events_and_totals(tmp_path):
     assert [event.source_row for event in events] == [3, 5]
 
 
+@pytest.mark.parametrize("layout", ["flat", "grouped"])
+def test_unmapped_only_data_row_is_kept_as_uncertain_with_coordinates(tmp_path, layout):
+    service = _make_service(tmp_path / layout)
+    if layout == "grouped":
+        payload = _xlsx_bytes(
+            tmp_path / "grouped-unmapped.xlsx",
+            headers=[*HIERARCHICAL_HEADERS, "Пользовательская отметка"],
+            rows=[
+                ["Клапан М-500, шт", None, None, None, None, None, None, None, None, None],
+                [None, "12.50", 2, "25.00", datetime(2026, 6, 23), "Поступление №1", "Поставщик А", None, None, None],
+                [None] * 9 + ["Неизвестный реквизит"],
+            ],
+        )
+        source_row = 4
+    else:
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "TDSheet"
+        sheet.append([
+            "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+            "Цена с НДС", "Сумма с НДС", "Контрагент", None, None,
+            "Пользовательская отметка",
+        ])
+        sheet.append(["ITEM-1", "Шайба М8", "шт", 2, 5, 10, "Поставщик А"])
+        sheet.append([None] * 9 + ["Неизвестный реквизит"])
+        path = tmp_path / "flat-unmapped.xlsx"
+        workbook.save(path)
+        payload = path.read_bytes()
+        source_row = 3
+
+    _preview, result = asyncio.run(_import_preview(service, payload))
+
+    assert result["status"] == "succeeded"
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    row = next(entry for entry in ledger_rows if entry["source_row"] == source_row)
+    assert row["role"] == "uncertain"
+    assert row["status"] == "uncertain"
+    basis = json.loads(row["classification_basis_json"])
+    assert basis["unmapped_cell_coordinates"] == [f"J{source_row}"]
+
+
+def test_grouped_total_clears_context_before_following_event(tmp_path):
+    service = _make_service(tmp_path / "store")
+    baseline_payload = _xlsx_bytes(
+        tmp_path / "baseline.xlsx",
+        rows=[["Существующая позиция, шт", None, None, None, None, None, None, None, None],
+              [None, "2.00", 1, "2.00", datetime(2026, 6, 20), "Поступление №0", "Поставщик 0", None, None]],
+    )
+    _preview, baseline = asyncio.run(_import_preview(service, baseline_payload))
+    old_snapshot = service.repository.database_path.read_bytes()
+
+    invalid_payload = _xlsx_bytes(
+        tmp_path / "grouped-event-after-total.xlsx",
+        rows=[
+            ["Клапан М-500, шт", None, None, None, None, None, None, None, None],
+            [None, "12.50", 2, "25.00", datetime(2026, 6, 23), "Поступление №1", "Поставщик А", None, None],
+            ["Итого", None, None, "25.00", None, None, None, None, None],
+            [None, "13.00", 1, "13.00", datetime(2026, 6, 24), "Поступление №2", "Поставщик Б", None, None],
+        ],
+    )
+
+    with pytest.raises(OneCImportError, match="Строка 5: найдено событие закупки без предшествующей группы"):
+        asyncio.run(_import_preview(service, invalid_payload))
+
+    assert service.repository.database_path.read_bytes() == old_snapshot
+    active = service.repository.active_metadata()
+    assert active["sha256"] == baseline["active_import"]["sha256"]
+
+
 def test_original_source_hash_mismatch_is_rejected_before_archive_write(tmp_path):
     repository = _make_service(tmp_path / "store").repository
     payload_path = tmp_path / "source.xlsx"
