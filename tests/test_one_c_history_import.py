@@ -1360,6 +1360,41 @@ def test_original_source_retention_cleanup_keeps_active_source(tmp_path):
     assert service.repository.read_original_source(second_sha) == second_payload
 
 
+def test_original_source_cleanup_preserves_archives_when_active_metadata_is_unavailable(tmp_path, monkeypatch):
+    service = _make_service(tmp_path / "store")
+    first_payload = _xlsx_bytes(tmp_path / "first.xlsx", rows=_hierarchical_rows())
+    _preview, first = asyncio.run(_import_preview(service, first_payload))
+    first_sha = first["active_import"]["original_source"]["sha256"]
+    first_path = service.repository._original_source_path(first_sha)
+    second_rows = _hierarchical_rows()
+    second_rows[1][1] = "26.00"
+    second_payload = _xlsx_bytes(tmp_path / "second.xlsx", rows=second_rows)
+    _preview, second = asyncio.run(_import_preview(service, second_payload))
+    second_sha = second["active_import"]["original_source"]["sha256"]
+    second_path = service.repository._original_source_path(second_sha)
+
+    now = time.time() + one_c_history_repository.ORIGINAL_SOURCE_RETENTION_SECONDS + 100
+    old_time = now - one_c_history_repository.ORIGINAL_SOURCE_RETENTION_SECONDS - 10
+    os.utime(first_path, (old_time, old_time))
+    os.utime(second_path, (old_time, old_time))
+
+    def unavailable_database(*_args, **_kwargs):
+        raise sqlite3.OperationalError("injected temporary database failure")
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(service.repository, "_connect", unavailable_database)
+        cleanup = service.repository.cleanup_original_sources(now=now)
+        assert cleanup["removed_sources"] == 0
+        assert first_path.exists()
+        assert second_path.exists()
+
+    cleanup = service.repository.cleanup_original_sources(now=now)
+    assert cleanup["removed_sources"] == 1
+    assert not first_path.exists()
+    assert second_path.exists()
+    assert service.repository.read_original_source(second_sha) == second_payload
+
+
 def test_original_source_quota_rejects_new_import_without_replacing_active_snapshot(tmp_path, monkeypatch):
     service = _make_service(tmp_path / "store")
     first_payload = _xlsx_bytes(tmp_path / "first.xlsx", rows=_hierarchical_rows())

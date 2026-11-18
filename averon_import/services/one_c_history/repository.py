@@ -308,7 +308,13 @@ class OneCHistoryRepository:
                 return {"removed_sources": 0, "removed_bytes": 0, "removed_temps": 0}
             if root.is_symlink() or not root.is_dir():
                 raise OneCHistoryReadError("Хранилище исходных книг недоступно.")
-            active = self.active_metadata() or {}
+            active = self.active_metadata()
+            snapshot_state_known = not os.path.lexists(self.database_path) or (
+                isinstance(active, dict)
+                and isinstance(active.get("sha256"), str)
+                and bool(_SHA256_RE.fullmatch(active["sha256"]))
+            )
+            active = active if isinstance(active, dict) else {}
             pinned_shas = {active.get("sha256")}
             active_source = active.get("original_source")
             if isinstance(active_source, dict):
@@ -330,6 +336,8 @@ class OneCHistoryRepository:
                             continue
                         match = re.fullmatch(r"([a-f0-9]{64})\.xlsx", path.name)
                         if not match or shard.name != match.group(1)[:2]:
+                            continue
+                        if not snapshot_state_known:
                             continue
                         if match.group(1) in pinned_shas or modified >= cutoff:
                             continue
