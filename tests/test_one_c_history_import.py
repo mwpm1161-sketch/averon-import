@@ -869,6 +869,185 @@ def test_duplicate_warehouse_headers_require_manual_event_mapping(tmp_path):
     assert warehouses == ["Склад A", "Склад B"]
 
 
+@pytest.mark.parametrize(
+    ("duplicate_field", "duplicate_headers"),
+    [
+        ("quantity", ("Количество", "Количество")),
+        ("reported_unit_price_gross", ("Цена", "Цена с НДС")),
+        ("reported_unit_price_gross", ("Цена с НДС", "Цена")),
+        ("amount_gross", ("Сумма", "Сумма с НДС")),
+        ("document_date", ("Дата документа", "Дата")),
+    ],
+)
+def test_duplicate_significant_headers_do_not_auto_select_first_column(
+    tmp_path, duplicate_field, duplicate_headers,
+):
+    headers = ["Код номенклатуры", "Наименование", "Ед. изм."]
+    values = ["DUP-1", "Клапан тестовый", "шт"]
+    duplicate_fields = {
+        "quantity": "quantity",
+        "reported_unit_price_gross": "price",
+        "amount_gross": "amount",
+        "document_date": "date",
+    }
+    for field, pair in ((duplicate_fields[duplicate_field], duplicate_headers),):
+        headers.extend(pair)
+        values.extend({
+            "quantity": [2, 3],
+            "price": [10, 99],
+            "amount": [20, 297],
+            "date": [datetime(2026, 6, 1), datetime(2026, 6, 2)],
+        }[field])
+    unique = {
+        "quantity": ("Количество", 2),
+        "reported_unit_price_gross": ("Цена с НДС", 10),
+        "amount_gross": ("Сумма с НДС", 20),
+        "document_date": ("Дата документа", datetime(2026, 6, 1)),
+    }
+    for field, (label, value) in unique.items():
+        if field != duplicate_field:
+            headers.append(label)
+            values.append(value)
+    headers.extend(["Документ прихода", "Контрагент"])
+    values.extend(["Поступление №1", "Поставщик"])
+    path = tmp_path / "duplicate-significant-header.xlsx"
+    _xlsx_bytes(path, headers=headers, rows=[values])
+    service = _make_service(tmp_path / "store")
+
+    preview = asyncio.run(service.create_preview(_upload(path.read_bytes())))
+
+    assert preview["mapping_required"] is True
+    assert duplicate_field in preview["ambiguous_header_fields"]["event"]
+    assert preview["event_field_mapping"][duplicate_field] is None
+
+
+def test_legacy_profile_with_duplicate_price_headers_requires_remapping(tmp_path):
+    headers = [
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена", "Цена с НДС", "Сумма с НДС", "Дата документа", "Документ прихода",
+    ]
+    path = tmp_path / "legacy-duplicate-price.xlsx"
+    _xlsx_bytes(path, headers=headers, rows=[[
+        "OLD-1", "Шайба", "шт", 2, 10, 12, 24, datetime(2026, 6, 1), "Поступление №1",
+    ]])
+    detected = detect_workbook(path)
+    old_mapping = dict(detected["event_field_mapping"])
+    old_mapping["reported_unit_price_gross"] = headers.index("Цена")
+    old_profile = ImportProfile(
+        name="Legacy duplicate price", layout_type="flat", sheet_name=detected["sheet_name"],
+        header_row=detected["header_row"], field_mapping={k: v for k, v in old_mapping.items() if v is not None},
+        event_field_mapping={k: v for k, v in old_mapping.items() if v is not None},
+        header_signature=detected["header_signature"], parser_version=4,
+    )
+    service = _make_service(tmp_path / "store")
+    service.repository.save_profile(old_profile)
+
+    preview = asyncio.run(service.create_preview(_upload(path.read_bytes()), profile_id=old_profile.profile_id))
+
+    assert preview["mapping_required"] is True
+    assert preview["event_field_mapping"]["reported_unit_price_gross"] is None
+
+
+def test_manual_duplicate_header_mapping_is_saved_and_reused_only_as_parser_v5_profile(tmp_path):
+    headers = [
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена", "Цена с НДС", "Сумма с НДС", "Дата документа", "Документ прихода",
+    ]
+    payload = _xlsx_bytes(tmp_path / "manual-duplicate-price.xlsx", headers=headers, rows=[[
+        "MAP-1", "Шайба", "шт", 2, 10, 12, 24, datetime(2026, 6, 1), "Поступление товаров и услуг №1",
+    ]])
+    service = _make_service(tmp_path / "service")
+    selected_price_column = headers.index("Цена")
+
+    async def exercise():
+        preview = await service.create_preview(_upload(payload))
+        assert preview["mapping_required"] is True
+        event_mapping = dict(preview["event_field_mapping"])
+        event_mapping["reported_unit_price_gross"] = selected_price_column
+        analyzed = await service.analyze_preview(
+            preview["preview_id"],
+            PreviewMappingRequest(
+                sheet_name=preview["sheet_name"], header_row=preview["header_row"],
+                layout_type=preview["layout_type"], field_mapping=event_mapping,
+                event_field_mapping=event_mapping, item_name_parse_strategy=preview["item_name_parse_strategy"],
+            ),
+        )
+        assert analyzed["mapping_required"] is False
+        assert analyzed["event_field_mapping"]["reported_unit_price_gross"] == selected_price_column
+        imported = await service.import_confirmed(ImportMappingRequest(
+            preview_id=preview["preview_id"], sheet_name=analyzed["sheet_name"],
+            header_row=analyzed["header_row"], layout_type=analyzed["layout_type"],
+            field_mapping=analyzed["field_mapping"], event_field_mapping=analyzed["event_field_mapping"],
+            item_name_parse_strategy=analyzed["item_name_parse_strategy"], save_profile=True,
+            profile_name="Explicit duplicate price column",
+        ))
+        assert imported["status"] == "succeeded"
+        profile_id = imported["profile_id"]
+        profile = service.repository.profile(profile_id)
+        assert profile is not None and profile.parser_version == 5
+
+        reused = await service.create_preview(_upload(payload), profile_id=profile_id)
+        assert reused["mapping_required"] is False
+        assert reused["event_field_mapping"]["reported_unit_price_gross"] == selected_price_column
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(("event_unit", "price_usable"), [("кг", False), ("штука", True)])
+def test_group_event_units_are_compared_and_conflict_blocks_safe_match(tmp_path, event_unit, price_usable):
+    path = tmp_path / "group-event-unit-conflict.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    for row_number, values in (
+        (9, ["Код номенклатуры", "Наименование", "Ед. изм.", "Артикул", None, None, None, None, None]),
+        (10, [None, "Цена с НДС", "Ед. изм.", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент", "Артикул"]),
+        (11, ["UNIT-1", "Клапан тестовый", "шт", "ART-UNIT-1", None, None, None, None, None]),
+        (12, [None, 10, event_unit, 2, 20, datetime(2026, 6, 1), "Поступление товаров и услуг №1", "Поставщик", "ART-UNIT-1"]),
+    ):
+        for column, value in enumerate(values, start=1):
+            if value is not None:
+                sheet.cell(row=row_number, column=column, value=value)
+    workbook.save(path)
+    service = _make_service(tmp_path / "service")
+
+    async def activate():
+        preview, result = await _import_preview(service, path.read_bytes())
+        assert result["status"] == "succeeded"
+        return preview
+
+    preview = asyncio.run(activate())
+    unit_warnings = [
+        warning for warning in preview["summary"]["warnings"]
+        if warning["code"] == "group_event_unit_conflicts"
+    ]
+    if price_usable:
+        assert not unit_warnings
+    else:
+        assert unit_warnings[0]["source_rows"] == [12]
+    snapshot = service.repository.read_catalog_snapshot()
+    assert snapshot is not None
+    event = snapshot.items[0].events[0]
+    with sqlite3.connect(service.repository.database_path) as connection:
+        source_facts = json.loads(connection.execute(
+            "SELECT source_facts_json FROM purchase_events ORDER BY source_row LIMIT 1"
+        ).fetchone()[0])
+    intent = ProductIntent(
+        source_row_id="unit-conflict", source_text="Клапан тестовый", normalized_name="Клапан тестовый",
+        article="ART-UNIT-1", unit="шт", model="", required_attributes={}, search_queries=[],
+    )
+    result = OneCHistoryProvider(service.repository).lookup(intent)
+
+    assert source_facts["group_unit"] == "шт"
+    assert source_facts["unit"] == event_unit
+    assert event.price_usable is price_usable
+    if price_usable:
+        assert result.outcome == HistoryMatchOutcome.SAFE_MATCH
+    else:
+        assert result.outcome == HistoryMatchOutcome.REVIEW
+        assert event.effective_unit_price_gross == Decimal("10")
+
+
 def test_parser_v1_profile_bridge_maps_unique_warehouse_without_rewriting_profile(tmp_path):
     service = _make_service(tmp_path / "service")
     path = tmp_path / "legacy-profile.xlsx"
@@ -1134,8 +1313,8 @@ def test_decimal_parser_preserves_numeric_cell_and_decimal_inputs():
 
 
 def test_numeric_parser_version_keeps_existing_mapping_profiles_supported():
-    assert xlsx_import.PARSER_VERSION == 4
-    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset({1, 2, 3, 4})
+    assert xlsx_import.PARSER_VERSION == 5
+    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset({1, 2, 3, 4, 5})
 
 
 def test_import_preserves_negative_source_amount_and_derived_price(tmp_path):

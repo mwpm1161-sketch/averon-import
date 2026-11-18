@@ -23,7 +23,7 @@ from averon_import.core.unit_normalization import normalize_unit_family
 from averon_import.services.one_c_history.models import FIELD_NAMES
 
 
-PARSER_VERSION = 4
+PARSER_VERSION = 5
 SUPPORTED_PROFILE_PARSER_VERSIONS = frozenset(range(1, PARSER_VERSION + 1))
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_ZIP_MEMBERS = 1500
@@ -253,19 +253,37 @@ def header_signature(headers: list[str]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _header_mapping(headers: list[str]) -> dict[str, int | None]:
-    result: dict[str, int | None] = {key: None for key in FIELD_NAMES}
-    for index, label in enumerate(headers):
-        normalized = _header_key(label)
-        for field, aliases in FIELD_ALIASES.items():
-            if result[field] is None and normalized in aliases:
-                result[field] = index
-    warehouse_columns = [
-        index for index, label in enumerate(headers)
-        if _header_key(label) in FIELD_ALIASES["warehouse"]
-    ]
-    result["warehouse"] = warehouse_columns[0] if len(warehouse_columns) == 1 else None
+def _header_candidates(headers: list[str]) -> dict[str, list[int]]:
+    result: dict[str, list[int]] = {}
+    normalized = [_header_key(label) for label in headers]
+    for field, aliases in FIELD_ALIASES.items():
+        matches = [index for index, key in enumerate(normalized) if key in aliases]
+        if matches:
+            result[field] = matches
     return result
+
+
+def _ambiguous_header_fields(headers: list[str]) -> dict[str, list[int]]:
+    return {
+        field: indexes
+        for field, indexes in _header_candidates(headers).items()
+        if len(indexes) > 1
+    }
+
+
+def _role_header_ambiguities(group_headers: list[str], event_headers: list[str]) -> dict[str, dict[str, list[int]]]:
+    return {
+        "group": _ambiguous_header_fields(group_headers),
+        "event": _ambiguous_header_fields(event_headers),
+    }
+
+
+def _header_mapping(headers: list[str]) -> dict[str, int | None]:
+    candidates = _header_candidates(headers)
+    return {
+        field: candidates[field][0] if len(candidates.get(field, [])) == 1 else None
+        for field in FIELD_NAMES
+    }
 
 
 def _warehouse_header_ambiguous(headers: list[str]) -> bool:
@@ -685,7 +703,7 @@ def _detect_header(sheet) -> tuple[int, list[str], dict[str, int | None]]:
         while headers and not headers[-1]:
             headers.pop()
         mapping = _header_mapping(headers)
-        present = {field for field, index in mapping.items() if index is not None}
+        present = set(_header_candidates(headers))
         score = len(present)
         core = "item_name" in present and bool(present.intersection({"quantity", "reported_unit_price_gross", "amount_gross"}))
         if core and (best is None or score > best[0]):
@@ -736,19 +754,21 @@ def _detect_two_level_header(sheet) -> dict | None:
         group_mapping = _header_mapping(group_headers)
         group_mapping["warehouse"] = None
         event_mapping = _header_mapping(event_headers)
-        core_count = sum(event_mapping.get(field) is not None for field in (
+        group_fields = set(_header_candidates(group_headers))
+        event_fields = set(_header_candidates(event_headers))
+        core_count = sum(field in event_fields for field in (
             "quantity", "reported_unit_price_gross", "amount_gross",
         ))
-        context_count = sum(event_mapping.get(field) is not None for field in (
+        context_count = sum(field in event_fields for field in (
             "document_date", "document_reference", "counterparty", "contract",
         ))
-        if group_mapping.get("item_name") is None or core_count < 2 or context_count < 1:
+        if "item_name" not in group_fields or core_count < 2 or context_count < 1:
             continue
         # A group label row and the event header row have separate roles. Do not
         # mistake a normal one-row flat header for a pair with item_name repeated.
-        if event_mapping.get("item_name") is not None:
+        if "item_name" in event_fields:
             continue
-        score = sum(index is not None for index in event_mapping.values()) + core_count * 4 + context_count
+        score = len(event_fields) + core_count * 4 + context_count
         candidates.append((score, -group_row, {
             "layout_type": "hierarchical_grouped",
             "header_row": event_row,
@@ -759,6 +779,7 @@ def _detect_two_level_header(sheet) -> dict | None:
             "field_mapping": event_mapping,
             "group_field_mapping": group_mapping,
             "event_field_mapping": event_mapping,
+            "ambiguous_header_fields": _role_header_ambiguities(group_headers, event_headers),
             "warehouse_header_ambiguous": _warehouse_header_ambiguous(event_headers),
             "item_name_parse_strategy": "comma_suffix_unit" if group_mapping.get("unit") is None else "none",
         }))
@@ -809,6 +830,9 @@ def _detect_sheet_structure(sheet) -> dict:
         "field_mapping": mapping,
         "group_field_mapping": group_mapping,
         "event_field_mapping": event_mapping,
+        "ambiguous_header_fields": _role_header_ambiguities(
+            group_headers if layout_type == "hierarchical_grouped" else [], headers,
+        ),
         "group_header_signature": group_sig,
         "event_header_signature": header_signature(headers),
         "header_signature": header_signature(headers),
@@ -862,6 +886,7 @@ def inspect_sheet_mapping(
                 "field_mapping": event_mapping, "group_field_mapping": group_mapping,
                 "event_field_mapping": event_mapping, "group_header_signature": group_signature,
                 "event_header_signature": event_signature, "header_signature": combined,
+                "ambiguous_header_fields": _role_header_ambiguities(group_headers, event_headers),
                 "item_name_parse_strategy": "comma_suffix_unit" if group_mapping.get("unit") is None else "none",
                 "warehouse_header_ambiguous": _warehouse_header_ambiguous(event_headers),
             }
@@ -890,6 +915,9 @@ def inspect_sheet_mapping(
                 "headers": headers, "group_headers": group_headers,
                 "field_mapping": mapping, "group_field_mapping": group_mapping,
                 "event_field_mapping": event_mapping, "group_header_signature": group_signature,
+                "ambiguous_header_fields": _role_header_ambiguities(
+                    group_headers if layout == "hierarchical_grouped" else [], headers,
+                ),
                 "event_header_signature": header_signature(headers), "header_signature": header_signature(headers),
                 "item_name_parse_strategy": "comma_suffix_unit" if mapping.get("unit") is None else "none",
                 "warehouse_header_ambiguous": _warehouse_header_ambiguous(headers),
@@ -1323,6 +1351,16 @@ def _split_name_unit(name: str, raw_unit: str, strategy: str) -> tuple[str, str]
     return name.strip(), raw_unit
 
 
+def _unit_values_conflict(group_unit: str, event_unit: str) -> bool:
+    if not group_unit or not event_unit:
+        return False
+    group_family = normalize_unit_family(group_unit)
+    event_family = normalize_unit_family(event_unit)
+    if group_family and event_family:
+        return group_family != event_family
+    return _header_key(group_unit) != _header_key(event_unit)
+
+
 def parse_workbook(
     path: Path,
     *,
@@ -1394,6 +1432,8 @@ def parse_workbook(
         type_counts: Counter[str] = Counter()
         event_dates: list[str] = []
         invalid_numeric_event_count = 0
+        unit_conflict_count = 0
+        unit_conflict_rows: list[int] = []
         group_count = 0
         observed_rows = 0
         skipped_row_count = 0
@@ -1411,6 +1451,7 @@ def parse_workbook(
             if any(cell.data_type == "f" for cell in cells):
                 raise OneCImportError("Формулы в исходном отчёте не поддерживаются. Сохраните значения без формул.")
 
+            unit_conflict = False
             if layout_type == "hierarchical_grouped":
                 # In grouped reports, group and event headers have independent
                 # meanings. In particular, the same physical column can hold
@@ -1488,7 +1529,9 @@ def parse_workbook(
                 # into a new canonical item identity.
                 code = current_item.item_code or None
                 name = current_item.item_name
-                unit = current_item.raw_unit or (_cell_value(_mapped(row, event_mapping, "unit")) or "")
+                event_unit = _cell_value(_mapped(row, event_mapping, "unit")) or ""
+                unit_conflict = _unit_values_conflict(current_item.raw_unit, event_unit)
+                unit = event_unit if unit_conflict else current_item.raw_unit or event_unit
                 group_num: int | None = current_item.group_number
                 raw_group_label = current_item.raw_label
                 row_optional = {
@@ -1505,6 +1548,10 @@ def parse_workbook(
                     field: _cell_value(_mapped(row, event_mapping, field))
                     for field in FIELD_NAMES if event_mapping.get(field) is not None
                 })
+                source_facts["group_unit"] = current_item.raw_unit or None
+                source_facts["unit"] = event_unit or None
+                if unit_conflict:
+                    source_facts["unit_conflict"] = "true"
                 if event_mapping.get("warehouse") is not None:
                     source_facts["warehouse"] = _warehouse_value(row, event_mapping)
             else:
@@ -1608,6 +1655,10 @@ def parse_workbook(
             }
             if invalid_numeric_fields:
                 invalid_numeric_event_count += 1
+            if layout_type == "hierarchical_grouped" and unit_conflict:
+                unit_conflict_count += 1
+                if len(unit_conflict_rows) < MAX_WARNING_EXAMPLES:
+                    unit_conflict_rows.append(row_number)
             quantity = numeric_values["quantity"]
             reported_price = numeric_values["reported_unit_price_gross"]
             amount = numeric_values["amount_gross"]
@@ -1641,7 +1692,7 @@ def parse_workbook(
                 reported_unit_price_gross=_decimal_text(reported_price),
                 effective_unit_price_gross=_decimal_text(effective_price),
                 amount_gross=_decimal_text(amount),
-                price_usable=effective_price is not None and not invalid_numeric_fields,
+                price_usable=effective_price is not None and not invalid_numeric_fields and not unit_conflict,
                 optional_facts=optional,
                 source_facts=source_facts,
             ))
@@ -1672,6 +1723,15 @@ def parse_workbook(
                 "code": "events_with_invalid_numeric_values",
                 "count": invalid_numeric_event_count,
                 "message": "В числовых полях событий есть некорректные или неоднозначные значения; исходный текст сохранён, цена не используется для безопасного совпадения.",
+            })
+        if unit_conflict_count:
+            source_rows_text = ", ".join(str(row) for row in unit_conflict_rows)
+            warnings.insert(0, {
+                "code": "group_event_unit_conflicts",
+                "count": unit_conflict_count,
+                "source_rows": unit_conflict_rows,
+                "message": "Единица события противоречит единице группы. "
+                f"Строки: {source_rows_text}. Исходные значения сохранены, цена исключена из безопасного сопоставления.",
             })
         if code_conflict_count:
             warnings.append({"code": "stable_code_identity_conflict", "count": code_conflict_count, "message": "У одного кода обнаружены различные описательные данные или единицы; факты сохранены для проверки."})

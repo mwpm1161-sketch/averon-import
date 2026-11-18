@@ -212,6 +212,32 @@ class OneCHistoryImportService:
                     detected["group_field_mapping"]["warehouse"] = None
                 detected["field_mapping"] = dict(detected["event_field_mapping"])
                 detected["item_name_parse_strategy"] = profile_to_apply.item_name_parse_strategy
+            ambiguities = detected.get("ambiguous_header_fields", {"group": {}, "event": {}})
+            has_ambiguous_headers = any(bool(ambiguities.get(role)) for role in ("group", "event"))
+            legacy_ambiguous_profile = bool(
+                has_ambiguous_headers
+                and profile_to_apply is not None
+                and profile_to_apply.parser_version < PARSER_VERSION
+            )
+            if legacy_ambiguous_profile:
+                for field in ambiguities.get("event", {}):
+                    detected["event_field_mapping"][field] = None
+                for field in ambiguities.get("group", {}):
+                    detected["group_field_mapping"][field] = None
+                detected["field_mapping"] = dict(detected["event_field_mapping"])
+            profile_maps_ambiguities = all(
+                mapping.get(field) in indexes
+                for role, mapping in (
+                    ("group", detected["group_field_mapping"]),
+                    ("event", detected["event_field_mapping"]),
+                )
+                for field, indexes in ambiguities.get(role, {}).items()
+            )
+            trusted_ambiguous_profile = bool(
+                profile_to_apply is not None
+                and profile_to_apply.parser_version >= PARSER_VERSION
+                and profile_maps_ambiguities
+            )
             if selected_profile:
                 profile_revision = selected_profile.revision
             group_mapping = detected["group_field_mapping"]
@@ -222,7 +248,9 @@ class OneCHistoryImportService:
                 event_mapping.get(name) is not None
                 for name in ("quantity", "reported_unit_price_gross", "amount_gross")
                 )
-            ) or (detected.get("warehouse_header_ambiguous") and event_mapping.get("warehouse") is None)
+            ) or (detected.get("warehouse_header_ambiguous") and event_mapping.get("warehouse") is None) or (
+                has_ambiguous_headers and not trusted_ambiguous_profile
+            )
             parsed = None
             if not mapping_required:
                 parsed = await asyncio.to_thread(
@@ -299,6 +327,7 @@ class OneCHistoryImportService:
             "group_header_signature": detected.get("group_header_signature"),
             "event_header_signature": detected.get("event_header_signature"),
             "item_name_parse_strategy": detected["item_name_parse_strategy"],
+            "ambiguous_header_fields": detected.get("ambiguous_header_fields", {}),
             "warehouse_header_ambiguous": bool(detected.get("warehouse_header_ambiguous")),
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -363,6 +392,18 @@ class OneCHistoryImportService:
                 "count": 1,
                 "message": "Найдено несколько совместимых профилей. Выберите профиль импорта.",
             })
+        elif record.mapping_required and any(
+            bool(detected.get("ambiguous_header_fields", {}).get(role))
+            for role in ("group", "event")
+        ):
+            warnings.insert(0, {
+                "code": "ambiguous_headers",
+                "count": sum(
+                    len(detected.get("ambiguous_header_fields", {}).get(role, {}))
+                    for role in ("group", "event")
+                ),
+                "message": "Повторяются заголовки значимых полей. Выберите нужные столбцы вручную и проверьте сопоставление.",
+            })
         elif record.mapping_required:
             warnings.insert(0, {
                 "code": "mapping_required",
@@ -388,6 +429,7 @@ class OneCHistoryImportService:
                 "field_mapping": detected["field_mapping"],
                 "group_field_mapping": detected.get("group_field_mapping", {}),
                 "event_field_mapping": detected.get("event_field_mapping", detected["field_mapping"]),
+                "ambiguous_header_fields": detected.get("ambiguous_header_fields", {"group": {}, "event": {}}),
                 "warehouse_header_ambiguous": bool(detected.get("warehouse_header_ambiguous")),
                 "item_name_parse_strategy": detected["item_name_parse_strategy"],
                 "mapping_profile_id": record.profile_id,
@@ -429,7 +471,7 @@ class OneCHistoryImportService:
                     "header_row", "group_header_row", "event_header_row", "headers",
                     "group_headers", "field_mapping", "group_field_mapping",
                     "event_field_mapping", "group_header_signature",
-                    "event_header_signature", "header_signature", "layout_type",
+                    "event_header_signature", "header_signature", "layout_type", "ambiguous_header_fields",
                     "item_name_parse_strategy", "warehouse_header_ambiguous",
                 )},
             }
@@ -476,6 +518,13 @@ class OneCHistoryImportService:
                 raise OneCImportError("Сопоставление содержит столбец вне заголовков.")
             if any(index is not None and index >= len(group_headers) for index in group_mapping.values()):
                 raise OneCImportError("Сопоставление полей группы содержит столбец вне заголовков.")
+            ambiguities = structure.get("ambiguous_header_fields", {"group": {}, "event": {}})
+            for role, role_mapping in (("group", group_mapping), ("event", event_mapping)):
+                for field, indexes in ambiguities.get(role, {}).items():
+                    if role_mapping.get(field) not in indexes:
+                        raise OneCImportError(
+                            f"Повторный заголовок поля «{field}»: выберите один из столбцов вручную."
+                        )
             group_signature = header_signature(group_headers) if group_headers else None
             event_signature = header_signature(headers)
             combined_signature = (
@@ -498,6 +547,7 @@ class OneCHistoryImportService:
                 "field_mapping": event_mapping,
                 "group_field_mapping": group_mapping,
                 "event_field_mapping": event_mapping,
+                "ambiguous_header_fields": structure.get("ambiguous_header_fields", {"group": {}, "event": {}}),
                 "item_name_parse_strategy": request.item_name_parse_strategy,
                 "warehouse_header_ambiguous": structure.get("warehouse_header_ambiguous", False),
             })
@@ -622,6 +672,13 @@ class OneCHistoryImportService:
                 raise OneCImportError("Выберите столбец «Склад» вручную: заголовок встречается несколько раз.")
             if any(index is not None and index >= len(detected.get("group_headers", detected["headers"])) for index in group_mapping.values()):
                 raise OneCImportError("Сопоставление полей группы содержит столбец вне заголовков.")
+            ambiguities = detected.get("ambiguous_header_fields", {"group": {}, "event": {}})
+            for role, role_mapping in (("group", group_mapping), ("event", event_mapping)):
+                for field, indexes in ambiguities.get(role, {}).items():
+                    if role_mapping.get(field) not in indexes:
+                        raise OneCImportError(
+                            f"Повторный заголовок поля «{field}»: выберите один из столбцов вручную."
+                        )
             profile_id = request.profile_id if request.save_profile else (
                 pending.profile_id if pending.profile_mapping_key == pending.analysis_key else None
             )
