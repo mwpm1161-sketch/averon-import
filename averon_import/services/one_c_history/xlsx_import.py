@@ -4,7 +4,7 @@ from collections import Counter
 import copy
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import Context, Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
+from decimal import Context, Decimal, DecimalException, InvalidOperation, ROUND_HALF_EVEN, localcontext
 import hashlib
 import json
 import os
@@ -23,7 +23,7 @@ from averon_import.core.unit_normalization import normalize_unit_family
 from averon_import.services.one_c_history.models import FIELD_NAMES
 
 
-PARSER_VERSION = 3
+PARSER_VERSION = 4
 SUPPORTED_PROFILE_PARSER_VERSIONS = frozenset(range(1, PARSER_VERSION + 1))
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_ZIP_MEMBERS = 1500
@@ -37,6 +37,16 @@ MAX_HEADER_LENGTH = 512
 MAX_PREVIEW_ROWS = 12
 MAX_WARNING_EXAMPLES = 5
 EFFECTIVE_UNIT_PRICE_PRECISION = 50
+_MAX_DECIMAL_DIGITS = 30
+_MIN_DECIMAL_EXPONENT = -18
+_MAX_DECIMAL_ADJUSTED = 30
+_MAX_NUMERIC_LEXEME_LENGTH = 128
+_CURRENCY_SUFFIX_RE = re.compile(r"\s*(?:₽|руб(?:\.|ля|лей)?|rub)$", re.IGNORECASE)
+_NUMERIC_QUALIFIER_RE = re.compile(
+    r"(?i)\b(?:не\s+более|не\s+менее|до|около|примерно|более|менее|"
+    r"цена|стоимость|сумма|итого|price|cost|amount|total|up\s+to|no\s+more\s+than)\b|"
+    r"₽|руб(?:\.|ля|лей)?"
+)
 MAX_EXCEL_ROWS = 1_048_576
 MAX_EXCEL_COLUMNS = 16_384
 _OFFICE_REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -217,13 +227,24 @@ def _display_repeat_key(value: object) -> str:
 
 
 def _effective_unit_price(amount: Decimal | None, quantity: Decimal | None, reported_price: Decimal | None) -> Decimal | None:
+    if any(value is not None and not value.is_finite() for value in (amount, quantity, reported_price)):
+        return None
     if amount is None or quantity is None or quantity <= 0:
         return reported_price
     # Use an isolated, explicit context so application code cannot change the
     # persisted 50-significant-digit representation by mutating getcontext().
-    context = Context(prec=EFFECTIVE_UNIT_PRICE_PRECISION, rounding=ROUND_HALF_EVEN)
-    with localcontext(context):
-        return amount / quantity
+    context = Context(
+        prec=EFFECTIVE_UNIT_PRICE_PRECISION,
+        rounding=ROUND_HALF_EVEN,
+        Emin=-999_999,
+        Emax=999_999,
+    )
+    try:
+        with localcontext(context):
+            result = amount / quantity
+    except (DecimalException, OverflowError):
+        return None
+    return result if result.is_finite() else None
 
 
 def header_signature(headers: list[str]) -> str:
@@ -907,16 +928,7 @@ def _has_mapped_value(row: tuple, mapping: dict[str, int | None], fields: tuple[
 
 
 def _is_numeric_price_value(value: object) -> bool:
-    if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
-        return _parse_decimal(value) is not None
-    text = _cell_value(value)
-    if text is None:
-        return False
-    scalar = unicodedata.normalize("NFKC", text).strip()
-    currency = r"(?:₽|руб(?:\.|ля|лей)?|rub)"
-    scalar = re.sub(rf"(?i)^{currency}\s*|\s*{currency}$", "", scalar).strip()
-    numeric = r"[+-]?(?:(?:\d{1,3}(?:[ .,]\d{3})+|\d+)(?:[.,]\d+)?|[.,]\d+)(?:[eE][+-]?\d+)?"
-    return bool(re.fullmatch(numeric, scalar)) and _parse_decimal(text) is not None
+    return _parse_decimal(value) is not None
 
 
 def _shared_group_label_is_text(
@@ -928,7 +940,15 @@ def _shared_group_label_is_text(
     price_index = event_mapping.get("reported_unit_price_gross")
     if group_name_index is None or group_name_index != price_index or group_name_index >= len(row):
         return False
-    return _cell_value(row[group_name_index]) is not None and not _is_numeric_price_value(row[group_name_index])
+    value = _cell_value(row[group_name_index])
+    role_text = unicodedata.normalize("NFKC", value or "").replace("−", "-").strip()
+    return bool(
+        value
+        and _parse_decimal(value) is None
+        and any(character.isalpha() for character in value)
+        and not re.match(r"^[+-]?[0-9]", role_text)
+        and not _NUMERIC_QUALIFIER_RE.search(role_text)
+    )
 
 
 def _has_event_context(
@@ -966,11 +986,15 @@ def _has_numeric_purchase_value(
     return any(
         (index := event_mapping.get(field)) is not None
         and index < len(row)
+        and _cell_value(row[index]) is not None
         and (
             index not in group_identity_columns
-            or (field == "reported_unit_price_gross" and index == group_mapping.get("item_name"))
+            or (
+                field == "reported_unit_price_gross"
+                and index == group_mapping.get("item_name")
+                and not _shared_group_label_is_text(row, group_mapping, event_mapping)
+            )
         )
-        and _is_numeric_price_value(row[index])
         for field in ("quantity", "reported_unit_price_gross", "amount_gross")
     )
 
@@ -1067,52 +1091,157 @@ def detect_workbook(path: Path) -> dict:
             normalized.unlink(missing_ok=True)
 
 
-def _parse_decimal(value: object) -> Decimal | None:
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, Decimal):
-        parsed = value
-    elif isinstance(value, (int, float)):
-        parsed = Decimal(str(value))
-    else:
-        raw = str(value).strip().replace("\u00a0", "").replace("\u202f", "").replace(" ", "")
-        if not raw:
-            return None
-        if re.fullmatch(r"[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)[eE][+-]?\d+", raw):
-            try:
-                parsed = Decimal(raw.replace(",", "."))
-            except InvalidOperation:
-                return None
-            if not parsed.is_finite():
-                return None
-            parts = parsed.as_tuple()
-            return parsed if len(parts.digits) <= 30 and parts.exponent >= -18 and abs(parsed.adjusted()) <= 30 else None
-        negative = raw.startswith("(") and raw.endswith(")")
-        raw = raw.strip("()")
-        raw = re.sub(r"[^0-9,\.\-+]", "", raw)
-        if not raw or raw in {"-", "+", ".", ","}:
-            return None
+def _decimal_within_limits(value: Decimal) -> bool:
+    if not value.is_finite():
+        return False
+    parts = value.as_tuple()
+    return (
+        len(parts.digits) <= _MAX_DECIMAL_DIGITS
+        and parts.exponent >= _MIN_DECIMAL_EXPONENT
+        and abs(value.adjusted()) <= _MAX_DECIMAL_ADJUSTED
+    )
+
+
+def _numeric_lexeme(raw: str) -> tuple[str | None, str]:
+    """Return a canonical decimal lexeme and an explicit parse status."""
+    if "e" in raw.casefold():
+        scientific = re.fullmatch(r"([0-9]+(?:[.,][0-9]+)?|[.,][0-9]+)[eE]([+-]?[0-9]+)", raw)
+        if scientific is None:
+            return None, "invalid"
+        mantissa, exponent = scientific.groups()
+        separator = "," if "," in mantissa else "." if "." in mantissa else None
+        if separator:
+            whole, fraction = mantissa.lstrip(".,").split(separator, 1) if mantissa[0] not in ".," else ("", mantissa[1:])
+            if 1 <= len(whole) <= 3 and whole != "0" and len(fraction) == 3:
+                return None, "ambiguous"
+        return mantissa.replace(",", ".") + "E" + exponent, "valid"
+
+    if " " in raw:
         if "," in raw and "." in raw:
-            decimal_separator = "," if raw.rfind(",") > raw.rfind(".") else "."
-            group_separator = "." if decimal_separator == "," else ","
-            raw = raw.replace(group_separator, "").replace(decimal_separator, ".")
-        elif "," in raw:
-            raw = raw.replace(".", "").replace(",", ".")
-        elif raw.count(".") > 1:
-            head, tail = raw.rsplit(".", 1)
-            raw = head.replace(".", "") + ("." + tail if len(tail) <= 2 else tail)
+            return None, "invalid"
+        separator = "," if "," in raw else "." if "." in raw else None
+        if separator:
+            if raw.count(separator) != 1:
+                return None, "invalid"
+            integer, fraction = raw.rsplit(separator, 1)
+            if not fraction.isascii() or not fraction.isdigit():
+                return None, "invalid"
+        else:
+            integer, fraction = raw, ""
+        groups = integer.split(" ")
+        if (
+            len(groups) < 2
+            or not 1 <= len(groups[0]) <= 3
+            or not groups[0].isascii()
+            or not groups[0].isdigit()
+            or not groups[0].strip("0")
+            or any(not group.isascii() or not group.isdigit() or len(group) != 3 for group in groups[1:])
+        ):
+            return None, "invalid"
+        whole = "".join(groups)
+        return whole + ("." + fraction if separator else ""), "valid"
+
+    if "," in raw and "." in raw:
+        decimal_separator = "," if raw.rfind(",") > raw.rfind(".") else "."
+        group_separator = "." if decimal_separator == "," else ","
+        if raw.count(decimal_separator) != 1:
+            return None, "invalid"
+        integer, fraction = raw.rsplit(decimal_separator, 1)
+        groups = integer.split(group_separator)
+        if (
+            not fraction.isascii()
+            or not fraction.isdigit()
+            or len(groups) < 2
+            or not 1 <= len(groups[0]) <= 3
+            or not groups[0].isascii()
+            or not groups[0].isdigit()
+            or not groups[0].strip("0")
+            or any(not group.isascii() or not group.isdigit() or len(group) != 3 for group in groups[1:])
+        ):
+            return None, "invalid"
+        return "".join(groups) + "." + fraction, "valid"
+
+    separator = "," if "," in raw else "." if "." in raw else None
+    if separator and raw.count(separator) > 1:
+        groups = raw.split(separator)
+        if (
+            len(groups) < 2
+            or not 1 <= len(groups[0]) <= 3
+            or not groups[0].isascii()
+            or not groups[0].isdigit()
+            or not groups[0].strip("0")
+            or any(not group.isascii() or not group.isdigit() or len(group) != 3 for group in groups[1:])
+        ):
+            return None, "invalid"
+        return "".join(groups), "valid"
+
+    if separator:
+        integer, fraction = raw.split(separator, 1)
+        if (integer and (not integer.isascii() or not integer.isdigit())) or (
+            fraction and (not fraction.isascii() or not fraction.isdigit())
+        ) or not fraction:
+            return None, "invalid"
+        if 1 <= len(integer) <= 3 and integer != "0" and len(fraction) == 3:
+            return None, "ambiguous"
+        return (integer or "0") + "." + fraction, "valid"
+
+    if not raw.isascii() or not raw.isdigit():
+        return None, "invalid"
+    return raw, "valid"
+
+
+def _parse_decimal_result(value: object) -> tuple[Decimal | None, str]:
+    """Parse a numeric value without salvaging punctuation or text."""
+    if value is None:
+        return None, "missing"
+    if isinstance(value, bool):
+        return None, "invalid"
+    if isinstance(value, Decimal) or isinstance(value, (int, float)):
         try:
-            parsed = Decimal(raw)
-        except InvalidOperation:
-            return None
-        if negative:
-            parsed = -abs(parsed)
-    if not parsed.is_finite():
-        return None
-    parts = parsed.as_tuple()
-    if len(parts.digits) > 30 or parts.exponent < -18 or abs(parsed.adjusted()) > 30:
-        return None
-    return parsed
+            parsed = value if isinstance(value, Decimal) else Decimal(str(value))
+        except (InvalidOperation, TypeError, ValueError):
+            return None, "invalid"
+        return (parsed, "valid") if _decimal_within_limits(parsed) else (None, "invalid")
+
+    raw = unicodedata.normalize("NFKC", str(value)).replace("−", "-").strip()
+    if not raw:
+        return None, "missing"
+    if len(raw) > _MAX_NUMERIC_LEXEME_LENGTH:
+        return None, "invalid"
+    currency_suffix = _CURRENCY_SUFFIX_RE.search(raw)
+    if currency_suffix is not None:
+        raw = raw[:currency_suffix.start()].rstrip()
+    if not raw:
+        return None, "invalid"
+
+    parenthesized_negative = raw.startswith("(") or raw.endswith(")")
+    if parenthesized_negative:
+        if not (raw.startswith("(") and raw.endswith(")")):
+            return None, "invalid"
+        raw = raw[1:-1].strip()
+        if not raw or raw.startswith(("+", "-")):
+            return None, "invalid"
+        sign = "-"
+    elif raw.startswith(("+", "-")):
+        sign, raw = raw[0], raw[1:]
+        if not raw:
+            return None, "invalid"
+    else:
+        sign = ""
+
+    raw = raw.replace("\u00a0", " ").replace("\u202f", " ")
+    canonical, status = _numeric_lexeme(raw)
+    if canonical is None:
+        return None, status
+    try:
+        parsed = Decimal(sign + canonical)
+    except (InvalidOperation, TypeError, ValueError):
+        return None, "invalid"
+    return (parsed, "valid") if _decimal_within_limits(parsed) else (None, "invalid")
+
+
+def _parse_decimal(value: object) -> Decimal | None:
+    return _parse_decimal_result(value)[0]
 
 
 def _decimal_text(value: Decimal | None) -> str | None:
@@ -1264,6 +1393,7 @@ def parse_workbook(
         identity_issues: list[dict] = []
         type_counts: Counter[str] = Counter()
         event_dates: list[str] = []
+        invalid_numeric_event_count = 0
         group_count = 0
         observed_rows = 0
         skipped_row_count = 0
@@ -1462,10 +1592,29 @@ def parse_workbook(
             raw_quantity = _mapped(row, event_mapping, "quantity")
             raw_price = _mapped(row, event_mapping, "reported_unit_price_gross")
             raw_amount = _mapped(row, event_mapping, "amount_gross")
-            quantity = _parse_decimal(raw_quantity)
-            reported_price = _parse_decimal(raw_price)
-            amount = _parse_decimal(raw_amount)
-            effective_price = _effective_unit_price(amount, quantity, reported_price)
+            numeric_fields = {
+                "quantity": raw_quantity,
+                "reported_unit_price_gross": raw_price,
+                "amount_gross": raw_amount,
+            }
+            numeric_values: dict[str, Decimal | None] = {}
+            numeric_status: dict[str, str] = {}
+            for field, raw_value in numeric_fields.items():
+                numeric_values[field], numeric_status[field] = _parse_decimal_result(raw_value)
+                source_facts[f"{field}_parse_status"] = numeric_status[field]
+            invalid_numeric_fields = {
+                field for field, status in numeric_status.items()
+                if status in {"invalid", "ambiguous"}
+            }
+            if invalid_numeric_fields:
+                invalid_numeric_event_count += 1
+            quantity = numeric_values["quantity"]
+            reported_price = numeric_values["reported_unit_price_gross"]
+            amount = numeric_values["amount_gross"]
+            effective_price = (
+                None if invalid_numeric_fields
+                else _effective_unit_price(amount, quantity, reported_price)
+            )
             document_reference = _cell_value(_mapped(row, event_mapping, "document_reference")) or ""
             document_type = _document_type_value(_mapped(row, event_mapping, "document_type"), document_reference)
             date_value = _date_value(_mapped(row, event_mapping, "document_date"))
@@ -1492,7 +1641,7 @@ def parse_workbook(
                 reported_unit_price_gross=_decimal_text(reported_price),
                 effective_unit_price_gross=_decimal_text(effective_price),
                 amount_gross=_decimal_text(amount),
-                price_usable=effective_price is not None,
+                price_usable=effective_price is not None and not invalid_numeric_fields,
                 optional_facts=optional,
                 source_facts=source_facts,
             ))
@@ -1518,6 +1667,12 @@ def parse_workbook(
             warnings.append({"code": "events_without_supplier", "count": supplier_missing_count, "message": "Часть событий не содержит контрагента; такие события сохраняются."})
         if unusable_price_count:
             warnings.append({"code": "events_without_usable_price", "count": unusable_price_count, "message": "События без цены или суммы сохраняются без пригодной цены."})
+        if invalid_numeric_event_count:
+            warnings.append({
+                "code": "events_with_invalid_numeric_values",
+                "count": invalid_numeric_event_count,
+                "message": "В числовых полях событий есть некорректные или неоднозначные значения; исходный текст сохранён, цена не используется для безопасного совпадения.",
+            })
         if code_conflict_count:
             warnings.append({"code": "stable_code_identity_conflict", "count": code_conflict_count, "message": "У одного кода обнаружены различные описательные данные или единицы; факты сохранены для проверки."})
         group_event_code_conflicts = sum(issue["code"] == "group_event_code_conflict" for issue in identity_issues)

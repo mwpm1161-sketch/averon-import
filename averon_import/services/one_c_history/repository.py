@@ -373,7 +373,7 @@ class OneCHistoryRepository:
                     "SELECT event_id,item_id,item_code,item_name,document_date,document_type,counterparty,"
                     "quantity_decimal,reported_unit_price_gross_decimal,"
                     "effective_unit_price_gross_decimal,amount_gross_decimal,price_usable,"
-                    "price_basis,raw_unit,unit_family,source_row,optional_facts_json "
+                    "price_basis,raw_unit,unit_family,source_row,optional_facts_json,source_facts_json "
                     "FROM purchase_events ORDER BY item_id,document_date DESC,source_row DESC,event_id DESC"
                 ).fetchall()
 
@@ -513,6 +513,23 @@ class OneCHistoryRepository:
                         "effective_unit_price_gross_decimal", "amount_gross_decimal",
                     )]
                     optional_facts, optional_valid = self._json_object(row["optional_facts_json"])
+                    source_facts, source_facts_valid = self._json_object(row["source_facts_json"])
+                    numeric_statuses = [
+                        source_facts.get(f"{field}_parse_status")
+                        for field in ("quantity", "reported_unit_price_gross", "amount_gross")
+                    ]
+                    allowed_numeric_statuses = {None, "missing", "valid", "invalid", "ambiguous"}
+                    numeric_status_provenance_valid = (
+                        source_facts_valid
+                        and all(
+                            status is None or (isinstance(status, str) and status in allowed_numeric_statuses)
+                            for status in numeric_statuses
+                        )
+                    )
+                    source_numeric_values_valid = (
+                        numeric_status_provenance_valid
+                        and not any(status in {"invalid", "ambiguous"} for status in numeric_statuses)
+                    )
                     warehouse_value = optional_facts.get("warehouse")
                     warehouse = ""
                     if isinstance(warehouse_value, str) and len(warehouse_value) <= 32_767:
@@ -557,7 +574,8 @@ class OneCHistoryRepository:
                             datetime.fromisoformat(date_text)
                     except ValueError:
                         event_valid = False
-                    price_usable = row["price_usable"] == 1 and all(pair[1] for pair in numeric_pairs)
+                    numeric_values_valid = all(pair[1] for pair in numeric_pairs) and source_numeric_values_valid
+                    price_usable = row["price_usable"] == 1 and numeric_values_valid
                     if price_usable and numeric_pairs[2][0] is None:
                         price_usable = False
                     item_payload[item_id]["events"].append(OneCHistoryEvent(
@@ -577,7 +595,7 @@ class OneCHistoryRepository:
                         currency=currency,
                         source_row=source_row,
                         provenance_valid=event_valid,
-                        numeric_values_valid=all(pair[1] for pair in numeric_pairs),
+                        numeric_values_valid=numeric_values_valid,
                         warehouse=warehouse,
                     ))
 

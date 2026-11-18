@@ -24,13 +24,15 @@ from averon_import.services.one_c_history.activity import OneCHistoryActivityCon
 from averon_import.services.one_c_history.repository import OneCHistoryRepository
 from averon_import.services.one_c_history.service import OneCHistoryImportService
 from averon_import.services.one_c_history import xlsx_import
-from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
+from averon_import.services.sourcing.providers.one_c_history import HistoryMatchOutcome, OneCHistoryProvider
+from averon_import.services.sourcing.models import ProductIntent
 from averon_import.services.one_c_history.xlsx_import import (
     OneCImportError,
     EFFECTIVE_UNIT_PRICE_PRECISION,
     MAX_HEADER_SCAN_ROWS,
     MAX_ROWS,
     TOO_MANY_ROWS_MESSAGE,
+    _effective_unit_price,
     _parse_decimal,
     detect_workbook,
     inspect_sheet_mapping,
@@ -930,7 +932,9 @@ def test_legacy_or_malformed_event_warehouse_is_display_only_and_does_not_block_
 def _hierarchical_rows(*, second_quantity=1):
     return [
         ["Прокладка, кг", None, None, None, None, None, None, None, None],
-        [None, "12,345", 2, "25.00", datetime(2026, 6, 23), "Поступление товаров и услуг №1", "Поставщик А", "Договор А", None],
+        # Use a locale-independent two-digit decimal; a textual 3-digit
+        # suffix (for example "12,345") is intentionally treated as ambiguous.
+        [None, "12,34", 2, "25.00", datetime(2026, 6, 23), "Поступление товаров и услуг №1", "Поставщик А", "Договор А", None],
         ["Прокладка, кг", None, None, None, None, None, None, None, None],
         [None, 2, second_quantity, 2, datetime(2026, 9, 22), "Авансовый отчет", None, None, None],
         ["Корректировка, шт", None, None, None, None, None, None, None, None],
@@ -997,7 +1001,7 @@ def test_hierarchical_report_preserves_duplicate_groups_events_and_prices(tmp_pa
         "Авансовый отчет": 1,
         "Корректировка поступления": 1,
     }
-    assert parsed.events[0].reported_unit_price_gross == "12.345"
+    assert parsed.events[0].reported_unit_price_gross == "12.34"
     assert parsed.events[0].effective_unit_price_gross == "12.5"
     assert parsed.events[0].raw_unit == "кг"
     assert parsed.events[0].source_facts["raw_item_label"] == "Прокладка, кг"
@@ -1056,14 +1060,219 @@ def test_flat_report_uses_stable_codes_and_keeps_same_named_codes_distinct(tmp_p
 
 @pytest.mark.parametrize(
     ("source", "expected"),
-    [("1 234,56", "1234.56"), ("1,234.56", "1234.56"), ("12.375", "12.375"), (12.5, "12.5"), (Decimal("9.125"), "9.125")],
+    [("1 234,56", "1234.56"), ("1,234.56", "1234.56"), ("12.34", "12.34"), (12.5, "12.5"), (Decimal("9.125"), "9.125")],
 )
 def test_decimal_parser_handles_comma_dot_and_numeric_cells(source, expected):
+    # Text such as "12.375" is ambiguous between decimal notation and a
+    # thousands separator; numeric XLSX cells remain unambiguous by type.
     assert format(_parse_decimal(source), "f") == expected
 
 
 def test_decimal_parser_rejects_unbounded_exponents():
     assert _parse_decimal("1e999999") is None
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["10/20", "12abc34", "не более 100", "1,234", "12.375", "1e3 руб.xx", "1e+"],
+)
+def test_decimal_parser_rejects_ambiguous_or_contaminated_text(source):
+    assert _parse_decimal(source) is None
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_status"),
+    [
+        (None, "missing"),
+        ("", "missing"),
+        ("1,234", "ambiguous"),
+        ("12.375", "ambiguous"),
+        ("10/20", "invalid"),
+        ("12abc34", "invalid"),
+        ("не более 100", "invalid"),
+        ("1e3 руб.xx", "invalid"),
+        ("1" * 129, "invalid"),
+    ],
+)
+def test_decimal_parser_distinguishes_missing_invalid_and_ambiguous(source, expected_status):
+    _parsed, status = xlsx_import._parse_decimal_result(source)
+    assert status == expected_status
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("1234", "1234"),
+        ("12,34", "12.34"),
+        ("12.34", "12.34"),
+        (".125", "0.125"),
+        ("0.125", "0.125"),
+        ("1234.567", "1234.567"),
+        ("1 234,56", "1234.56"),
+        ("1 234,56 ₽", "1234.56"),
+        ("1.234,56", "1234.56"),
+        ("1,234.56", "1234.56"),
+        ("1.234.567", "1234567"),
+        ("999999999999999999999999999999", "999999999999999999999999999999"),
+        ("-20", "-20"),
+        ("1e3 руб.", "1000"),
+        ("1,25e3", "1250"),
+        ("1e3", "1000"),
+        ("-1 234,50 руб.", "-1234.50"),
+    ],
+)
+def test_decimal_parser_accepts_only_unambiguous_supported_formats(source, expected):
+    parsed = _parse_decimal(source)
+    assert parsed is not None
+    assert format(parsed, "f") == expected
+
+
+def test_decimal_parser_preserves_numeric_cell_and_decimal_inputs():
+    assert _parse_decimal(12.5) == Decimal("12.5")
+    assert _parse_decimal(Decimal("9.125")) == Decimal("9.125")
+    assert _parse_decimal(True) is None
+
+
+def test_numeric_parser_version_keeps_existing_mapping_profiles_supported():
+    assert xlsx_import.PARSER_VERSION == 4
+    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset({1, 2, 3, 4})
+
+
+def test_import_preserves_negative_source_amount_and_derived_price(tmp_path):
+    headers = [
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена с НДС", "Сумма с НДС", "Дата документа", "Документ прихода",
+        "Контрагент", "Артикул",
+    ]
+    path = tmp_path / "negative-correction.xlsx"
+    _xlsx_bytes(
+        path,
+        headers=headers,
+        rows=[[
+            "NUM-NEG", "Клапан М-500", "шт", "2", "-10", "-20",
+            datetime(2026, 7, 1), "Корректировка поступления №2", "Поставщик", "ART-NEG",
+        ]],
+    )
+
+    _detected, parsed = _parse_detected_workbook(path)
+
+    event = parsed.events[0]
+    assert event.quantity == "2"
+    assert event.reported_unit_price_gross == "-10"
+    assert event.amount_gross == "-20"
+    assert event.effective_unit_price_gross == "-10"
+    assert event.source_facts["amount_gross"] == "-20"
+    assert event.source_facts["amount_gross_parse_status"] == "valid"
+
+
+@pytest.mark.parametrize(
+    ("amount", "quantity", "reported", "expected"),
+    [
+        (Decimal("1"), Decimal("8"), None, Decimal("0.125")),
+        (Decimal("-20"), Decimal("2"), Decimal("-10"), Decimal("-10")),
+        (Decimal("1"), Decimal("0"), Decimal("9"), Decimal("9")),
+        (Decimal("NaN"), Decimal("2"), Decimal("9"), None),
+        (Decimal("Infinity"), Decimal("2"), Decimal("9"), None),
+        (Decimal("1"), Decimal("Infinity"), Decimal("9"), None),
+        (Decimal("1e999999"), Decimal("1e-18"), None, None),
+    ],
+)
+def test_effective_unit_price_rejects_nonfinite_values_and_keeps_isolated_division(
+    amount, quantity, reported, expected,
+):
+    assert _effective_unit_price(amount, quantity, reported) == expected
+
+
+@pytest.mark.parametrize(
+    ("field", "raw_value"),
+    [
+        ("quantity", "12abc34"),
+        ("reported_unit_price_gross", "1,234"),
+        ("amount_gross", "10/20"),
+    ],
+)
+def test_invalid_event_number_is_preserved_and_blocks_derived_price(tmp_path, field, raw_value):
+    headers = [
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена с НДС", "Сумма с НДС", "Дата документа", "Документ прихода",
+        "Контрагент", "Артикул",
+    ]
+    values = {
+        "item_code": "NUM-1", "item_name": "Клапан М-500", "unit": "шт",
+        "quantity": "2", "reported_unit_price_gross": "10", "amount_gross": "20",
+        "document_date": datetime(2026, 6, 1), "document_reference": "Поступление №1",
+        "counterparty": "Поставщик", "article": "ART-NUM-1",
+    }
+    field_columns = {
+        "quantity": "quantity", "reported_unit_price_gross": "reported_unit_price_gross",
+        "amount_gross": "amount_gross",
+    }
+    values[field_columns[field]] = raw_value
+    row = [
+        values["item_code"], values["item_name"], values["unit"], values["quantity"],
+        values["reported_unit_price_gross"], values["amount_gross"], values["document_date"],
+        values["document_reference"], values["counterparty"], values["article"],
+    ]
+    path = tmp_path / f"invalid-{field}.xlsx"
+    _xlsx_bytes(path, headers=headers, rows=[row])
+
+    _detected, parsed = _parse_detected_workbook(path)
+
+    event = parsed.events[0]
+    assert event.price_usable is False
+    assert event.effective_unit_price_gross is None
+    assert event.source_facts[field] == raw_value
+    expected_status = "ambiguous" if raw_value == "1,234" else "invalid"
+    assert event.source_facts[f"{field}_parse_status"] == expected_status
+    if field == "quantity":
+        assert event.quantity is None
+    if field == "reported_unit_price_gross":
+        assert event.reported_unit_price_gross is None
+    if field == "amount_gross":
+        assert event.amount_gross is None
+
+
+def test_invalid_numeric_provenance_survives_activation_and_blocks_safe_match(tmp_path):
+    service = _make_service(tmp_path / "service")
+    headers = [
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена с НДС", "Сумма с НДС", "Дата документа", "Документ прихода",
+        "Контрагент", "Артикул",
+    ]
+    path = tmp_path / "invalid-amount-provenance.xlsx"
+    _xlsx_bytes(
+        path,
+        headers=headers,
+        rows=[[
+            "NUM-1", "Клапан М-500", "шт", 2, 10, "10/20",
+            datetime(2026, 6, 1), "Поступление №1", "Поставщик", "ART-NUM-1",
+        ]],
+    )
+    _preview, activation = asyncio.run(_import_preview(service, path.read_bytes()))
+    assert activation["status"] == "succeeded"
+    with sqlite3.connect(service.repository.database_path) as connection:
+        source_facts = json.loads(connection.execute(
+            "SELECT source_facts_json FROM purchase_events ORDER BY source_row LIMIT 1"
+        ).fetchone()[0])
+    assert source_facts["amount_gross"] == "10/20"
+    assert source_facts["amount_gross_parse_status"] == "invalid"
+    snapshot = service.repository.read_catalog_snapshot()
+    assert snapshot is not None
+    event = snapshot.items[0].events[0]
+    assert event.numeric_values_valid is False
+    intent = ProductIntent(
+        source_row_id="numeric-regression",
+        source_text="Клапан М-500",
+        normalized_name="Клапан М-500",
+        article="ART-NUM-1",
+        unit="шт",
+        model="",
+        required_attributes={},
+        search_queries=[],
+    )
+    result = OneCHistoryProvider(service.repository).lookup(intent)
+    assert result.outcome == HistoryMatchOutcome.REVIEW
+    assert result.outcome != HistoryMatchOutcome.SAFE_MATCH
 
 
 def test_effective_unit_price_is_context_independent_and_preserves_source_values(tmp_path):
@@ -2355,6 +2564,29 @@ def test_product_name_digits_are_not_numeric_purchase_evidence(tmp_path, group_n
         (group_name, "10"),
     ]
     assert not any(warning["code"] == "group_rows_with_event_values" for warning in parsed.warnings)
+
+
+@pytest.mark.parametrize(
+    "ambiguous_label",
+    ["12abc34", "не более 100", "цена 100", "руб. 100", "up to 100", "1e3 руб.xx"],
+)
+def test_ambiguous_shared_price_text_is_not_silently_accepted_as_group(tmp_path, ambiguous_label):
+    path = tmp_path / "ambiguous-shared-price.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    for row_number, values in (
+        (9, ["Номенклатура, ед. изм.", None, None, None]),
+        (10, ["Цена с НДС", "Количество", "Сумма с НДС", "Документ прихода"]),
+        (11, [ambiguous_label, None, None, None]),
+    ):
+        for column, value in enumerate(values, start=1):
+            if value is not None:
+                sheet.cell(row=row_number, column=column, value=value)
+    workbook.save(path)
+
+    with pytest.raises(OneCImportError, match=r"(?i)строка 11"):
+        _parse_detected_workbook(path)
 
 
 def test_sparse_numeric_purchase_row_refuses_import_without_warning_preview_and_keeps_snapshot(tmp_path, monkeypatch):
