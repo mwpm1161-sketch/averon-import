@@ -1589,6 +1589,48 @@ def test_unknown_row_closes_group_context_before_following_event(tmp_path):
     assert service.repository.active_metadata()["sha256"] == baseline["active_import"]["sha256"]
 
 
+def test_flat_purchase_without_identity_does_not_inherit_previous_purchase(tmp_path):
+    service = _make_service(tmp_path / "store")
+    headers = [
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена с НДС", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент",
+    ]
+    baseline_payload = _xlsx_bytes(
+        tmp_path / "baseline-flat.xlsx",
+        headers=headers,
+        rows=[["BASELINE", "Исходный товар", "шт", 1, 4, 4, datetime(2026, 6, 22), "Поступление №0", "Поставщик 0"]],
+    )
+    baseline_preview, baseline = asyncio.run(_import_preview(
+        service, baseline_payload, save_profile=True, profile_name="Flat P2.1 F1",
+    ))
+    assert baseline_preview["layout_type"] == "flat"
+    old_snapshot = service.repository.database_path.read_bytes()
+
+    invalid_payload = _xlsx_bytes(
+        tmp_path / "unidentified-flat-purchase.xlsx",
+        headers=headers,
+        rows=[
+            ["ITEM-A", "Товар A", "шт", 2, 100, 200, datetime(2026, 6, 23), "Поступление №1", "Поставщик А"],
+            [None, None, None, 5, 250, 1250, datetime(2026, 6, 24), "Поступление №2", "Поставщик Б"],
+        ],
+    )
+
+    preview = asyncio.run(service.create_preview(_upload(invalid_payload)))
+    assert preview["layout_type"] == "flat"
+    with pytest.raises(OneCImportError, match="Строка 3"):
+        request = ImportMappingRequest(
+            preview_id=preview["preview_id"], sheet_name=preview["sheet_name"],
+            header_row=preview["header_row"], layout_type=preview["layout_type"],
+            field_mapping=preview["field_mapping"],
+            item_name_parse_strategy=preview["item_name_parse_strategy"],
+        )
+        asyncio.run(service.import_confirmed(request))
+
+    assert service.repository.database_path.read_bytes() == old_snapshot
+    active = service.repository.active_metadata()
+    assert active["sha256"] == baseline["active_import"]["sha256"]
+
+
 def test_mixed_flat_and_group_detail_rows_preserve_structural_groups(tmp_path):
     service = _make_service(tmp_path / "store")
     workbook = Workbook()

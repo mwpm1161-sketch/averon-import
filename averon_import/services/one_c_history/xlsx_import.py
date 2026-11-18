@@ -1991,24 +1991,7 @@ def parse_workbook(
                     }
                     if event_mapping.get("warehouse") is not None:
                         source_facts["warehouse"] = _warehouse_value(row, event_mapping)
-                    context_optional = {
-                        field: optional.get(field)
-                        for field in ("article", "manufacturer", "characteristic", "supplier_code", "supplier_inn", "vat_rate", "currency", "organization")
-                    }
-                    context_source = {
-                        f"group_{field}": _cell_value(_mapped(row, event_mapping, field))
-                        for field in ("item_code", "item_name", "unit", "article", "manufacturer", "characteristic")
-                        if event_mapping.get(field) is not None
-                    }
-                    current_item = _GroupContext(
-                        item_code=code,
-                        item_name=name,
-                        raw_unit=unit,
-                        group_number=group_num,
-                        raw_label=raw_group_label,
-                        optional_facts=context_optional,
-                        source_facts=context_source,
-                    )
+                    current_item = None
 
             if layout_type == "hierarchical_grouped":
                 raw_unit_cell = _cell_value(_mapped(row, event_mapping, "unit")) or ""
