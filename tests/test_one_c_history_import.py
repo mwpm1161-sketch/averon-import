@@ -990,7 +990,7 @@ def test_manual_duplicate_header_mapping_is_saved_and_reused_only_as_parser_v5_p
         assert imported["status"] == "succeeded"
         profile_id = imported["profile_id"]
         profile = service.repository.profile(profile_id)
-        assert profile is not None and profile.parser_version == 5
+        assert profile is not None and profile.parser_version == 6
 
         reused = await service.create_preview(_upload(payload), profile_id=profile_id)
         assert reused["mapping_required"] is False
@@ -1046,7 +1046,7 @@ def test_grouped_single_header_duplicate_event_price_needs_no_group_price_mappin
         ))
         assert imported["status"] == "succeeded"
         profile = service.repository.profile(imported["profile_id"])
-        assert profile is not None and profile.parser_version == 5
+        assert profile is not None and profile.parser_version == 6
 
         reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
         assert reused["mapping_required"] is False
@@ -1106,7 +1106,7 @@ def test_two_level_tdsheet_duplicate_price_headers_map_only_active_role(tmp_path
         ))
         assert imported["status"] == "succeeded"
         profile = service.repository.profile(imported["profile_id"])
-        assert profile is not None and profile.parser_version == 5
+        assert profile is not None and profile.parser_version == 6
 
         reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
         assert reused["mapping_required"] is False
@@ -1270,6 +1270,20 @@ async def _import_preview(service: OneCHistoryImportService, payload: bytes, fil
     return preview, await service.import_confirmed(request)
 
 
+def _read_row_ledger(repository: OneCHistoryRepository):
+    connection = repository._connect()
+    try:
+        rows = [dict(row) for row in connection.execute(
+            "SELECT * FROM source_row_ledger ORDER BY source_row"
+        )]
+        groups = [dict(row) for row in connection.execute(
+            "SELECT * FROM source_groups ORDER BY group_number"
+        )]
+    finally:
+        connection.close()
+    return rows, groups
+
+
 def test_successful_import_retains_original_xlsx_bytes_and_hash(tmp_path):
     service = _make_service(tmp_path / "store")
     payload = _xlsx_bytes(tmp_path / "source.xlsx", rows=_hierarchical_rows())
@@ -1289,6 +1303,103 @@ def test_successful_import_retains_original_xlsx_bytes_and_hash(tmp_path):
         assert stat.S_IMODE(service.repository.original_sources_root.stat().st_mode) == 0o700
         assert stat.S_IMODE(source_path.parent.stat().st_mode) == 0o700
         assert stat.S_IMODE(source_path.stat().st_mode) == 0o400
+
+
+@pytest.mark.parametrize("layout", ["grouped", "flat"])
+def test_successful_snapshot_contains_source_row_ledger(tmp_path, layout):
+    service = _make_service(tmp_path / layout)
+    if layout == "grouped":
+        payload = _xlsx_bytes(tmp_path / "grouped.xlsx", rows=_hierarchical_rows())
+    else:
+        payload = _flat_xlsx_bytes(tmp_path / "flat.xlsx", shift=2)
+
+    _preview, result = asyncio.run(_import_preview(service, payload))
+
+    assert result["status"] == "succeeded"
+    active = service.repository.active_metadata()
+    ledger = active["row_ledger"]
+    assert ledger["version"] == xlsx_import.ROW_LEDGER_VERSION
+    assert ledger["source_sha256"] == active["sha256"]
+    assert ledger["sheet_name"] == active["sheet_name"]
+    assert ledger["parser_version"] == active["parser_version"]
+    assert len(ledger["interpretation_sha256"]) == 64
+    rows, groups = _read_row_ledger(service.repository)
+    assert len(rows) == ledger["row_count"]
+    assert len(groups) == ledger["group_count"]
+    assert all(len(row["evidence_sha256"]) == 64 for row in rows)
+    assert service.repository.has_valid_row_ledger(active)
+
+
+def test_grouped_row_ledger_covers_groups_events_gaps_totals_and_uncertainty(tmp_path):
+    service = _make_service(tmp_path / "store")
+    rows = [
+        ["Клапан М-500, шт", None, None, None, None, None, None, None, None],
+        [None, "12.50", 2, "25.00", datetime(2026, 6, 23), "Поступление №1", "Поставщик А", None, None],
+        [None] * 9,
+        ["Итого", None, None, "25.00", None, None, None, None, None],
+        ["Шайба М8, шт", None, None, None, None, None, None, None, None],
+        [None, "12abc34", 1, "12.00", datetime(2026, 6, 24), "Поступление №2", "Поставщик Б", None, None],
+    ]
+    payload = _xlsx_bytes(tmp_path / "grouped.xlsx", rows=rows)
+
+    _preview, result = asyncio.run(_import_preview(service, payload))
+
+    assert result["status"] == "succeeded"
+    active = service.repository.active_metadata()
+    ledger_rows, groups = _read_row_ledger(service.repository)
+    by_row = {row["source_row"]: row for row in ledger_rows}
+    assert {row: entry["role"] for row, entry in by_row.items()} == {
+        1: "header", 2: "group", 3: "event", 5: "total", 6: "group", 7: "event",
+    }
+    assert 4 not in by_row
+    assert by_row[5]["status"] == "ignored"
+    assert by_row[7]["status"] == "uncertain"
+    assert json.loads(by_row[7]["classification_basis_json"])["uncertainty_codes"] == [
+        "invalid_or_ambiguous_numeric_value",
+    ]
+    assert by_row[3]["group_id"] == by_row[2]["group_id"]
+    assert by_row[7]["group_id"] == by_row[6]["group_id"]
+    assert [group["source_row"] for group in groups] == [2, 6]
+    assert active["row_ledger"]["row_count"] == 6
+    events = [event for item in service.repository.read_catalog_snapshot().items for event in item.events]
+    assert len(events) == 2
+    uncertain_event = next(event for event in events if event.source_row == 7)
+    assert uncertain_event.price_usable is False
+    assert uncertain_event.numeric_values_valid is False
+    assert service.repository.has_valid_row_ledger(active)
+
+
+def test_flat_row_ledger_covers_preamble_gaps_events_and_totals(tmp_path):
+    service = _make_service(tmp_path / "store")
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    sheet.append(["Отчёт о закупках"])
+    sheet.append(["Код номенклатуры", "Наименование", "Ед. изм.", "Количество", "Цена с НДС", "Сумма с НДС", "Контрагент"])
+    sheet.append(["ITEM-1", "Шайба М8", "шт", 2, 5, 10, "Поставщик A"])
+    sheet.append([None] * 7)
+    sheet.append(["ITEM-2", "Клапан М-500", "шт", 3, 7, 21, "Поставщик B"])
+    sheet.append([None, "Строка без признаков закупки", None, None, None, None, None])
+    sheet.append([None, "Итого", None, None, None, 31, None])
+    workbook_path = tmp_path / "flat.xlsx"
+    workbook.save(workbook_path)
+    payload = workbook_path.read_bytes()
+
+    _preview, result = asyncio.run(_import_preview(service, payload))
+
+    assert result["status"] == "succeeded"
+    ledger_rows, groups = _read_row_ledger(service.repository)
+    by_row = {row["source_row"]: row for row in ledger_rows}
+    assert {row: entry["role"] for row, entry in by_row.items()} == {
+        1: "preamble", 2: "header", 3: "event", 5: "event", 6: "uncertain", 7: "total",
+    }
+    assert 4 not in by_row
+    assert by_row[1]["status"] == "ignored"
+    assert by_row[6]["status"] == "uncertain"
+    assert by_row[7]["status"] == "ignored"
+    assert [group["source_row"] for group in groups] == [3, 5]
+    events = [event for item in service.repository.read_catalog_snapshot().items for event in item.events]
+    assert [event.source_row for event in events] == [3, 5]
 
 
 def test_original_source_hash_mismatch_is_rejected_before_archive_write(tmp_path):
@@ -1579,8 +1690,8 @@ def test_decimal_parser_preserves_numeric_cell_and_decimal_inputs():
 
 
 def test_numeric_parser_version_keeps_existing_mapping_profiles_supported():
-    assert xlsx_import.PARSER_VERSION == 5
-    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset({1, 2, 3, 4, 5})
+    assert xlsx_import.PARSER_VERSION == 6
+    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset({1, 2, 3, 4, 5, 6})
 
 
 def test_import_preserves_negative_source_amount_and_derived_price(tmp_path):
@@ -2112,6 +2223,8 @@ def test_activation_replace_failure_keeps_previous_snapshot(tmp_path, monkeypatc
     first_payload = _xlsx_bytes(tmp_path / "first.xlsx", rows=_hierarchical_rows())
     _first_preview, first = asyncio.run(_import_preview(service, first_payload))
     old_bytes = service.repository.database_path.read_bytes()
+    old_ledger_rows, old_groups = _read_row_ledger(service.repository)
+    old_ledger_sha256 = first["active_import"]["row_ledger"]["row_ledger_sha256"]
     second_rows = _hierarchical_rows()
     second_rows[1][1] = "99.00"
     second_payload = _xlsx_bytes(tmp_path / "second.xlsx", rows=second_rows)
@@ -2133,8 +2246,45 @@ def test_activation_replace_failure_keeps_previous_snapshot(tmp_path, monkeypatc
     assert active["original_source"]["sha256"] == first["active_import"]["sha256"]
     assert service.repository.has_valid_original_source(active)
     assert service.repository.read_original_source(active["sha256"]) == first_payload
+    assert _read_row_ledger(service.repository) == (old_ledger_rows, old_groups)
+    assert active["row_ledger"]["row_ledger_sha256"] == old_ledger_sha256
     # A crash before snapshot replacement may leave a harmless unreferenced archive.
     assert service.repository.read_original_source(second_sha) == second_payload
+
+
+def test_incomplete_staging_row_ledger_cannot_replace_active_snapshot(tmp_path, monkeypatch):
+    service = _make_service(tmp_path)
+    first_payload = _xlsx_bytes(tmp_path / "first.xlsx", rows=_hierarchical_rows())
+    _preview, first = asyncio.run(_import_preview(service, first_payload))
+    old_bytes = service.repository.database_path.read_bytes()
+    old_ledger = _read_row_ledger(service.repository)
+    second_rows = _hierarchical_rows()
+    second_rows[1][1] = "99.00"
+    second_payload = _xlsx_bytes(tmp_path / "second.xlsx", rows=second_rows)
+    original_build = service.repository.build_staging_snapshot
+
+    def remove_staging_ledger_row(*args, **kwargs):
+        staging = original_build(*args, **kwargs)
+        connection = service.repository._connect(staging)
+        try:
+            connection.execute(
+                "DELETE FROM source_row_ledger WHERE source_row=("
+                "SELECT MIN(source_row) FROM source_row_ledger WHERE role='event')"
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        return staging
+
+    monkeypatch.setattr(service.repository, "build_staging_snapshot", remove_staging_ledger_row)
+    with pytest.raises(OneCImportError, match="Реестр строк"):
+        asyncio.run(_import_preview(service, second_payload))
+
+    active = service.repository.active_metadata()
+    assert service.repository.database_path.read_bytes() == old_bytes
+    assert active["sha256"] == first["active_import"]["sha256"]
+    assert _read_row_ledger(service.repository) == old_ledger
+    assert service.repository.has_valid_row_ledger(active)
 
 
 def test_original_source_write_failure_keeps_previous_snapshot_and_archive(tmp_path, monkeypatch):
@@ -2470,6 +2620,8 @@ def test_same_sha_is_idempotent_and_profiles_survive_snapshot_replacement(tmp_pa
     first_preview, first = asyncio.run(_import_preview(service, payload, save_profile=True, profile_name="Основной отчёт"))
     profile_id = first["profile_id"]
     assert profile_id and len(service.repository.profiles()) == 1
+    first_ledger_rows = _read_row_ledger(service.repository)
+    first_ledger_sha256 = first["active_import"]["row_ledger"]["row_ledger_sha256"]
     second_preview = asyncio.run(service.create_preview(_upload(payload)))
     assert second_preview["mapping_profile_id"] == profile_id
     assert second_preview["mapping_required"] is False
@@ -2484,9 +2636,35 @@ def test_same_sha_is_idempotent_and_profiles_survive_snapshot_replacement(tmp_pa
     source_sha = first["active_import"]["original_source"]["sha256"]
     assert second["active_import"]["original_source"]["sha256"] == source_sha
     assert service.repository.read_original_source(source_sha) == payload
+    assert second["active_import"]["row_ledger"]["row_ledger_sha256"] == first_ledger_sha256
+    assert _read_row_ledger(service.repository) == first_ledger_rows
+    assert service.repository.has_valid_row_ledger(second["active_import"])
     service.repository.database_path.unlink()
     assert service.repository.profile(profile_id).name == "Основной отчёт"
     assert first_preview["sha256"] == second_preview["sha256"]
+
+
+def test_reimport_rebuilds_legacy_snapshot_without_row_ledger(tmp_path):
+    service = _make_service(tmp_path)
+    payload = _xlsx_bytes(tmp_path / "source.xlsx", rows=_hierarchical_rows())
+    _preview, first = asyncio.run(_import_preview(service, payload))
+    old_sha = first["active_import"]["sha256"]
+    connection = service.repository._connect()
+    try:
+        connection.execute("DROP TABLE source_row_ledger")
+        connection.execute("DROP TABLE source_groups")
+        connection.execute("DELETE FROM import_metadata WHERE key='row_ledger'")
+        connection.commit()
+    finally:
+        connection.close()
+
+    _preview, rebuilt = asyncio.run(_import_preview(service, payload))
+
+    assert rebuilt["status"] == "succeeded"
+    assert rebuilt["idempotent"] is False
+    assert rebuilt["active_import"]["sha256"] == old_sha
+    assert rebuilt["active_import"]["row_ledger"]["row_count"] > 0
+    assert service.repository.has_valid_row_ledger(rebuilt["active_import"])
 
 
 def test_same_sha_with_changed_event_mapping_rebuilds_snapshot(tmp_path):
@@ -2494,6 +2672,7 @@ def test_same_sha_with_changed_event_mapping_rebuilds_snapshot(tmp_path):
     payload = _flat_xlsx_bytes(tmp_path / "flat.xlsx")
     _first_preview, first = asyncio.run(_import_preview(service, payload))
     first_fingerprint = first["active_import"]["semantic_import_fingerprint"]
+    first_ledger_interpretation = first["active_import"]["row_ledger"]["interpretation_sha256"]
 
     preview = asyncio.run(service.create_preview(_upload(payload)))
     changed_mapping = dict(preview["event_field_mapping"])
@@ -2513,6 +2692,7 @@ def test_same_sha_with_changed_event_mapping_rebuilds_snapshot(tmp_path):
     assert second["status"] == "succeeded" and second["idempotent"] is False
     assert second["active_import"]["sha256"] == first["active_import"]["sha256"]
     assert second["active_import"]["semantic_import_fingerprint"] != first_fingerprint
+    assert second["active_import"]["row_ledger"]["interpretation_sha256"] != first_ledger_interpretation
     assert second["active_import"]["mapping_provenance"]["event_field_mapping"]["counterparty"] is None
 
 
@@ -2521,6 +2701,7 @@ def test_same_sha_with_changed_group_mapping_rebuilds_snapshot(tmp_path):
     payload = _two_level_xlsx_bytes(tmp_path / "grouped.xlsx")
     _first_preview, first = asyncio.run(_import_preview(service, payload))
     first_fingerprint = first["active_import"]["semantic_import_fingerprint"]
+    first_ledger_interpretation = first["active_import"]["row_ledger"]["interpretation_sha256"]
 
     preview = asyncio.run(service.create_preview(_upload(payload)))
     changed_group_mapping = dict(preview["group_field_mapping"])
@@ -2544,6 +2725,7 @@ def test_same_sha_with_changed_group_mapping_rebuilds_snapshot(tmp_path):
     assert second["status"] == "succeeded" and second["idempotent"] is False
     assert second["active_import"]["sha256"] == first["active_import"]["sha256"]
     assert second["active_import"]["semantic_import_fingerprint"] != first_fingerprint
+    assert second["active_import"]["row_ledger"]["interpretation_sha256"] != first_ledger_interpretation
     assert second["active_import"]["mapping_provenance"]["group_field_mapping"]["characteristic"] == 0
 
 

@@ -29,10 +29,19 @@ from averon_import.services.one_c_history.read_model import (
 )
 from averon_import.services.one_c_history.xlsx_import import (
     MAX_UPLOAD_BYTES,
+    MAX_EXCEL_ROWS,
+    MAX_HEADER_SCAN_ROWS,
+    MAX_ROWS,
     PARSER_VERSION,
+    ROW_EVIDENCE_FORMAT,
+    ROW_LEDGER_VERSION,
     SUPPORTED_PROFILE_PARSER_VERSIONS,
     OneCImportError,
     ParsedWorkbook,
+    ParsedSourceRow,
+    compute_row_ledger_sha256,
+    source_group_id,
+    verify_row_ledger_source,
 )
 
 
@@ -505,6 +514,253 @@ class OneCHistoryRepository:
             return False
         try:
             self.read_original_source(file_sha256, expected_size_bytes=source["size_bytes"])
+            return True
+        except OneCHistoryReadError:
+            return False
+
+    @staticmethod
+    def _parsed_row_ledger_is_valid(parsed: ParsedWorkbook) -> bool:
+        rows = parsed.row_ledger
+        if (
+            not rows
+            or len({row.source_row for row in rows}) != len(rows)
+            or rows != sorted(rows, key=lambda row: row.source_row)
+            or len(rows) > MAX_ROWS + MAX_HEADER_SCAN_ROWS
+        ):
+            return False
+        for row in rows:
+            if (
+                type(row.source_row) is not int
+                or row.source_row < 1 or row.source_row > MAX_EXCEL_ROWS
+                or row.role not in {"header", "preamble", "group", "event", "total", "skipped", "uncertain"}
+                or row.status not in {"interpreted", "ignored", "uncertain"}
+                or not isinstance(row.classification_basis, dict)
+                or not _SHA256_RE.fullmatch(row.evidence_sha256)
+                or type(row.evidence_cell_count) is not int or row.evidence_cell_count < 1
+            ):
+                return False
+            if row.role == "event":
+                if row.group_number is None or not row.group_id or not row.event_id:
+                    return False
+            elif row.role == "group":
+                if row.group_number is None or not row.group_id or row.event_id is not None:
+                    return False
+            elif row.group_number is not None or row.group_id is not None or row.event_id is not None:
+                return False
+        event_rows = {row.event_id: row for row in rows if row.role == "event"}
+        expected_events = {
+            f"{parsed.file_sha256}:{parsed.sheet_name}:{event.source_row}": event
+            for event in parsed.events
+        }
+        if set(event_rows) != set(expected_events):
+            return False
+        for event_id, event in expected_events.items():
+            row = event_rows[event_id]
+            if (
+                row.source_row != event.source_row
+                or row.group_number != event.group_number
+                or row.group_id != source_group_id(parsed.file_sha256, parsed.sheet_name, event.group_number)
+            ):
+                return False
+        group_rows = {row.group_number: row.group_id for row in rows if row.role == "group"}
+        if parsed.layout_type == "hierarchical_grouped":
+            if len(group_rows) != parsed.group_count:
+                return False
+        else:
+            group_rows = {row.group_number: row.group_id for row in rows if row.role == "event"}
+        return (
+            len(group_rows) == parsed.group_count
+            and compute_row_ledger_sha256(
+                rows,
+                source_sha256=parsed.file_sha256,
+                sheet_name=parsed.sheet_name,
+                parser_version=PARSER_VERSION,
+                interpretation_sha256=parsed.row_ledger_interpretation_sha256,
+            ) == parsed.row_ledger_sha256
+        )
+
+    def _validate_row_ledger_snapshot(
+        self,
+        path: Path,
+        expected_metadata: dict | None = None,
+        *,
+        verify_source: bool = False,
+    ) -> None:
+        connection: sqlite3.Connection | None = None
+        try:
+            connection = self._connect(path)
+            raw_metadata = connection.execute(
+                "SELECT key,value FROM import_metadata"
+            ).fetchall()
+            metadata = {str(row["key"]): json.loads(row["value"]) for row in raw_metadata}
+            if expected_metadata is not None and any(
+                metadata.get(key) != expected_metadata.get(key)
+                for key in ("sha256", "parser_version", "semantic_import_fingerprint")
+            ):
+                raise OneCHistoryReadError("Реестр строк не совпадает с ожидаемым snapshot.")
+            descriptor = metadata.get("row_ledger")
+            if not isinstance(descriptor, dict):
+                raise OneCHistoryReadError("В snapshot отсутствует проверяемый реестр строк.")
+            source_sha = metadata.get("sha256")
+            sheet_name = metadata.get("sheet_name")
+            parser_version = metadata.get("parser_version")
+            interpretation_sha = descriptor.get("interpretation_sha256")
+            ledger_sha = descriptor.get("row_ledger_sha256")
+            event_header_row = descriptor.get("event_header_row")
+            row_count = descriptor.get("row_count")
+            group_count = descriptor.get("group_count")
+            event_count = descriptor.get("event_count")
+            if (
+                descriptor.get("version") != ROW_LEDGER_VERSION
+                or descriptor.get("evidence_format") != ROW_EVIDENCE_FORMAT
+                or descriptor.get("source_sha256") != source_sha
+                or descriptor.get("sheet_name") != sheet_name
+                or descriptor.get("parser_version") != parser_version
+                or type(parser_version) is not int
+                or not isinstance(sheet_name, str) or not sheet_name
+                or not isinstance(source_sha, str) or not _SHA256_RE.fullmatch(source_sha)
+                or not isinstance(interpretation_sha, str) or not _SHA256_RE.fullmatch(interpretation_sha)
+                or not isinstance(ledger_sha, str) or not _SHA256_RE.fullmatch(ledger_sha)
+                or type(event_header_row) is not int or not 1 <= event_header_row <= MAX_HEADER_SCAN_ROWS
+                or type(row_count) is not int or not 1 <= row_count <= MAX_ROWS + MAX_HEADER_SCAN_ROWS
+                or type(group_count) is not int or group_count < 1
+                or type(event_count) is not int or event_count < 1
+            ):
+                raise OneCHistoryReadError("Метаданные реестра строк повреждены.")
+
+            raw_rows = connection.execute(
+                "SELECT source_row,role,status,classification_basis_json,group_number,group_id,event_id,"
+                "evidence_sha256,evidence_cell_count FROM source_row_ledger ORDER BY source_row"
+            ).fetchall()
+            rows: list[ParsedSourceRow] = []
+            for raw in raw_rows:
+                basis = json.loads(raw["classification_basis_json"])
+                if not isinstance(basis, dict):
+                    raise OneCHistoryReadError("Основание классификации строки повреждено.")
+                rows.append(ParsedSourceRow(
+                    source_row=int(raw["source_row"]),
+                    role=str(raw["role"]),
+                    status=str(raw["status"]),
+                    classification_basis=basis,
+                    group_number=raw["group_number"],
+                    group_id=raw["group_id"],
+                    event_id=raw["event_id"],
+                    evidence_sha256=str(raw["evidence_sha256"]),
+                    evidence_cell_count=int(raw["evidence_cell_count"]),
+                ))
+            if len(rows) != row_count or not self._ledger_rows_are_well_formed(rows):
+                raise OneCHistoryReadError("Реестр строк неполон или повреждён.")
+            if compute_row_ledger_sha256(
+                rows,
+                source_sha256=source_sha,
+                sheet_name=sheet_name,
+                parser_version=parser_version,
+                interpretation_sha256=interpretation_sha,
+            ) != ledger_sha:
+                raise OneCHistoryReadError("Контрольная сумма реестра строк не совпадает.")
+
+            events = connection.execute(
+                "SELECT event_id,item_id,source_sheet,source_row FROM purchase_events"
+            ).fetchall()
+            if len(events) != event_count:
+                raise OneCHistoryReadError("Реестр строк не совпадает с числом событий snapshot.")
+            events_by_id = {str(row["event_id"]): row for row in events}
+            event_rows = {row.event_id: row for row in rows if row.role == "event"}
+            if set(events_by_id) != set(event_rows):
+                raise OneCHistoryReadError("Ссылки событий в реестре строк не совпадают с snapshot.")
+
+            groups = connection.execute(
+                "SELECT group_id,group_number,source_row,source_role,item_id,evidence_sha256 FROM source_groups"
+            ).fetchall()
+            if len(groups) != group_count:
+                raise OneCHistoryReadError("Реестр групп не совпадает с числом групп snapshot.")
+            groups_by_id = {str(row["group_id"]): row for row in groups}
+            if len(groups_by_id) != group_count:
+                raise OneCHistoryReadError("Реестр содержит повторные ссылки на группы.")
+            rows_by_source = {row.source_row: row for row in rows}
+            for group in groups:
+                ledger_row = rows_by_source.get(int(group["source_row"]))
+                expected_role = "group" if group["source_role"] == "group" else "event"
+                if (
+                    ledger_row is None
+                    or ledger_row.role != expected_role
+                    or ledger_row.group_number != group["group_number"]
+                    or ledger_row.group_id != group["group_id"]
+                    or ledger_row.evidence_sha256 != group["evidence_sha256"]
+                ):
+                    raise OneCHistoryReadError("Ссылка группы в реестре строк повреждена.")
+            for event_id, ledger_row in event_rows.items():
+                event = events_by_id[event_id]
+                group = groups_by_id.get(str(ledger_row.group_id))
+                if (
+                    ledger_row.source_row != event["source_row"]
+                    or event["source_sheet"] != sheet_name
+                    or group is None
+                    or group["group_number"] != ledger_row.group_number
+                    or (group["item_id"] is not None and group["item_id"] != event["item_id"])
+                ):
+                    raise OneCHistoryReadError("Ссылка события или группы в реестре строк повреждена.")
+            if any(
+                selected_row not in rows_by_source or rows_by_source[selected_row].role != "header"
+                for selected_row in descriptor.get("selected_header_rows", [])
+            ):
+                raise OneCHistoryReadError("Выбранные заголовки отсутствуют в реестре строк.")
+
+            if verify_source:
+                source_descriptor = metadata.get("original_source")
+                if not isinstance(source_descriptor, dict) or source_descriptor.get("sha256") != source_sha:
+                    raise OneCHistoryReadError("Исходный XLSX не связан с реестром строк.")
+                source_path = self._original_source_path(source_sha)
+                try:
+                    verify_row_ledger_source(
+                        source_path,
+                        sheet_name=sheet_name,
+                        event_header_row=event_header_row,
+                        row_ledger=rows,
+                    )
+                except OneCImportError as exc:
+                    raise OneCHistoryReadError(str(exc)) from exc
+        except OneCHistoryReadError:
+            raise
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError) as exc:
+            raise OneCHistoryReadError("Реестр строк snapshot недоступен или повреждён.") from exc
+        finally:
+            if connection is not None:
+                connection.close()
+
+    @staticmethod
+    def _ledger_rows_are_well_formed(rows: list[ParsedSourceRow]) -> bool:
+        if len({row.source_row for row in rows}) != len(rows):
+            return False
+        if rows != sorted(rows, key=lambda row: row.source_row):
+            return False
+        for row in rows:
+            if (
+                type(row.source_row) is not int or not 1 <= row.source_row <= MAX_EXCEL_ROWS
+                or row.role not in {"header", "preamble", "group", "event", "total", "skipped", "uncertain"}
+                or row.status not in {"interpreted", "ignored", "uncertain"}
+                or not isinstance(row.classification_basis, dict)
+                or not _SHA256_RE.fullmatch(row.evidence_sha256)
+                or type(row.evidence_cell_count) is not int or row.evidence_cell_count < 1
+            ):
+                return False
+            if row.role in {"group", "event"}:
+                if type(row.group_number) is not int or row.group_number < 1 or not isinstance(row.group_id, str):
+                    return False
+            elif row.group_number is not None or row.group_id is not None:
+                return False
+            if row.role == "event":
+                if not isinstance(row.event_id, str):
+                    return False
+            elif row.event_id is not None:
+                return False
+        return True
+
+    def has_valid_row_ledger(self, snapshot_metadata: dict) -> bool:
+        if not isinstance(snapshot_metadata, dict) or not isinstance(snapshot_metadata.get("row_ledger"), dict):
+            return False
+        try:
+            self._validate_row_ledger_snapshot(self.database_path, snapshot_metadata)
             return True
         except OneCHistoryReadError:
             return False
@@ -1012,6 +1268,8 @@ class OneCHistoryRepository:
         semantic_import_fingerprint: str,
         original_source: dict[str, Any] | None = None,
     ) -> Path:
+        if not self._parsed_row_ledger_is_valid(parsed):
+            raise OneCImportError("Реестр строк XLSX неполон или не соответствует обработанным данным.")
         if original_source is not None and (
             original_source.get("sha256") != parsed.file_sha256
             or original_source.get("parser_version") != PARSER_VERSION
@@ -1052,6 +1310,23 @@ class OneCHistoryRepository:
             "layout_type": parsed.layout_type,
             "header_signature": parsed.header_signature,
             "mapping_provenance": mapping_provenance or {},
+            "row_ledger": {
+                "version": ROW_LEDGER_VERSION,
+                "evidence_format": ROW_EVIDENCE_FORMAT,
+                "source_sha256": parsed.file_sha256,
+                "sheet_name": parsed.sheet_name,
+                "parser_version": PARSER_VERSION,
+                "interpretation_sha256": parsed.row_ledger_interpretation_sha256,
+                "row_ledger_sha256": parsed.row_ledger_sha256,
+                "row_count": len(parsed.row_ledger),
+                "group_count": parsed.group_count,
+                "event_count": len(parsed.events),
+                "event_header_row": parsed.event_header_row,
+                "selected_header_rows": sorted({
+                    row for row in (parsed.group_header_row, parsed.event_header_row)
+                    if row is not None
+                }),
+            },
         }
         if original_source is not None:
             metadata["original_source"] = dict(original_source)
@@ -1117,6 +1392,26 @@ class OneCHistoryRepository:
                     CREATE INDEX idx_one_c_event_item ON purchase_events(item_id);
                     CREATE INDEX idx_one_c_event_date ON purchase_events(document_date);
                     CREATE INDEX idx_one_c_event_type ON purchase_events(document_type);
+                    CREATE TABLE source_groups (
+                        group_id TEXT PRIMARY KEY,
+                        group_number INTEGER NOT NULL UNIQUE CHECK(group_number > 0),
+                        source_row INTEGER NOT NULL CHECK(source_row > 0),
+                        source_role TEXT NOT NULL CHECK(source_role IN ('group','flat_event')),
+                        item_id TEXT REFERENCES nomenclature_items(item_id),
+                        evidence_sha256 TEXT NOT NULL CHECK(length(evidence_sha256) = 64)
+                    );
+                    CREATE TABLE source_row_ledger (
+                        source_row INTEGER PRIMARY KEY CHECK(source_row > 0),
+                        role TEXT NOT NULL CHECK(role IN ('header','preamble','group','event','total','skipped','uncertain')),
+                        status TEXT NOT NULL CHECK(status IN ('interpreted','ignored','uncertain')),
+                        classification_basis_json TEXT NOT NULL,
+                        group_number INTEGER,
+                        group_id TEXT REFERENCES source_groups(group_id),
+                        event_id TEXT REFERENCES purchase_events(event_id),
+                        evidence_sha256 TEXT NOT NULL CHECK(length(evidence_sha256) = 64),
+                        evidence_cell_count INTEGER NOT NULL CHECK(evidence_cell_count > 0)
+                    );
+                    CREATE INDEX idx_one_c_row_ledger_role ON source_row_ledger(role);
                     """
                 )
                 with connection:
@@ -1188,6 +1483,39 @@ class OneCHistoryRepository:
                             json.dumps(event.source_facts, ensure_ascii=False, separators=(",", ":")),
                         ) for event in parsed.events],
                     )
+                    group_sources: dict[int, ParsedSourceRow] = {}
+                    for row in parsed.row_ledger:
+                        if row.role == "group":
+                            group_sources[row.group_number] = row
+                        elif parsed.layout_type == "flat" and row.role == "event":
+                            group_sources.setdefault(row.group_number, row)
+                    item_ids_by_group: dict[int, str] = {}
+                    for event in parsed.events:
+                        item_ids_by_group.setdefault(event.group_number, event.item_key)
+                    if len(group_sources) != parsed.group_count:
+                        raise sqlite3.IntegrityError("staging source group count mismatch")
+                    connection.executemany(
+                        """INSERT INTO source_groups(
+                            group_id,group_number,source_row,source_role,item_id,evidence_sha256
+                        ) VALUES (?,?,?,?,?,?)""",
+                        [(
+                            row.group_id, group_number, row.source_row,
+                            "group" if row.role == "group" else "flat_event",
+                            item_ids_by_group.get(group_number), row.evidence_sha256,
+                        ) for group_number, row in sorted(group_sources.items())],
+                    )
+                    connection.executemany(
+                        """INSERT INTO source_row_ledger(
+                            source_row,role,status,classification_basis_json,group_number,group_id,event_id,
+                            evidence_sha256,evidence_cell_count
+                        ) VALUES (?,?,?,?,?,?,?,?,?)""",
+                        [(
+                            row.source_row, row.role, row.status,
+                            json.dumps(row.classification_basis, ensure_ascii=False, separators=(",", ":"), sort_keys=True),
+                            row.group_number, row.group_id, row.event_id,
+                            row.evidence_sha256, row.evidence_cell_count,
+                        ) for row in parsed.row_ledger],
+                    )
                 if connection.execute("PRAGMA foreign_key_check").fetchall():
                     raise sqlite3.IntegrityError("staging database has foreign-key violations")
                 check = connection.execute("PRAGMA integrity_check").fetchone()[0]
@@ -1195,6 +1523,10 @@ class OneCHistoryRepository:
                     raise sqlite3.IntegrityError("staging database failed integrity check")
                 if connection.execute("SELECT COUNT(*) FROM purchase_events").fetchone()[0] != len(parsed.events):
                     raise sqlite3.IntegrityError("staging event count mismatch")
+                if connection.execute("SELECT COUNT(*) FROM source_row_ledger").fetchone()[0] != len(parsed.row_ledger):
+                    raise sqlite3.IntegrityError("staging row ledger count mismatch")
+                if connection.execute("SELECT COUNT(*) FROM source_groups").fetchone()[0] != parsed.group_count:
+                    raise sqlite3.IntegrityError("staging source group count mismatch")
             connection.close()
             connection = None
             descriptor = os.open(staging, os.O_RDWR)
@@ -1217,12 +1549,19 @@ class OneCHistoryRepository:
         *,
         validate_snapshot: Callable[[OneCHistoryCatalogSnapshot], object] | None = None,
         require_original_source: bool = False,
+        require_row_ledger: bool = True,
     ) -> list[str]:
         with self._lock:
-            if require_original_source:
+            staged_metadata = None
+            if require_original_source or require_row_ledger:
                 staged_metadata = self._metadata_for_path(staging)
+            if require_original_source:
                 if not self.has_valid_original_source(staged_metadata):
                     raise OneCHistoryReadError("Исходный XLSX не подтверждён для активируемого snapshot.")
+            if require_row_ledger:
+                self._validate_row_ledger_snapshot(
+                    staging, staged_metadata, verify_source=require_original_source,
+                )
             snapshot = self._read_catalog_snapshot(staging)
             if snapshot is None:
                 raise OneCHistoryReadError("Проверочный снимок истории не найден.")

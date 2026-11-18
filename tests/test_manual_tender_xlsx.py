@@ -3446,7 +3446,15 @@ def _activate_d4c_history(
 ):
     import hashlib
     from averon_import.core.unit_normalization import normalize_unit_family
-    from averon_import.services.one_c_history.xlsx_import import ParsedEvent, ParsedWorkbook
+    from averon_import.services.one_c_history.xlsx_import import (
+        PARSER_VERSION,
+        ParsedEvent,
+        ParsedSourceRow,
+        ParsedWorkbook,
+        compute_interpretation_sha256,
+        compute_row_ledger_sha256,
+        source_group_id,
+    )
 
     event = ParsedEvent(
         item_key="d4c-history-item", item_code="D4C-CM17", item_name=item_name,
@@ -3460,8 +3468,34 @@ def _activate_d4c_history(
         source_facts={"warehouse":warehouse} if warehouse else {},
     )
     semantic = hashlib.sha256(b"d4c synthetic history").hexdigest()
+    source_sha = hashlib.sha256(b"d4c synthetic xlsx").hexdigest()
+    ledger_rows = [
+        ParsedSourceRow(
+            source_row=1, role="header", status="interpreted",
+            classification_basis={"fixture": "synthetic header"},
+            group_number=None, group_id=None, event_id=None,
+            evidence_sha256=hashlib.sha256(b"d4c synthetic header").hexdigest(),
+            evidence_cell_count=1,
+        ),
+        ParsedSourceRow(
+            source_row=4, role="event", status="interpreted",
+            classification_basis={"fixture": "synthetic sourcing event"},
+            group_number=1, group_id=source_group_id(source_sha, "Synthetic", 1),
+            event_id=f"{source_sha}:Synthetic:4",
+            evidence_sha256=hashlib.sha256(b"d4c synthetic event row 4").hexdigest(),
+            evidence_cell_count=1,
+        ),
+    ]
+    interpretation_sha = compute_interpretation_sha256({"fixture": "synthetic manual tender history"})
+    ledger_sha = compute_row_ledger_sha256(
+        ledger_rows,
+        source_sha256=source_sha,
+        sheet_name="Synthetic",
+        parser_version=PARSER_VERSION,
+        interpretation_sha256=interpretation_sha,
+    )
     parsed = ParsedWorkbook(
-        filename="synthetic-d4c.xlsx", file_sha256=hashlib.sha256(b"d4c synthetic xlsx").hexdigest(),
+        filename="synthetic-d4c.xlsx", file_sha256=source_sha,
         sheet_name="Synthetic", header_row=1, headers=[], header_signature="a" * 64,
         layout_type="flat", field_mapping={}, group_header_row=None, event_header_row=1,
         group_headers=[], group_field_mapping={}, event_field_mapping={}, group_header_signature=None,
@@ -3472,6 +3506,9 @@ def _activate_d4c_history(
         supplier_missing_count=0, unusable_price_count=0, missing_code_count=0,
         repeated_display_label_count=0, normalized_display_collision_count=0,
         code_conflict_count=0, skipped_row_count=0, warnings=[],
+        row_ledger=ledger_rows,
+        row_ledger_interpretation_sha256=interpretation_sha,
+        row_ledger_sha256=ledger_sha,
     )
     staging = repository.build_staging_snapshot(parsed, profile_id=None, semantic_import_fingerprint=semantic)
     repository.activate(staging)

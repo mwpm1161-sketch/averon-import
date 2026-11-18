@@ -776,6 +776,7 @@ class OneCHistoryImportService:
                 and active.get("sha256") == file_sha256
                 and active.get("semantic_import_fingerprint") == semantic_import_fingerprint
                 and self.repository.has_valid_original_source(active)
+                and self.repository.has_valid_row_ledger(active)
             ):
                 self.repository.record_attempt(
                     "already_active", file_sha256=file_sha256, warning_count=len(parsed.warnings),
@@ -833,6 +834,7 @@ class OneCHistoryImportService:
                         staging,
                         validate_snapshot=OneCHistoryProvider._build_projection,
                         require_original_source=True,
+                        require_row_ledger=True,
                     )
                 except OneCHistoryReadError as exc:
                     raise OneCImportError(str(exc)) from exc

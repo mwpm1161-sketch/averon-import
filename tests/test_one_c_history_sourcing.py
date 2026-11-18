@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
@@ -12,7 +13,15 @@ import pytest
 from averon_import.core.unit_normalization import normalize_sourcing_unit_family, normalize_unit_family
 from averon_import.services.one_c_history.read_model import OneCHistoryReadError
 from averon_import.services.one_c_history.repository import OneCHistoryRepository
-from averon_import.services.one_c_history.xlsx_import import ParsedEvent, ParsedWorkbook
+from averon_import.services.one_c_history.xlsx_import import (
+    PARSER_VERSION,
+    ParsedEvent,
+    ParsedSourceRow,
+    ParsedWorkbook,
+    compute_interpretation_sha256,
+    compute_row_ledger_sha256,
+    source_group_id,
+)
 from averon_import.services.sourcing.models import (
     HistoryRetrievalClassification,
     MatchDecision,
@@ -85,6 +94,23 @@ def _event(
 
 
 def _parsed(events, *, source_sha=None, fingerprint=None):
+    group_by_item: dict[str, int] = {}
+    item_by_group: dict[int, str] = {}
+    normalized_events = []
+    for event in events:
+        group_number = group_by_item.get(event.item_key)
+        if group_number is None:
+            group_number = event.group_number
+            if group_number < 1 or (
+                group_number in item_by_group and item_by_group[group_number] != event.item_key
+            ):
+                group_number = max(item_by_group, default=0) + 1
+            group_by_item[event.item_key] = group_number
+            item_by_group[group_number] = event.item_key
+        normalized_events.append(
+            event if event.group_number == group_number else replace(event, group_number=group_number)
+        )
+    events = normalized_events
     identity = "|".join(
         f"{event.item_key}:{event.source_row}:{event.document_date}:{event.effective_unit_price_gross}"
         for event in events
@@ -96,6 +122,38 @@ def _parsed(events, *, source_sha=None, fingerprint=None):
     for event in events:
         document_types[event.document_type] = document_types.get(event.document_type, 0) + 1
     dates = sorted(event.document_date for event in events if event.document_date)
+    row_ledger = [ParsedSourceRow(
+        source_row=1,
+        role="header",
+        status="interpreted",
+        classification_basis={"fixture": "synthetic header"},
+        group_number=None,
+        group_id=None,
+        event_id=None,
+        evidence_sha256=hashlib.sha256(f"{sha}:header".encode()).hexdigest(),
+        evidence_cell_count=1,
+    )]
+    for event in sorted(events, key=lambda item: item.source_row):
+        event_id = f"{sha}:Synthetic:{event.source_row}"
+        row_ledger.append(ParsedSourceRow(
+            source_row=event.source_row,
+            role="event",
+            status="interpreted",
+            classification_basis={"fixture": "synthetic sourcing event"},
+            group_number=event.group_number,
+            group_id=source_group_id(sha, "Synthetic", event.group_number),
+            event_id=event_id,
+            evidence_sha256=hashlib.sha256(f"{sha}:event:{event.source_row}".encode()).hexdigest(),
+            evidence_cell_count=1,
+        ))
+    interpretation_sha = compute_interpretation_sha256({"fixture": "synthetic sourcing workbook"})
+    row_ledger_sha = compute_row_ledger_sha256(
+        row_ledger,
+        source_sha256=sha,
+        sheet_name="Synthetic",
+        parser_version=PARSER_VERSION,
+        interpretation_sha256=interpretation_sha,
+    )
     return ParsedWorkbook(
         filename="synthetic-history.xlsx",
         file_sha256=sha,
@@ -131,6 +189,9 @@ def _parsed(events, *, source_sha=None, fingerprint=None):
         code_conflict_count=0,
         skipped_row_count=0,
         warnings=[],
+        row_ledger=row_ledger,
+        row_ledger_interpretation_sha256=interpretation_sha,
+        row_ledger_sha256=row_ledger_sha,
     ), semantic
 
 

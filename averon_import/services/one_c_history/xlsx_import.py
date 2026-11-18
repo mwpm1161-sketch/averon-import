@@ -23,7 +23,7 @@ from averon_import.core.unit_normalization import normalize_unit_family
 from averon_import.services.one_c_history.models import FIELD_NAMES
 
 
-PARSER_VERSION = 5
+PARSER_VERSION = 6
 SUPPORTED_PROFILE_PARSER_VERSIONS = frozenset(range(1, PARSER_VERSION + 1))
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_ZIP_MEMBERS = 1500
@@ -31,6 +31,8 @@ MAX_UNCOMPRESSED_BYTES = 120 * 1024 * 1024
 MAX_COMPRESSION_RATIO = 100
 MAX_ROWS = 75_000
 MAX_COLUMNS = 100
+ROW_LEDGER_VERSION = 1
+ROW_EVIDENCE_FORMAT = "xlsx-openpyxl-cells-sha256-v1"
 MAX_HEADER_SCAN_ROWS = 50
 TOO_MANY_ROWS_MESSAGE = "Отчёт содержит слишком много строк. Поддерживается не более 75 000 строк данных"
 MAX_HEADER_LENGTH = 512
@@ -111,6 +113,32 @@ class ParsedEvent:
 
 
 @dataclass(frozen=True)
+class ParsedSourceRow:
+    source_row: int
+    role: str
+    status: str
+    classification_basis: dict[str, object]
+    group_number: int | None
+    group_id: str | None
+    event_id: str | None
+    evidence_sha256: str
+    evidence_cell_count: int
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "source_row": self.source_row,
+            "role": self.role,
+            "status": self.status,
+            "classification_basis": self.classification_basis,
+            "group_number": self.group_number,
+            "group_id": self.group_id,
+            "event_id": self.event_id,
+            "evidence_sha256": self.evidence_sha256,
+            "evidence_cell_count": self.evidence_cell_count,
+        }
+
+
+@dataclass(frozen=True)
 class _GroupContext:
     item_code: str | None
     item_name: str
@@ -157,6 +185,9 @@ class ParsedWorkbook:
     code_conflict_count: int
     skipped_row_count: int
     warnings: list[dict]
+    row_ledger: list[ParsedSourceRow]
+    row_ledger_interpretation_sha256: str
+    row_ledger_sha256: str
 
     def summary(self) -> dict:
         return {
@@ -948,6 +979,151 @@ def _cell_value(value: object) -> str | None:
     return text if text else None
 
 
+def _row_has_source_content(cells) -> bool:
+    return any(_cell_value(cell.value) is not None for cell in cells)
+
+
+def _canonical_cell_value(value: object) -> dict[str, str]:
+    if isinstance(value, datetime):
+        return {"type": "datetime", "value": value.isoformat()}
+    if isinstance(value, date):
+        return {"type": "date", "value": value.isoformat()}
+    if isinstance(value, bool):
+        return {"type": "boolean", "value": "true" if value else "false"}
+    if isinstance(value, Decimal):
+        return {"type": "decimal", "value": str(value)}
+    if isinstance(value, int):
+        return {"type": "integer", "value": str(value)}
+    if isinstance(value, float):
+        return {"type": "float", "value": value.hex()}
+    return {"type": "text", "value": str(value)}
+
+
+def _row_evidence(sheet_name: str, row_number: int, cells) -> tuple[str, int]:
+    present_cells = [
+        [cell.coordinate, cell.data_type, _canonical_cell_value(cell.value)]
+        for cell in cells if cell.value is not None
+    ]
+    body = {
+        "format": ROW_EVIDENCE_FORMAT,
+        "sheet_name": sheet_name,
+        "source_row": row_number,
+        "cells": present_cells,
+    }
+    digest = hashlib.sha256(json.dumps(
+        body, ensure_ascii=False, separators=(",", ":"), sort_keys=True,
+    ).encode("utf-8")).hexdigest()
+    return digest, len(present_cells)
+
+
+def source_group_id(file_sha256: str, sheet_name: str, group_number: int) -> str:
+    sheet_digest = hashlib.sha256(sheet_name.encode("utf-8")).hexdigest()[:16]
+    return f"{file_sha256}:{sheet_digest}:group:{group_number}"
+
+
+def compute_row_ledger_sha256(
+    rows: list[ParsedSourceRow],
+    *,
+    source_sha256: str,
+    sheet_name: str,
+    parser_version: int,
+    interpretation_sha256: str,
+) -> str:
+    body = {
+        "version": ROW_LEDGER_VERSION,
+        "evidence_format": ROW_EVIDENCE_FORMAT,
+        "source_sha256": source_sha256,
+        "sheet_name": sheet_name,
+        "parser_version": parser_version,
+        "interpretation_sha256": interpretation_sha256,
+        "rows": [row.to_dict() for row in rows],
+    }
+    return hashlib.sha256(json.dumps(
+        body, ensure_ascii=False, separators=(",", ":"), sort_keys=True,
+    ).encode("utf-8")).hexdigest()
+
+
+def compute_interpretation_sha256(configuration: dict[str, object]) -> str:
+    return hashlib.sha256(json.dumps(
+        configuration, ensure_ascii=False, separators=(",", ":"), sort_keys=True,
+    ).encode("utf-8")).hexdigest()
+
+
+def verify_row_ledger_source(
+    path: Path,
+    *,
+    sheet_name: str,
+    event_header_row: int,
+    row_ledger: list[ParsedSourceRow],
+) -> None:
+    """Verify ledger row coverage and cell digests without reinterpreting business data."""
+    expected = {row.source_row: row for row in row_ledger}
+    if len(expected) != len(row_ledger):
+        raise OneCImportError("Реестр строк содержит повторные номера исходных строк.")
+    workbook, normalized = _open_workbook(path)
+    try:
+        if sheet_name not in workbook.sheetnames:
+            raise OneCImportError("Лист для проверки реестра строк отсутствует в оригинальном XLSX.")
+        sheet = workbook[sheet_name]
+        if (sheet.max_column or 0) > MAX_COLUMNS:
+            raise OneCImportError("В листе XLSX слишком много столбцов для проверки реестра строк.")
+        _check_data_row_limit(sheet, event_header_row + 1)
+        observed: set[int] = set()
+        for row_number, cells in enumerate(
+            sheet.iter_rows(min_row=1, values_only=False), start=1,
+        ):
+            if not _row_has_source_content(cells):
+                continue
+            entry = expected.get(row_number)
+            if entry is None:
+                raise OneCImportError(
+                    f"Реестр строк не покрывает значимую строку XLSX {row_number}."
+                )
+            digest, cell_count = _row_evidence(sheet_name, row_number, cells)
+            if digest != entry.evidence_sha256 or cell_count != entry.evidence_cell_count:
+                raise OneCImportError(
+                    f"Доказательство содержимого строки XLSX {row_number} не совпадает с реестром."
+                )
+            observed.add(row_number)
+        missing = set(expected) - observed
+        if missing:
+            raise OneCImportError(
+                f"Реестр содержит отсутствующую в оригинальном XLSX строку {min(missing)}."
+            )
+    finally:
+        try:
+            workbook.close()
+        finally:
+            if normalized:
+                normalized.unlink(missing_ok=True)
+
+
+def _source_row_ledger_entry(
+    sheet_name: str,
+    row_number: int,
+    cells,
+    *,
+    role: str,
+    status: str,
+    classification_basis: dict[str, object],
+    group_number: int | None = None,
+    group_id: str | None = None,
+    event_id: str | None = None,
+) -> ParsedSourceRow:
+    evidence_sha256, evidence_cell_count = _row_evidence(sheet_name, row_number, cells)
+    return ParsedSourceRow(
+        source_row=row_number,
+        role=role,
+        status=status,
+        classification_basis=classification_basis,
+        group_number=group_number,
+        group_id=group_id,
+        event_id=event_id,
+        evidence_sha256=evidence_sha256,
+        evidence_cell_count=evidence_cell_count,
+    )
+
+
 def _has_mapped_value(row: tuple, mapping: dict[str, int | None], fields: tuple[str, ...]) -> bool:
     return any(
         (index := mapping.get(field)) is not None and index < len(row) and _cell_value(row[index]) is not None
@@ -1000,6 +1176,22 @@ def _has_event_context(
         and event_code_index < len(row)
         and _cell_value(row[event_code_index]) is not None
     )
+
+
+def _present_mapped_fields(row: tuple, mapping: dict[str, int | None], fields) -> list[str]:
+    return [
+        field for field in fields
+        if (index := mapping.get(field)) is not None
+        and index < len(row) and _cell_value(row[index]) is not None
+    ]
+
+
+def _explicit_total_label(value: object) -> bool:
+    text = unicodedata.normalize("NFKC", _cell_value(value) or "").casefold()
+    text = re.sub(r"[\s:;,.]+$", "", text).strip()
+    if text in {"итог", "итого", "всего", "общий итог", "total", "grand total"}:
+        return True
+    return bool(re.fullmatch(r"(?:итого|всего)\s+(?:по|за)\s+[^\s].*", text))
 
 
 def _has_numeric_purchase_value(
@@ -1421,6 +1613,27 @@ def parse_workbook(
         _check_data_row_limit(sheet, first_data_row)
         physical_row_count = max(sheet.max_row or 0, event_header_row)
 
+        row_ledger: list[ParsedSourceRow] = []
+        selected_header_roles: dict[int, list[str]] = {}
+        if group_header_row is not None:
+            selected_header_roles.setdefault(group_header_row, []).append("group_header")
+        selected_header_roles.setdefault(event_header_row, []).append("event_header")
+        for row_number, cells in enumerate(
+            sheet.iter_rows(min_row=1, max_row=event_header_row, values_only=False), start=1,
+        ):
+            if not _row_has_source_content(cells):
+                continue
+            roles = selected_header_roles.get(row_number)
+            row_ledger.append(_source_row_ledger_entry(
+                sheet_name, row_number, cells,
+                role="header" if roles else "preamble",
+                status="interpreted" if roles else "ignored",
+                classification_basis={
+                    "rule": "selected_header_row" if roles else "outside_selected_header_rows",
+                    "roles": roles or [],
+                },
+            ))
+
         events: list[ParsedEvent] = []
         current_item: _GroupContext | None = None
         item_keys: set[str] = set()
@@ -1451,7 +1664,25 @@ def parse_workbook(
             if any(cell.data_type == "f" for cell in cells):
                 raise OneCImportError("Формулы в исходном отчёте не поддерживаются. Сохраните значения без формул.")
 
+            total_mapping = group_mapping if layout_type == "hierarchical_grouped" else event_mapping
+            if _explicit_total_label(_mapped(row, total_mapping, "item_name")):
+                if _has_event_context(row, group_mapping, event_mapping):
+                    raise OneCImportError(
+                        f"Строка {row_number}: метка итога конфликтует с контекстом события закупки."
+                    )
+                skipped_row_count += 1
+                row_ledger.append(_source_row_ledger_entry(
+                    sheet_name, row_number, cells,
+                    role="total", status="ignored",
+                    classification_basis={
+                        "rule": "explicit_total_label_without_event_context",
+                        "label_field": "item_name",
+                    },
+                ))
+                continue
+
             unit_conflict = False
+            row_group_id: str | None = None
             if layout_type == "hierarchical_grouped":
                 # In grouped reports, group and event headers have independent
                 # meanings. In particular, the same physical column can hold
@@ -1511,8 +1742,32 @@ def parse_workbook(
                             optional_facts=group_optional,
                             source_facts=group_source,
                         )
+                        row_group_id = source_group_id(file_sha256, sheet_name, group_count)
+                        row_ledger.append(_source_row_ledger_entry(
+                            sheet_name, row_number, cells,
+                            role="group", status="interpreted",
+                            classification_basis={
+                                "rule": "group_identity_fields",
+                                "fields_present": _present_mapped_fields(row, group_mapping, FIELD_NAMES),
+                            },
+                            group_number=group_count,
+                            group_id=row_group_id,
+                        ))
                     else:
                         skipped_row_count += 1
+                        group_signals = _present_mapped_fields(row, group_mapping, FIELD_NAMES)
+                        event_signals = _present_mapped_fields(row, event_mapping, EVENT_FIELDS)
+                        uncertain = bool(group_signals or event_signals)
+                        row_ledger.append(_source_row_ledger_entry(
+                            sheet_name, row_number, cells,
+                            role="uncertain" if uncertain else "skipped",
+                            status="uncertain" if uncertain else "ignored",
+                            classification_basis={
+                                "rule": "no_event_evidence_or_group_identity",
+                                "group_fields_present": group_signals,
+                                "event_fields_present": event_signals,
+                            },
+                        ))
                     continue
 
                 if current_item is None or not (current_item.item_name or current_item.item_code):
@@ -1534,6 +1789,7 @@ def parse_workbook(
                 unit = event_unit if unit_conflict else current_item.raw_unit or event_unit
                 group_num: int | None = current_item.group_number
                 raw_group_label = current_item.raw_label
+                row_group_id = source_group_id(file_sha256, sheet_name, group_num)
                 row_optional = {
                     field: _cell_value(_mapped(row, event_mapping, field))
                     for field in ("article", "manufacturer", "characteristic", "supplier_code", "supplier_inn", "vat_rate", "currency", "organization", "document_stable_reference", "document_line_number")
@@ -1563,6 +1819,17 @@ def parse_workbook(
                     item_code_value = item_code_value.split(".", 1)[0]
                 if not event_present:
                     skipped_row_count += 1
+                    fields_present = _present_mapped_fields(row, event_mapping, FIELD_NAMES)
+                    uncertain = bool(fields_present)
+                    row_ledger.append(_source_row_ledger_entry(
+                        sheet_name, row_number, cells,
+                        role="uncertain" if uncertain else "skipped",
+                        status="uncertain" if uncertain else "ignored",
+                        classification_basis={
+                            "rule": "no_event_evidence",
+                            "mapped_fields_present": fields_present,
+                        },
+                    ))
                     continue
                 name, unit = _split_name_unit(raw_name, raw_unit_cell, item_name_parse_strategy)
                 if unit:
@@ -1570,6 +1837,7 @@ def parse_workbook(
                 code = item_code_value or None
                 group_count += 1
                 group_num = group_count
+                row_group_id = source_group_id(file_sha256, sheet_name, group_count)
                 raw_group_label = raw_name
                 if not code:
                     if name:
@@ -1674,7 +1942,8 @@ def parse_workbook(
             if document_type:
                 type_counts[document_type] += 1
             item_keys.add(item_key)
-            events.append(ParsedEvent(
+            event_id = f"{file_sha256}:{sheet_name}:{row_number}"
+            parsed_event = ParsedEvent(
                 item_key=item_key,
                 item_code=code,
                 item_name=name,
@@ -1695,6 +1964,35 @@ def parse_workbook(
                 price_usable=effective_price is not None and not invalid_numeric_fields and not unit_conflict,
                 optional_facts=optional,
                 source_facts=source_facts,
+            )
+            events.append(parsed_event)
+            uncertainty_codes = []
+            if invalid_numeric_fields:
+                uncertainty_codes.append("invalid_or_ambiguous_numeric_value")
+            if unit_conflict:
+                uncertainty_codes.append("group_event_unit_conflict")
+            if not name:
+                uncertainty_codes.append("item_identity_missing")
+            row_ledger.append(_source_row_ledger_entry(
+                sheet_name, row_number, cells,
+                role="event",
+                status="uncertain" if uncertainty_codes else "interpreted",
+                classification_basis={
+                    "rule": "mapped_event_evidence",
+                    "event_fields_present": _present_mapped_fields(row, event_mapping, EVENT_FIELDS),
+                    "event_context_fields_present": _present_mapped_fields(
+                        row, event_mapping,
+                        ("document_date", "document_type", "document_reference", "counterparty", "contract"),
+                    ),
+                    "numeric_parse_status": {
+                        field: numeric_status[field]
+                        for field in numeric_fields if event_mapping.get(field) is not None
+                    },
+                    "uncertainty_codes": uncertainty_codes,
+                },
+                group_number=group_num,
+                group_id=row_group_id,
+                event_id=event_id,
             ))
 
         workbook.close()
@@ -1740,6 +2038,70 @@ def parse_workbook(
             warnings.append({"code": "group_event_code_conflict", "count": group_event_code_conflicts, "message": "Код из строки события отличается от кода группы; для идентичности сохранён код группы, оба исходных значения оставлены в provenance."})
         if not events:
             raise OneCImportError("В выбранной структуре не найдены строки событий закупки.")
+        if (
+            len({row.source_row for row in row_ledger}) != len(row_ledger)
+            or row_ledger != sorted(row_ledger, key=lambda row: row.source_row)
+            or any(
+                not re.fullmatch(r"[a-f0-9]{64}", row.evidence_sha256)
+                or row.evidence_cell_count <= 0
+                for row in row_ledger
+            )
+        ):
+            raise OneCImportError("Не удалось подтвердить полноту реестра строк XLSX.")
+        event_ledger = {row.event_id: row for row in row_ledger if row.role == "event"}
+        expected_event_ids = {f"{file_sha256}:{sheet_name}:{event.source_row}" for event in events}
+        if set(event_ledger) != expected_event_ids:
+            raise OneCImportError("Реестр строк не совпадает с обработанными событиями закупки.")
+        group_ledger = {
+            row.group_number: row.group_id
+            for row in row_ledger if row.role == "group"
+        }
+        if layout_type == "hierarchical_grouped":
+            if len(group_ledger) != group_count:
+                raise OneCImportError("Реестр строк не покрывает группы номенклатуры.")
+        else:
+            group_ledger = {
+                row.group_number: row.group_id
+                for row in row_ledger if row.role == "event"
+            }
+        if len(group_ledger) != group_count:
+            raise OneCImportError("Реестр строк не совпадает с числом групп snapshot.")
+        for event in events:
+            entry = event_ledger.get(f"{file_sha256}:{sheet_name}:{event.source_row}")
+            if (
+                entry is None
+                or entry.group_number != event.group_number
+                or entry.group_id != source_group_id(file_sha256, sheet_name, event.group_number)
+            ):
+                raise OneCImportError("Ссылка события в реестре строк повреждена.")
+        if any(
+            header_row_number not in {row.source_row for row in row_ledger if row.role == "header"}
+            for header_row_number in selected_header_roles
+        ):
+            raise OneCImportError("Реестр строк не содержит выбранные заголовки XLSX.")
+        interpretation_sha256 = compute_interpretation_sha256({
+            "parser_version": PARSER_VERSION,
+            "sheet_name": sheet_name,
+            "layout_type": layout_type,
+            "header_row": header_row,
+            "group_header_row": group_header_row,
+            "event_header_row": event_header_row,
+            "headers": headers,
+            "group_headers": group_headers,
+            "header_signature": header_signature(headers),
+            "group_header_signature": group_header_signature,
+            "event_header_signature": event_header_signature,
+            "group_field_mapping": {key: group_mapping[key] for key in sorted(group_mapping)},
+            "event_field_mapping": {key: event_mapping[key] for key in sorted(event_mapping)},
+            "item_name_parse_strategy": item_name_parse_strategy,
+        })
+        row_ledger_sha256 = compute_row_ledger_sha256(
+            row_ledger,
+            source_sha256=file_sha256,
+            sheet_name=sheet_name,
+            parser_version=PARSER_VERSION,
+            interpretation_sha256=interpretation_sha256,
+        )
         return ParsedWorkbook(
             filename=Path(filename).name[:255], file_sha256=file_sha256, sheet_name=sheet_name,
             header_row=header_row, headers=headers,
@@ -1772,6 +2134,9 @@ def parse_workbook(
             code_conflict_count=code_conflict_count,
             skipped_row_count=skipped_row_count,
             warnings=warnings,
+            row_ledger=row_ledger,
+            row_ledger_interpretation_sha256=interpretation_sha256,
+            row_ledger_sha256=row_ledger_sha256,
         )
     except OneCImportError:
         raise
@@ -1790,7 +2155,8 @@ def summarize_rows(parsed: ParsedWorkbook) -> list[dict]:
 
 
 __all__ = [
-    "FIELD_ALIASES", "MAX_PREVIEW_ROWS", "PARSER_VERSION", "SUPPORTED_PROFILE_PARSER_VERSIONS", "ParsedWorkbook",
+    "FIELD_ALIASES", "MAX_PREVIEW_ROWS", "PARSER_VERSION", "ROW_EVIDENCE_FORMAT", "ROW_LEDGER_VERSION",
+    "SUPPORTED_PROFILE_PARSER_VERSIONS", "ParsedSourceRow", "ParsedWorkbook",
     "OneCImportError", "detect_workbook", "header_signature", "inspect_sheet", "parse_workbook",
-    "preflight_xlsx",
+    "preflight_xlsx", "compute_row_ledger_sha256", "source_group_id", "verify_row_ledger_source",
 ]
