@@ -386,15 +386,19 @@ def _scan_worksheet_bounds(
                             raise OneCImportError(f"Лист «{sheet_name}» содержит вложенные строки XLSX.")
                         row_active = True
                         raw_row = element.attrib.get("r")
-                        row_number = None
                         if raw_row is not None:
                             if len(raw_row) > 7 or not re.fullmatch(r"[1-9][0-9]*", raw_row):
                                 raise OneCImportError(f"Лист «{sheet_name}» содержит некорректный номер строки.")
                             row_number = int(raw_row)
-                            if row_number > MAX_EXCEL_ROWS or row_number <= last_row_number:
-                                raise OneCImportError(f"Лист «{sheet_name}» содержит некорректный номер строки.")
-                            last_row_number = row_number
+                        else:
+                            # Match openpyxl's read-only parser: omitted row
+                            # references continue from the preceding row.
+                            row_number = last_row_number + 1
+                        if row_number > MAX_EXCEL_ROWS or row_number <= last_row_number:
+                            raise OneCImportError(f"Лист «{sheet_name}» содержит некорректный номер строки.")
+                        last_row_number = row_number
                         last_column_number = 0
+                        row_columns: set[int] = set()
                     stack.append(element)
                     continue
 
@@ -405,30 +409,29 @@ def _scan_worksheet_bounds(
                     reference = element.attrib.get("r")
                     significant = _cell_has_stored_value(element)
                     if reference is None:
-                        if significant:
-                            raise OneCImportError(
-                                f"Лист «{sheet_name}» содержит ячейку с данными без координаты."
-                            )
+                        # Match openpyxl's read-only parser: a cell without
+                        # @r follows the prior cell's column, or starts at A.
+                        cell_column = last_column_number + 1
+                        cell_row = row_number
                     else:
                         cell_row, cell_column = _parse_excel_cell_reference(reference, sheet_name=sheet_name)
-                        if row_number is not None and cell_row != row_number:
-                            raise OneCImportError(
-                                f"Лист «{sheet_name}» содержит координату ячейки, не совпадающую с номером строки."
-                            )
-                        if cell_column <= last_column_number:
-                            raise OneCImportError(
-                                f"Лист «{sheet_name}» содержит повторные или переставленные координаты ячеек."
-                            )
-                        last_column_number = cell_column
-                        if significant:
-                            if row_number is None:
-                                raise OneCImportError(
-                                    f"Лист «{sheet_name}» содержит данные без явного номера строки."
-                                )
-                            min_row = min(min_row, cell_row)
-                            min_column = min(min_column, cell_column)
-                            max_row = max(max_row, cell_row)
-                            max_column = max(max_column, cell_column)
+                    if cell_row != row_number:
+                        raise OneCImportError(
+                            f"Лист «{sheet_name}» содержит координату ячейки, не совпадающую с номером строки."
+                        )
+                    if cell_column > MAX_EXCEL_COLUMNS:
+                        raise OneCImportError(f"Лист «{sheet_name}» содержит координату за пределами XLSX.")
+                    if cell_column in row_columns:
+                        raise OneCImportError(
+                            f"Лист «{sheet_name}» содержит повторные координаты ячеек."
+                        )
+                    row_columns.add(cell_column)
+                    last_column_number = cell_column
+                    if significant:
+                        min_row = min(min_row, row_number)
+                        min_column = min(min_column, cell_column)
+                        max_row = max(max_row, row_number)
+                        max_column = max(max_column, cell_column)
                     if parent is not None:
                         parent.remove(element)
                     element.clear()

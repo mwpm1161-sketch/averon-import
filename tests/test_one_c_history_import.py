@@ -16,7 +16,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 from fastapi import UploadFile
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
 from averon_import.core.unit_normalization import normalize_unit_family
 from averon_import.services.one_c_history.models import ImportMappingRequest, ImportProfile, PreviewMappingRequest
@@ -113,6 +113,36 @@ def _set_sheet_dimension(path: Path, dimension: str | None, *, sheet_part="xl/wo
         return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
     _rewrite_sheet_xml(path, update, sheet_part=sheet_part)
+
+
+def _rewrite_row_coordinates(path: Path, row_number: int, *, remove_row_reference=False, remove_cell_references=False) -> None:
+    main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+    def update(payload: bytes) -> bytes:
+        root = ET.fromstring(payload)
+        row = next(row for row in root.findall(f".//{{{main_ns}}}row") if row.attrib.get("r") == str(row_number))
+        if remove_row_reference:
+            row.attrib.pop("r", None)
+        if remove_cell_references:
+            for cell in row.findall(f"{{{main_ns}}}c"):
+                cell.attrib.pop("r", None)
+        return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+    _rewrite_sheet_xml(path, update)
+
+
+def _reorder_row_cells(path: Path, row_number: int, first_index: int, second_index: int) -> None:
+    main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+    def update(payload: bytes) -> bytes:
+        root = ET.fromstring(payload)
+        row = next(row for row in root.findall(f".//{{{main_ns}}}row") if row.attrib.get("r") == str(row_number))
+        cells = row.findall(f"{{{main_ns}}}c")
+        cells[first_index], cells[second_index] = cells[second_index], cells[first_index]
+        row[:] = cells
+        return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+    _rewrite_sheet_xml(path, update)
 
 
 def _flat_warehouse_xlsx_bytes(path: Path, *, warehouse_a="Склад A", warehouse_b="Склад B", duplicate=False) -> bytes:
@@ -330,6 +360,142 @@ def test_missing_dimension_is_recovered_from_cell_coordinates(tmp_path):
     _detected, parsed = _parse_detected_workbook(path)
 
     assert [event.source_row for event in parsed.events] == [2, 3]
+
+
+def test_r1_t1_missing_row_reference_matches_read_only_reader(tmp_path):
+    path = tmp_path / "missing-row-reference.xlsx"
+    _two_event_flat_xlsx_bytes(path)
+    _rewrite_row_coordinates(path, 3, remove_row_reference=True)
+
+    reader = load_workbook(path, read_only=True, data_only=True)
+    try:
+        assert list(reader["TDSheet"].iter_rows(min_row=3, max_row=3, values_only=True))[0][0] == "ITEM-1"
+    finally:
+        reader.close()
+    _detected, parsed = _parse_detected_workbook(path)
+    assert [event.source_row for event in parsed.events] == [2, 3]
+
+
+def test_r1_t2_missing_cell_references_match_read_only_reader(tmp_path):
+    path = tmp_path / "missing-cell-references.xlsx"
+    _two_event_flat_xlsx_bytes(path)
+    _rewrite_row_coordinates(path, 3, remove_cell_references=True)
+
+    reader = load_workbook(path, read_only=True, data_only=True)
+    try:
+        row = list(reader["TDSheet"].iter_rows(min_row=3, max_row=3, values_only=True))[0]
+    finally:
+        reader.close()
+    assert row[:3] == ("ITEM-1", "Шайба", "шт")
+    _detected, parsed = _parse_detected_workbook(path)
+    assert [event.source_row for event in parsed.events] == [2, 3]
+
+
+def test_r1_t3_missing_row_and_cell_references_match_read_only_reader(tmp_path):
+    path = tmp_path / "missing-row-and-cell-references.xlsx"
+    _two_event_flat_xlsx_bytes(path)
+    _rewrite_row_coordinates(
+        path, 3, remove_row_reference=True, remove_cell_references=True,
+    )
+
+    reader = load_workbook(path, read_only=True, data_only=True)
+    try:
+        row = list(reader["TDSheet"].iter_rows(min_row=3, max_row=3, values_only=True))[0]
+    finally:
+        reader.close()
+    assert row[:3] == ("ITEM-1", "Шайба", "шт")
+    _detected, parsed = _parse_detected_workbook(path)
+    assert [event.source_row for event in parsed.events] == [2, 3]
+
+
+def test_r1_t4_explicit_cells_in_nonascending_order_match_read_only_reader(tmp_path):
+    path = tmp_path / "permuted-cell-elements.xlsx"
+    _two_event_flat_xlsx_bytes(path)
+    _reorder_row_cells(path, 3, 0, 1)
+
+    reader = load_workbook(path, read_only=True, data_only=True)
+    try:
+        row = list(reader["TDSheet"].iter_rows(min_row=3, max_row=3, values_only=True))[0]
+    finally:
+        reader.close()
+    assert row[:3] == ("ITEM-1", "Шайба", "шт")
+    _detected, parsed = _parse_detected_workbook(path)
+    assert [event.source_row for event in parsed.events] == [2, 3]
+
+
+@pytest.mark.parametrize("omit_row_reference", [False, True])
+def test_r1_t5_conflicting_row_and_cell_references_are_rejected(tmp_path, omit_row_reference):
+    path = tmp_path / "mismatched-row-and-cell.xlsx"
+    _two_event_flat_xlsx_bytes(path)
+    if omit_row_reference:
+        _rewrite_row_coordinates(path, 3, remove_row_reference=True)
+
+    def mismatch(payload: bytes) -> bytes:
+        main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        root = ET.fromstring(payload)
+        cell = next(cell for cell in root.findall(f".//{{{main_ns}}}c") if cell.attrib.get("r") == "A3")
+        cell.set("r", "A4")
+        return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+    _rewrite_sheet_xml(path, mismatch)
+    with pytest.raises(OneCImportError, match="не совпадающую с номером строки"):
+        detect_workbook(path)
+
+
+def test_r1_t6_duplicate_cell_coordinates_are_rejected(tmp_path):
+    path = tmp_path / "duplicate-cell-coordinates.xlsx"
+    _two_event_flat_xlsx_bytes(path)
+
+    def duplicate(payload: bytes) -> bytes:
+        main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        root = ET.fromstring(payload)
+        cell = next(cell for cell in root.findall(f".//{{{main_ns}}}c") if cell.attrib.get("r") == "B3")
+        cell.set("r", "A3")
+        return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+    _rewrite_sheet_xml(path, duplicate)
+    with pytest.raises(OneCImportError, match="повторные.*координаты"):
+        detect_workbook(path)
+
+
+def test_r1_t7_cell_coordinates_beyond_excel_limits_are_rejected(tmp_path):
+    path = tmp_path / "cell-beyond-excel-limit.xlsx"
+    _two_event_flat_xlsx_bytes(path)
+
+    def move_beyond_limit(payload: bytes) -> bytes:
+        main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        root = ET.fromstring(payload)
+        cell = next(cell for cell in root.findall(f".//{{{main_ns}}}c") if cell.attrib.get("r") == "G3")
+        cell.set("r", "XFE3")
+        return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+    _rewrite_sheet_xml(path, move_beyond_limit)
+    with pytest.raises(OneCImportError, match="координату за пределами XLSX"):
+        detect_workbook(path)
+
+
+def test_r1_t8_recovered_coordinates_keep_later_source_rows(tmp_path):
+    path = tmp_path / "missing-row-keeps-following-source-row.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    sheet.append([
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена с НДС", "Сумма с НДС", "Контрагент",
+    ])
+    for reference in ("R-1", "R-2", "R-3"):
+        sheet.append(["ITEM-1", "Шайба", "шт", 1, 5, 5, reference])
+    workbook.save(path)
+    _rewrite_row_coordinates(path, 3, remove_row_reference=True)
+
+    reader = load_workbook(path, read_only=True, data_only=True)
+    try:
+        reader_rows = list(reader["TDSheet"].iter_rows(min_row=2, max_row=4, values_only=True))
+    finally:
+        reader.close()
+    assert [row[6] for row in reader_rows] == ["R-1", "R-2", "R-3"]
+    _detected, parsed = _parse_detected_workbook(path)
+    assert [event.source_row for event in parsed.events] == [2, 3, 4]
 
 
 def test_malformed_dimension_fails_with_a_controlled_error(tmp_path):
