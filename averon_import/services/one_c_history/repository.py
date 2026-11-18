@@ -567,7 +567,9 @@ class OneCHistoryRepository:
             if len(group_rows) != parsed.group_count:
                 return False
         else:
-            group_rows = {row.group_number: row.group_id for row in rows if row.role == "event"}
+            for row in rows:
+                if row.role == "event":
+                    group_rows.setdefault(row.group_number, row.group_id)
         return (
             len(group_rows) == parsed.group_count
             and compute_row_ledger_sha256(

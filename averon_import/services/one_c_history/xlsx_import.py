@@ -23,7 +23,7 @@ from averon_import.core.unit_normalization import normalize_unit_family
 from averon_import.services.one_c_history.models import FIELD_NAMES
 
 
-PARSER_VERSION = 6
+PARSER_VERSION = 7
 SUPPORTED_PROFILE_PARSER_VERSIONS = frozenset(range(1, PARSER_VERSION + 1))
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_ZIP_MEMBERS = 1500
@@ -1197,6 +1197,21 @@ def _unmapped_cell_coordinates(cells, *mappings: dict[str, int | None]) -> list[
     ]
 
 
+def _matched_header_roles(row: tuple, header_roles: dict[str, list[str]]) -> list[str]:
+    values = [_cell_value(value) or "" for value in row]
+    while values and not values[-1]:
+        values.pop()
+    signature = header_signature(values)
+    matches = []
+    for role, headers in header_roles.items():
+        expected = list(headers)
+        while expected and not expected[-1]:
+            expected.pop()
+        if header_signature(expected) == signature:
+            matches.append(role)
+    return matches
+
+
 def _explicit_total_label(value: object) -> bool:
     text = unicodedata.normalize("NFKC", _cell_value(value) or "").casefold()
     text = re.sub(r"[\s:;,.]+$", "", text).strip()
@@ -1629,6 +1644,10 @@ def parse_workbook(
         if group_header_row is not None:
             selected_header_roles.setdefault(group_header_row, []).append("group_header")
         selected_header_roles.setdefault(event_header_row, []).append("event_header")
+        repeatable_headers: dict[str, list[str]] = {}
+        if group_header_row is not None:
+            repeatable_headers["group_header"] = group_headers
+        repeatable_headers["event_header"] = headers
         for row_number, cells in enumerate(
             sheet.iter_rows(min_row=1, max_row=event_header_row, values_only=False), start=1,
         ):
@@ -1675,14 +1694,26 @@ def parse_workbook(
             if any(cell.data_type == "f" for cell in cells):
                 raise OneCImportError("Формулы в исходном отчёте не поддерживаются. Сохраните значения без формул.")
 
+            matched_header_roles = _matched_header_roles(row, repeatable_headers)
+            if matched_header_roles:
+                current_item = None
+                row_ledger.append(_source_row_ledger_entry(
+                    sheet_name, row_number, cells,
+                    role="header", status="ignored",
+                    classification_basis={
+                        "rule": "repeated_header_signature",
+                        "header_roles": matched_header_roles,
+                    },
+                ))
+                continue
+
             total_mapping = group_mapping if layout_type == "hierarchical_grouped" else event_mapping
             if _explicit_total_label(_mapped(row, total_mapping, "item_name")):
                 if _has_event_context(row, group_mapping, event_mapping):
                     raise OneCImportError(
                         f"Строка {row_number}: метка итога конфликтует с контекстом события закупки."
                     )
-                if layout_type == "hierarchical_grouped":
-                    current_item = None
+                current_item = None
                 skipped_row_count += 1
                 row_ledger.append(_source_row_ledger_entry(
                     sheet_name, row_number, cells,
@@ -1767,6 +1798,7 @@ def parse_workbook(
                             group_id=row_group_id,
                         ))
                     else:
+                        current_item = None
                         skipped_row_count += 1
                         group_signals = _present_mapped_fields(row, group_mapping, FIELD_NAMES)
                         event_signals = _present_mapped_fields(row, event_mapping, EVENT_FIELDS)
@@ -1835,44 +1867,148 @@ def parse_workbook(
                 if item_code_value and re.fullmatch(r"[-+]?\d+\.0+", item_code_value):
                     item_code_value = item_code_value.split(".", 1)[0]
                 if not event_present:
-                    skipped_row_count += 1
                     fields_present = _present_mapped_fields(row, event_mapping, FIELD_NAMES)
                     unmapped_coordinates = _unmapped_cell_coordinates(cells, event_mapping)
-                    uncertain = bool(fields_present or unmapped_coordinates)
+                    group_name, group_unit = _split_name_unit(
+                        raw_name, raw_unit_cell, item_name_parse_strategy,
+                    )
+                    group_identity_fields = _present_mapped_fields(
+                        row, event_mapping,
+                        ("item_name", "item_code", "unit", "article", "manufacturer", "characteristic"),
+                    )
+                    has_confirmed_group_identity = bool(item_code_value) or bool(
+                        group_name and (
+                            group_unit
+                            or _cell_value(_mapped(row, event_mapping, "article"))
+                            or _cell_value(_mapped(row, event_mapping, "manufacturer"))
+                            or _cell_value(_mapped(row, event_mapping, "characteristic"))
+                        )
+                    )
+                    if has_confirmed_group_identity:
+                        group_count += 1
+                        if group_unit:
+                            unit_values.add(group_unit)
+                        if not item_code_value and group_name:
+                            labels_by_group[(_display_repeat_key(group_name), _display_repeat_key(group_unit))] += 1
+                            normalized_labels_by_group[(_header_key(group_name), _header_key(group_unit))] += 1
+                        group_optional = {
+                            field: _cell_value(_mapped(row, event_mapping, field))
+                            for field in ("article", "manufacturer", "characteristic", "supplier_code", "supplier_inn", "vat_rate", "currency", "organization")
+                        }
+                        group_source = {
+                            f"group_{field}": _cell_value(_mapped(row, event_mapping, field))
+                            for field in FIELD_NAMES if event_mapping.get(field) is not None
+                        }
+                        current_item = _GroupContext(
+                            item_code=item_code_value,
+                            item_name=group_name,
+                            raw_unit=group_unit,
+                            group_number=group_count,
+                            raw_label=raw_name,
+                            optional_facts=group_optional,
+                            source_facts=group_source,
+                        )
+                        row_group_id = source_group_id(file_sha256, sheet_name, group_count)
+                        row_ledger.append(_source_row_ledger_entry(
+                            sheet_name, row_number, cells,
+                            role="group", status="interpreted",
+                            classification_basis={
+                                "rule": "identity_fields_without_event_evidence",
+                                "identity_fields_present": group_identity_fields,
+                            },
+                            group_number=group_count,
+                            group_id=row_group_id,
+                        ))
+                        continue
+                    current_item = None
+                    skipped_row_count += 1
                     row_ledger.append(_source_row_ledger_entry(
                         sheet_name, row_number, cells,
-                        role="uncertain" if uncertain else "skipped",
-                        status="uncertain" if uncertain else "ignored",
+                        role="uncertain" if fields_present or unmapped_coordinates else "skipped",
+                        status="uncertain" if fields_present or unmapped_coordinates else "ignored",
                         classification_basis={
-                            "rule": "no_event_evidence",
+                            "rule": "no_event_evidence_or_confirmed_group_identity",
                             "mapped_fields_present": fields_present,
                             "unmapped_cell_coordinates": unmapped_coordinates,
                         },
                     ))
                     continue
-                name, unit = _split_name_unit(raw_name, raw_unit_cell, item_name_parse_strategy)
-                if unit:
-                    unit_values.add(unit)
-                code = item_code_value or None
-                group_count += 1
-                group_num = group_count
-                row_group_id = source_group_id(file_sha256, sheet_name, group_count)
-                raw_group_label = raw_name
-                if not code:
-                    if name:
-                        labels_by_group[(_display_repeat_key(name), _display_repeat_key(unit))] += 1
-                        normalized_labels_by_group[(_header_key(name), _header_key(unit))] += 1
-                optional = {
-                    field: _cell_value(_mapped(row, event_mapping, field))
-                    for field in ("article", "manufacturer", "characteristic", "supplier_code", "supplier_inn", "vat_rate", "currency", "organization", "document_stable_reference", "document_line_number")
-                }
-                optional["warehouse"] = _warehouse_value(row, event_mapping)
-                source_facts = {
-                    field: _cell_value(_mapped(row, event_mapping, field))
-                    for field in FIELD_NAMES if event_mapping.get(field) is not None
-                }
-                if event_mapping.get("warehouse") is not None:
-                    source_facts["warehouse"] = _warehouse_value(row, event_mapping)
+                if (
+                    current_item is not None
+                    and not raw_name
+                    and not item_code_value
+                    and (current_item.item_name or current_item.item_code)
+                ):
+                    code = current_item.item_code or None
+                    name = current_item.item_name
+                    event_unit = _cell_value(_mapped(row, event_mapping, "unit")) or ""
+                    unit_conflict = _unit_values_conflict(current_item.raw_unit, event_unit)
+                    unit = event_unit if unit_conflict else current_item.raw_unit or event_unit
+                    group_num = current_item.group_number
+                    row_group_id = source_group_id(file_sha256, sheet_name, group_num)
+                    raw_group_label = current_item.raw_label
+                    row_optional = {
+                        field: _cell_value(_mapped(row, event_mapping, field))
+                        for field in ("article", "manufacturer", "characteristic", "supplier_code", "supplier_inn", "vat_rate", "currency", "organization", "document_stable_reference", "document_line_number")
+                    }
+                    row_optional["warehouse"] = _warehouse_value(row, event_mapping)
+                    optional = {
+                        field: row_optional.get(field) or current_item.optional_facts.get(field)
+                        for field in row_optional
+                    }
+                    source_facts = dict(current_item.source_facts)
+                    source_facts.update({
+                        field: _cell_value(_mapped(row, event_mapping, field))
+                        for field in FIELD_NAMES if event_mapping.get(field) is not None
+                    })
+                    source_facts["group_unit"] = current_item.raw_unit or None
+                    source_facts["unit"] = event_unit or None
+                    if unit_conflict:
+                        source_facts["unit_conflict"] = "true"
+                    if event_mapping.get("warehouse") is not None:
+                        source_facts["warehouse"] = _warehouse_value(row, event_mapping)
+                else:
+                    name, unit = _split_name_unit(raw_name, raw_unit_cell, item_name_parse_strategy)
+                    if unit:
+                        unit_values.add(unit)
+                    code = item_code_value or None
+                    group_count += 1
+                    group_num = group_count
+                    row_group_id = source_group_id(file_sha256, sheet_name, group_count)
+                    raw_group_label = raw_name
+                    if not code:
+                        if name:
+                            labels_by_group[(_display_repeat_key(name), _display_repeat_key(unit))] += 1
+                            normalized_labels_by_group[(_header_key(name), _header_key(unit))] += 1
+                    optional = {
+                        field: _cell_value(_mapped(row, event_mapping, field))
+                        for field in ("article", "manufacturer", "characteristic", "supplier_code", "supplier_inn", "vat_rate", "currency", "organization", "document_stable_reference", "document_line_number")
+                    }
+                    optional["warehouse"] = _warehouse_value(row, event_mapping)
+                    source_facts = {
+                        field: _cell_value(_mapped(row, event_mapping, field))
+                        for field in FIELD_NAMES if event_mapping.get(field) is not None
+                    }
+                    if event_mapping.get("warehouse") is not None:
+                        source_facts["warehouse"] = _warehouse_value(row, event_mapping)
+                    context_optional = {
+                        field: optional.get(field)
+                        for field in ("article", "manufacturer", "characteristic", "supplier_code", "supplier_inn", "vat_rate", "currency", "organization")
+                    }
+                    context_source = {
+                        f"group_{field}": _cell_value(_mapped(row, event_mapping, field))
+                        for field in ("item_code", "item_name", "unit", "article", "manufacturer", "characteristic")
+                        if event_mapping.get(field) is not None
+                    }
+                    current_item = _GroupContext(
+                        item_code=code,
+                        item_name=name,
+                        raw_unit=unit,
+                        group_number=group_num,
+                        raw_label=raw_group_label,
+                        optional_facts=context_optional,
+                        source_facts=context_source,
+                    )
 
             if layout_type == "hierarchical_grouped":
                 raw_unit_cell = _cell_value(_mapped(row, event_mapping, "unit")) or ""
@@ -2079,10 +2215,9 @@ def parse_workbook(
             if len(group_ledger) != group_count:
                 raise OneCImportError("Реестр строк не покрывает группы номенклатуры.")
         else:
-            group_ledger = {
-                row.group_number: row.group_id
-                for row in row_ledger if row.role == "event"
-            }
+            for row in row_ledger:
+                if row.role == "event":
+                    group_ledger.setdefault(row.group_number, row.group_id)
         if len(group_ledger) != group_count:
             raise OneCImportError("Реестр строк не совпадает с числом групп snapshot.")
         for event in events:

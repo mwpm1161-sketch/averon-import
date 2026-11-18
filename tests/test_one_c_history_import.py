@@ -990,7 +990,7 @@ def test_manual_duplicate_header_mapping_is_saved_and_reused_only_as_parser_v5_p
         assert imported["status"] == "succeeded"
         profile_id = imported["profile_id"]
         profile = service.repository.profile(profile_id)
-        assert profile is not None and profile.parser_version == 6
+        assert profile is not None and profile.parser_version == 7
 
         reused = await service.create_preview(_upload(payload), profile_id=profile_id)
         assert reused["mapping_required"] is False
@@ -1046,7 +1046,7 @@ def test_grouped_single_header_duplicate_event_price_needs_no_group_price_mappin
         ))
         assert imported["status"] == "succeeded"
         profile = service.repository.profile(imported["profile_id"])
-        assert profile is not None and profile.parser_version == 6
+        assert profile is not None and profile.parser_version == 7
 
         reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
         assert reused["mapping_required"] is False
@@ -1106,7 +1106,7 @@ def test_two_level_tdsheet_duplicate_price_headers_map_only_active_role(tmp_path
         ))
         assert imported["status"] == "succeeded"
         profile = service.repository.profile(imported["profile_id"])
-        assert profile is not None and profile.parser_version == 6
+        assert profile is not None and profile.parser_version == 7
 
         reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
         assert reused["mapping_required"] is False
@@ -1471,6 +1471,184 @@ def test_grouped_total_clears_context_before_following_event(tmp_path):
     assert active["sha256"] == baseline["active_import"]["sha256"]
 
 
+def test_flat_repeated_header_is_ledgered_as_header_not_purchase(tmp_path):
+    service = _make_service(tmp_path / "store")
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    headers = [
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена с НДС", "Сумма с НДС", "Контрагент",
+    ]
+    sheet.append(headers)
+    sheet.append(["ITEM-1", "Шайба М8", "шт", 2, 5, 10, "Поставщик А"])
+    sheet.append([None] * len(headers))
+    sheet.append(headers)
+    sheet.append(["ITEM-2", "Клапан М-500", "шт", 1, 7, 7, "Поставщик Б"])
+    path = tmp_path / "repeated-flat-header.xlsx"
+    workbook.save(path)
+
+    _preview, result = asyncio.run(_import_preview(service, path.read_bytes()))
+
+    assert result["status"] == "succeeded"
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    repeated_header = next(row for row in ledger_rows if row["source_row"] == 4)
+    assert repeated_header["role"] == "header"
+    assert json.loads(repeated_header["classification_basis_json"])["rule"] == "repeated_header_signature"
+    events = [event for item in service.repository.read_catalog_snapshot().items for event in item.events]
+    assert [event.source_row for event in events] == [2, 5]
+
+
+def test_two_level_repeated_header_pair_starts_a_new_group_section(tmp_path):
+    service = _make_service(tmp_path / "store")
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    group_headers = ["Номенклатура, ед. изм.", "Код номенклатуры", "Ед. изм.", None, None, None, None]
+    event_headers = ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент", "Договор"]
+    for row_number, values in (
+        (1, group_headers),
+        (2, event_headers),
+        (3, ["Шайба М8", "ITEM-1", "шт", None, None, None, None]),
+        (4, [5, 2, 10, datetime(2026, 6, 23), "Поступление №1", "Поставщик А", "Договор А"]),
+        (5, group_headers),
+        (6, event_headers),
+        (7, ["Клапан М-500", "ITEM-2", "шт", None, None, None, None]),
+        (8, [7, 1, 7, datetime(2026, 6, 24), "Поступление №2", "Поставщик Б", "Договор Б"]),
+    ):
+        sheet.append(values)
+    path = tmp_path / "repeated-two-level-header.xlsx"
+    workbook.save(path)
+
+    _preview, result = asyncio.run(_import_preview(service, path.read_bytes()))
+
+    assert result["status"] == "succeeded"
+    ledger_rows, groups = _read_row_ledger(service.repository)
+    by_row = {row["source_row"]: row for row in ledger_rows}
+    assert by_row[5]["role"] == by_row[6]["role"] == "header"
+    assert [group["source_row"] for group in groups] == [3, 7]
+    snapshot = service.repository.read_catalog_snapshot()
+    events = {event.source_row: event for item in snapshot.items for event in item.events}
+    assert sorted(events) == [4, 8]
+    display_names = {item.item_id: item.display_name for item in snapshot.items}
+    assert display_names[events[4].item_id] == "Шайба М8"
+    assert display_names[events[8].item_id] == "Клапан М-500"
+
+
+def test_two_level_repeated_header_cannot_reuse_prior_group_context(tmp_path):
+    service = _make_service(tmp_path / "store")
+    baseline_payload = _two_level_xlsx_bytes(tmp_path / "baseline-two-level.xlsx")
+    _preview, baseline = asyncio.run(_import_preview(service, baseline_payload))
+    old_snapshot = service.repository.database_path.read_bytes()
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    group_headers = ["Номенклатура, ед. изм.", "Код номенклатуры", "Ед. изм.", None, None, None, None]
+    event_headers = ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент", "Договор"]
+    for values in (
+        group_headers,
+        event_headers,
+        ["Шайба М8", "ITEM-1", "шт", None, None, None, None],
+        [5, 2, 10, datetime(2026, 6, 23), "Поступление №1", "Поставщик А", "Договор А"],
+        group_headers,
+        event_headers,
+        [None, 2, 10, datetime(2026, 6, 24), "Поступление №2", "Поставщик Б", "Договор Б"],
+    ):
+        sheet.append(values)
+    path = tmp_path / "event-after-repeated-header-without-group.xlsx"
+    workbook.save(path)
+
+    with pytest.raises(OneCImportError, match="Строка 7: найдено событие закупки без предшествующей группы"):
+        asyncio.run(_import_preview(service, path.read_bytes()))
+
+    assert service.repository.database_path.read_bytes() == old_snapshot
+    assert service.repository.active_metadata()["sha256"] == baseline["active_import"]["sha256"]
+
+
+def test_unknown_row_closes_group_context_before_following_event(tmp_path):
+    service = _make_service(tmp_path / "store")
+    baseline_payload = _two_level_xlsx_bytes(tmp_path / "baseline-two-level.xlsx")
+    _preview, baseline = asyncio.run(_import_preview(service, baseline_payload))
+    old_snapshot = service.repository.database_path.read_bytes()
+    invalid_payload = _xlsx_bytes(
+        tmp_path / "event-after-unknown-row.xlsx",
+        headers=[*HIERARCHICAL_HEADERS, "Пользовательская отметка"],
+        rows=[
+            ["Клапан М-500, шт", None, None, None, None, None, None, None, None, None],
+            [None, "12.50", 2, "25.00", datetime(2026, 6, 23), "Поступление №1", "Поставщик А", None, None, None],
+            [None] * 9 + ["Неизвестный реквизит"],
+            [None, "13.00", 1, "13.00", datetime(2026, 6, 24), "Поступление №2", "Поставщик Б", None, None, None],
+        ],
+    )
+
+    with pytest.raises(OneCImportError, match="Строка 5: найдено событие закупки без предшествующей группы"):
+        asyncio.run(_import_preview(service, invalid_payload))
+
+    assert service.repository.database_path.read_bytes() == old_snapshot
+    assert service.repository.active_metadata()["sha256"] == baseline["active_import"]["sha256"]
+
+
+def test_mixed_flat_and_group_detail_rows_preserve_structural_groups(tmp_path):
+    service = _make_service(tmp_path / "store")
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    sheet.append([
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена с НДС", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент",
+    ])
+    sheet.append(["GROUP-1", "Клапан сгруппированный", "шт"])
+    sheet.append([None, None, None, 2, 5, 10, datetime(2026, 6, 23), "Поступление №1", "Поставщик А"])
+    sheet.append([None, None, None, 1, 6, 6, datetime(2026, 6, 24), "Поступление №2", "Поставщик Б"])
+    for index in range(4):
+        sheet.append([
+            f"FLAT-{index}", f"Плоская позиция {index}", "шт", 1, 7, 7,
+            datetime(2026, 6, 25 + index), f"Поступление №{index + 3}", f"Поставщик {index + 3}",
+        ])
+    path = tmp_path / "mixed-flat-grouped.xlsx"
+    workbook.save(path)
+
+    preview, result = asyncio.run(_import_preview(service, path.read_bytes()))
+
+    assert preview["layout_type"] == "flat"
+    assert result["status"] == "succeeded"
+    ledger_rows, groups = _read_row_ledger(service.repository)
+    by_row = {row["source_row"]: row for row in ledger_rows}
+    assert by_row[2]["role"] == "group"
+    assert by_row[3]["role"] == by_row[4]["role"] == "event"
+    assert by_row[3]["group_id"] == by_row[4]["group_id"] == by_row[2]["group_id"]
+    assert [group["source_row"] for group in groups] == [2, 5, 6, 7, 8]
+    snapshot = service.repository.read_catalog_snapshot()
+    events = {event.source_row: event for item in snapshot.items for event in item.events}
+    assert sorted(events) == [3, 4, 5, 6, 7, 8]
+    display_names = {item.item_id: item.display_name for item in snapshot.items}
+    assert display_names[events[3].item_id] == display_names[events[4].item_id] == "Клапан сгруппированный"
+
+
+def test_row_with_only_additional_mapped_field_remains_uncertain(tmp_path):
+    service = _make_service(tmp_path / "store")
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    sheet.append([
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена с НДС", "Сумма с НДС", "Контрагент", "Склад",
+    ])
+    sheet.append(["ITEM-1", "Шайба М8", "шт", 2, 5, 10, "Поставщик А", "Склад А"])
+    sheet.append([None, None, None, None, None, None, None, "Склад без строки закупки"])
+    path = tmp_path / "additional-mapped-field.xlsx"
+    workbook.save(path)
+
+    _preview, result = asyncio.run(_import_preview(service, path.read_bytes()))
+
+    assert result["status"] == "succeeded"
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    row = next(item for item in ledger_rows if item["source_row"] == 3)
+    assert row["role"] == "uncertain"
+    assert row["status"] == "uncertain"
+
+
 def test_original_source_hash_mismatch_is_rejected_before_archive_write(tmp_path):
     repository = _make_service(tmp_path / "store").repository
     payload_path = tmp_path / "source.xlsx"
@@ -1759,8 +1937,8 @@ def test_decimal_parser_preserves_numeric_cell_and_decimal_inputs():
 
 
 def test_numeric_parser_version_keeps_existing_mapping_profiles_supported():
-    assert xlsx_import.PARSER_VERSION == 6
-    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset({1, 2, 3, 4, 5, 6})
+    assert xlsx_import.PARSER_VERSION == 7
+    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset({1, 2, 3, 4, 5, 6, 7})
 
 
 def test_import_preserves_negative_source_amount_and_derived_price(tmp_path):
