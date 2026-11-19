@@ -990,7 +990,7 @@ def test_manual_duplicate_header_mapping_is_saved_and_reused_only_as_parser_v5_p
         assert imported["status"] == "succeeded"
         profile_id = imported["profile_id"]
         profile = service.repository.profile(profile_id)
-        assert profile is not None and profile.parser_version == 8
+        assert profile is not None and profile.parser_version == 9
 
         reused = await service.create_preview(_upload(payload), profile_id=profile_id)
         assert reused["mapping_required"] is False
@@ -1046,7 +1046,7 @@ def test_grouped_single_header_duplicate_event_price_needs_no_group_price_mappin
         ))
         assert imported["status"] == "succeeded"
         profile = service.repository.profile(imported["profile_id"])
-        assert profile is not None and profile.parser_version == 8
+        assert profile is not None and profile.parser_version == 9
 
         reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
         assert reused["mapping_required"] is False
@@ -1106,7 +1106,7 @@ def test_two_level_tdsheet_duplicate_price_headers_map_only_active_role(tmp_path
         ))
         assert imported["status"] == "succeeded"
         profile = service.repository.profile(imported["profile_id"])
-        assert profile is not None and profile.parser_version == 8
+        assert profile is not None and profile.parser_version == 9
 
         reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
         assert reused["mapping_required"] is False
@@ -1906,6 +1906,182 @@ def test_changed_two_level_section_clears_group_context_before_events(tmp_path):
     assert service.repository.active_metadata()["sha256"] == baseline["active_import"]["sha256"]
 
 
+def test_nested_groups_keep_parent_path_and_subtotals_in_row_ledger(tmp_path):
+    service = _make_service(tmp_path / "store")
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    group_headers = ["Номенклатура, ед. изм.", "Код номенклатуры", "Ед. изм.", None, None, None, None]
+    event_headers = ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент", "Договор"]
+    for values in (
+        group_headers,
+        event_headers,
+        ["Раздел: Крепёж", None, None, None, None, None, None],
+        ["Подгруппа: Шайбы", None, None, None, None, None, None],
+        ["Шайба М8", "SKU-8", "шт", None, None, None, None],
+        [10, 2, 20, datetime(2026, 8, 1), "Поступление №1", "Поставщик A", "Договор A"],
+        ["Итого по подгруппе", None, None, None, None, None, None],
+        ["Подгруппа: Шайбы оцинкованные", None, None, None, None, None, None],
+        ["Шайба М8", "SKU-8", "шт", None, None, None, None],
+        [12, 1, 12, datetime(2026, 8, 2), "Поступление №2", "Поставщик B", "Договор B"],
+    ):
+        sheet.append(values)
+    path = tmp_path / "nested-groups.xlsx"
+    workbook.save(path)
+
+    _preview, result = asyncio.run(_import_preview(service, path.read_bytes()))
+
+    assert result["status"] == "succeeded"
+    ledger_rows, groups = _read_row_ledger(service.repository)
+    by_row = {row["source_row"]: row for row in ledger_rows}
+    snapshot = service.repository.read_catalog_snapshot()
+    events = {event.source_row: event for item in snapshot.items for event in item.events}
+    assert sorted(events) == [6, 10]
+    assert [groups[index]["source_row"] for index in range(5)] == [3, 4, 5, 8, 9]
+    section_id = by_row[3]["group_id"]
+    first_subgroup_id = by_row[4]["group_id"]
+    first_item_id = by_row[5]["group_id"]
+    second_subgroup_id = by_row[8]["group_id"]
+    second_item_id = by_row[9]["group_id"]
+    first_path = json.loads(by_row[6]["classification_basis_json"]).get("group_path")
+    second_path = json.loads(by_row[10]["classification_basis_json"]).get("group_path")
+    assert [node["group_id"] for node in first_path] == [section_id, first_subgroup_id, first_item_id]
+    assert [node["group_id"] for node in second_path] == [section_id, second_subgroup_id, second_item_id]
+    assert by_row[6]["group_id"] == first_item_id
+    assert by_row[10]["group_id"] == second_item_id
+    assert by_row[7]["role"] == "total"
+    assert by_row[7]["group_id"] is None
+    item_names = {item.item_id: item.display_name for item in snapshot.items}
+    assert item_names[events[6].item_id] == item_names[events[10].item_id] == "Шайба М8"
+    assert str(events[6].amount_gross) == "20"
+    assert str(events[10].amount_gross) == "12"
+    assert service.repository.has_valid_row_ledger(service.repository.active_metadata())
+
+
+def test_unmarked_text_heading_cannot_become_purchase_identity(tmp_path):
+    service = _make_service(tmp_path / "store")
+    baseline_payload = _two_level_xlsx_bytes(tmp_path / "baseline-two-level.xlsx")
+    _preview, baseline = asyncio.run(_import_preview(service, baseline_payload))
+    old_snapshot = service.repository.database_path.read_bytes()
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    group_headers = ["Номенклатура, ед. изм.", "Код номенклатуры", "Ед. изм.", None, None, None, None]
+    event_headers = ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент", "Договор"]
+    for values in (
+        group_headers,
+        event_headers,
+        ["Раздел: Крепёж", None, None, None, None, None, None],
+        ["Произвольный текстовый заголовок", None, None, None, None, None, None],
+        [10, 2, 20, datetime(2026, 8, 1), "Поступление №1", "Поставщик A", "Договор A"],
+    ):
+        sheet.append(values)
+    path = tmp_path / "unmarked-text-heading.xlsx"
+    workbook.save(path)
+
+    with pytest.raises(OneCImportError, match="Строка 5: найдено событие закупки без предшествующей группы номенклатуры"):
+        asyncio.run(_import_preview(service, path.read_bytes()))
+
+    assert service.repository.database_path.read_bytes() == old_snapshot
+    assert service.repository.active_metadata()["sha256"] == baseline["active_import"]["sha256"]
+
+
+def test_two_level_section_and_explicit_nomenclature_are_ledgered(tmp_path):
+    service = _make_service(tmp_path / "store")
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    group_headers = ["Номенклатура, ед. изм.", "Код номенклатуры", "Ед. изм.", None, None, None, None]
+    event_headers = ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент", "Договор"]
+    for values in (
+        group_headers,
+        event_headers,
+        ["Раздел: Крепёж", None, None, None, None, None, None],
+        ["Номенклатура: Заклёпка", None, None, None, None, None, None],
+        [8, 3, 24, datetime(2026, 8, 3), "Поступление №3", "Поставщик C", "Договор C"],
+        ["Загадочная строка", None, None, None, None, None, None],
+    ):
+        sheet.append(values)
+    path = tmp_path / "two-level-explicit-nomenclature.xlsx"
+    workbook.save(path)
+
+    _preview, result = asyncio.run(_import_preview(service, path.read_bytes()))
+
+    assert result["status"] == "succeeded"
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    by_row = {row["source_row"]: row for row in ledger_rows}
+    assert by_row[3]["role"] == by_row[4]["role"] == "group"
+    assert by_row[5]["role"] == "event"
+    section_path = json.loads(by_row[5]["classification_basis_json"])["group_path"]
+    assert [node["role"] for node in section_path] == ["section", "nomenclature"]
+    assert [node["source_row"] for node in section_path] == [3, 4]
+    assert by_row[6]["role"] == "uncertain"
+    assert by_row[6]["status"] == "uncertain"
+
+
+def test_repeated_headers_clear_nested_group_context_and_preserve_snapshot(tmp_path):
+    service = _make_service(tmp_path / "store")
+    baseline_payload = _two_level_xlsx_bytes(tmp_path / "baseline-two-level.xlsx")
+    _preview, baseline = asyncio.run(_import_preview(service, baseline_payload))
+    old_snapshot = service.repository.database_path.read_bytes()
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    group_headers = ["Номенклатура, ед. изм.", "Код номенклатуры", "Ед. изм.", None, None, None, None]
+    event_headers = ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент", "Договор"]
+    for values in (
+        group_headers,
+        event_headers,
+        ["Раздел: Крепёж", None, None, None, None, None, None],
+        ["Подгруппа: Шайбы", None, None, None, None, None, None],
+        ["Шайба М8", "SKU-8", "шт", None, None, None, None],
+        [10, 2, 20, datetime(2026, 8, 1), "Поступление №1", "Поставщик A", "Договор A"],
+        group_headers,
+        event_headers,
+        [12, 1, 12, datetime(2026, 8, 2), "Поступление №2", "Поставщик B", "Договор B"],
+    ):
+        sheet.append(values)
+    path = tmp_path / "repeated-headers-clear-nested-context.xlsx"
+    workbook.save(path)
+
+    with pytest.raises(OneCImportError, match="Строка 9: найдено событие закупки без предшествующей группы номенклатуры"):
+        asyncio.run(_import_preview(service, path.read_bytes()))
+
+    assert service.repository.database_path.read_bytes() == old_snapshot
+    assert service.repository.active_metadata()["sha256"] == baseline["active_import"]["sha256"]
+
+
+def test_subtotal_closes_item_context_before_next_event(tmp_path):
+    service = _make_service(tmp_path / "store")
+    baseline_payload = _two_level_xlsx_bytes(tmp_path / "baseline-two-level.xlsx")
+    _preview, baseline = asyncio.run(_import_preview(service, baseline_payload))
+    old_snapshot = service.repository.database_path.read_bytes()
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    group_headers = ["Номенклатура, ед. изм.", "Код номенклатуры", "Ед. изм.", None, None, None, None]
+    event_headers = ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент", "Договор"]
+    for values in (
+        group_headers,
+        event_headers,
+        ["Раздел: Крепёж", None, None, None, None, None, None],
+        ["Подгруппа: Шайбы", None, None, None, None, None, None],
+        ["Шайба М8", "SKU-8", "шт", None, None, None, None],
+        [10, 2, 20, datetime(2026, 8, 1), "Поступление №1", "Поставщик A", "Договор A"],
+        ["Итого по подгруппе", None, None, None, None, None, None],
+        [12, 1, 12, datetime(2026, 8, 2), "Поступление №2", "Поставщик B", "Договор B"],
+    ):
+        sheet.append(values)
+    path = tmp_path / "subtotal-without-next-nomenclature.xlsx"
+    workbook.save(path)
+
+    with pytest.raises(OneCImportError, match="Строка 8: найдено событие закупки без предшествующей группы номенклатуры"):
+        asyncio.run(_import_preview(service, path.read_bytes()))
+
+    assert service.repository.database_path.read_bytes() == old_snapshot
+    assert service.repository.active_metadata()["sha256"] == baseline["active_import"]["sha256"]
+
+
 def test_mixed_flat_and_group_detail_rows_preserve_structural_groups(tmp_path):
     service = _make_service(tmp_path / "store")
     workbook = Workbook()
@@ -2254,8 +2430,8 @@ def test_decimal_parser_preserves_numeric_cell_and_decimal_inputs():
 
 
 def test_numeric_parser_version_keeps_existing_mapping_profiles_supported():
-    assert xlsx_import.PARSER_VERSION == 8
-    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset({1, 2, 3, 4, 5, 6, 7, 8})
+    assert xlsx_import.PARSER_VERSION == 9
+    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9})
 
 
 def test_import_preserves_negative_source_amount_and_derived_price(tmp_path):

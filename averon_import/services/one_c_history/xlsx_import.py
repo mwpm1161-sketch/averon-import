@@ -23,7 +23,7 @@ from averon_import.core.unit_normalization import normalize_unit_family
 from averon_import.services.one_c_history.models import FIELD_NAMES
 
 
-PARSER_VERSION = 8
+PARSER_VERSION = 9
 SUPPORTED_PROFILE_PARSER_VERSIONS = frozenset(range(1, PARSER_VERSION + 1))
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_ZIP_MEMBERS = 1500
@@ -44,6 +44,10 @@ _MIN_DECIMAL_EXPONENT = -18
 _MAX_DECIMAL_ADJUSTED = 30
 _MAX_NUMERIC_LEXEME_LENGTH = 128
 _CURRENCY_SUFFIX_RE = re.compile(r"\s*(?:₽|руб(?:\.|ля|лей)?|rub)$", re.IGNORECASE)
+_NESTED_GROUP_LABEL_RE = re.compile(
+    r"^\s*(раздел|секция|подраздел|подгруппа|номенклатура)\s*:\s*(\S.*?)\s*$",
+    re.IGNORECASE,
+)
 _NUMERIC_QUALIFIER_RE = re.compile(
     r"(?i)\b(?:не\s+более|не\s+менее|до|около|примерно|более|менее|"
     r"цена|стоимость|сумма|итого|price|cost|amount|total|up\s+to|no\s+more\s+than)\b|"
@@ -153,6 +157,29 @@ class _GroupContext:
     raw_label: str
     optional_facts: dict[str, str | None]
     source_facts: dict[str, str | None]
+    parent_path: tuple["_HierarchyNode", ...] = ()
+    hierarchy_depth: int = 0
+    source_row: int = 0
+
+
+@dataclass(frozen=True)
+class _HierarchyNode:
+    group_number: int
+    group_id: str
+    source_row: int
+    label: str
+    role: str
+    depth: int
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "group_number": self.group_number,
+            "group_id": self.group_id,
+            "source_row": self.source_row,
+            "label": self.label,
+            "role": self.role,
+            "depth": self.depth,
+        }
 
 
 @dataclass(frozen=True)
@@ -1367,6 +1394,35 @@ def _explicit_total_label(value: object) -> bool:
     return bool(re.fullmatch(r"(?:итого|всего)\s+(?:по|за)\s+[^\s].*", text))
 
 
+def _nested_group_label(value: object) -> tuple[str, str] | None:
+    """Return an explicit structural role and label from a marked group row."""
+    text = _cell_value(value) or ""
+    match = _NESTED_GROUP_LABEL_RE.fullmatch(text)
+    if match is None:
+        return None
+    marker, label = match.groups()
+    normalized = _header_key(marker)
+    if normalized in {"раздел", "секция"}:
+        role = "section"
+    elif normalized in {"подраздел", "подгруппа"}:
+        role = "subgroup"
+    else:
+        role = "nomenclature"
+    return role, label.strip()
+
+
+def _total_hierarchy_scope(value: object) -> str:
+    """Choose only explicit subtotal scopes; generic totals close all context."""
+    text = _header_key(value)
+    if "раздел" in text or "секция" in text:
+        return "section"
+    if "подгрупп" in text or "подраздел" in text:
+        return "subgroup"
+    if "номенклатур" in text:
+        return "nomenclature"
+    return "all"
+
+
 def _has_numeric_purchase_value(
     row: tuple,
     event_mapping: dict[str, int | None],
@@ -1880,6 +1936,13 @@ def parse_workbook(
 
         events: list[ParsedEvent] = []
         current_item: _GroupContext | None = None
+        hierarchy_context: list[_HierarchyNode] = []
+
+        def clear_group_context() -> None:
+            nonlocal current_item
+            current_item = None
+            hierarchy_context.clear()
+
         item_keys: set[str] = set()
         labels_by_group: Counter[tuple[str, str]] = Counter()
         normalized_labels_by_group: Counter[tuple[str, str]] = Counter()
@@ -1964,7 +2027,7 @@ def parse_workbook(
                 known_pair_sections.setdefault(active_section.signature, active_section)
                 group_mapping = dict(active_section.group_mapping)
                 event_mapping = dict(active_section.event_mapping)
-                current_item = None
+                clear_group_context()
                 row_ledger.append(add_row_ledger(
                     sheet_name, pending_group_header["row_number"], pending_group_header["cells"],
                     role="header", status="ignored",
@@ -2007,12 +2070,12 @@ def parse_workbook(
                         "signature": section_header_signature,
                         "mapping": section_group_mapping,
                     }
-                    current_item = None
+                    clear_group_context()
                     continue
 
                 known_event_mapping = known_event_mappings.get(section_header_signature)
                 if section_header_signature == active_section.event_header_signature:
-                    current_item = None
+                    clear_group_context()
                     row_ledger.append(add_row_ledger(
                         sheet_name, row_number, cells,
                         role="header", status="ignored",
@@ -2081,7 +2144,7 @@ def parse_workbook(
                     )
                     group_mapping = dict(active_section.group_mapping)
                     event_mapping = dict(active_section.event_mapping)
-                    current_item = None
+                    clear_group_context()
                     row_ledger.append(add_row_ledger(
                         sheet_name, row_number, cells,
                         role="header", status="ignored",
@@ -2094,12 +2157,19 @@ def parse_workbook(
                     continue
 
             total_mapping = group_mapping if layout_type == "hierarchical_grouped" else event_mapping
-            if _explicit_total_label(_mapped(row, total_mapping, "item_name")):
+            total_label = _mapped(row, total_mapping, "item_name")
+            if _explicit_total_label(total_label):
                 if _has_event_context(row, group_mapping, event_mapping):
                     raise OneCImportError(
                         f"Строка {row_number}: метка итога конфликтует с контекстом события закупки."
                     )
                 current_item = None
+                total_scope = _total_hierarchy_scope(total_label)
+                if layout_type == "hierarchical_grouped":
+                    if total_scope == "subgroup":
+                        hierarchy_context[:] = [node for node in hierarchy_context if node.role == "section"]
+                    elif total_scope != "nomenclature":
+                        hierarchy_context.clear()
                 skipped_row_count += 1
                 row_ledger.append(add_row_ledger(
                     sheet_name, row_number, cells,
@@ -2107,12 +2177,15 @@ def parse_workbook(
                     classification_basis={
                         "rule": "explicit_total_label_without_event_context",
                         "label_field": "item_name",
+                        "closes_hierarchy_scope": total_scope,
+                        "remaining_parent_group_ids": [node.group_id for node in hierarchy_context],
                     },
                 ))
                 continue
 
             unit_conflict = False
             row_group_id: str | None = None
+            event_group_path: list[dict[str, object]] = []
             if layout_type == "hierarchical_grouped":
                 # In grouped reports, group and event headers have independent
                 # meanings. In particular, the same physical column can hold
@@ -2137,17 +2210,75 @@ def parse_workbook(
                     raw_group_code = _cell_value(_mapped(row, group_mapping, "item_code"))
                     if raw_group_code and re.fullmatch(r"[-+]?\d+\.0+", raw_group_code):
                         raw_group_code = raw_group_code.split(".", 1)[0]
+                    marked_group = _nested_group_label(raw_group_name)
+                    if marked_group is not None and marked_group[0] in {"section", "subgroup"}:
+                        if _has_event_context(row, group_mapping, event_mapping):
+                            raise OneCImportError(
+                                f"Строка {row_number}: структурная группа конфликтует с реквизитами события закупки."
+                            )
+                        hierarchy_role, hierarchy_label = marked_group
+                        hierarchy_depth = 0 if hierarchy_role == "section" else 1
+                        parents = [node for node in hierarchy_context if node.depth < hierarchy_depth]
+                        hierarchy_context[:] = parents
+                        group_count += 1
+                        hierarchy_group_id = source_group_id(file_sha256, sheet_name, group_count)
+                        node = _HierarchyNode(
+                            group_number=group_count,
+                            group_id=hierarchy_group_id,
+                            source_row=row_number,
+                            label=hierarchy_label,
+                            role=hierarchy_role,
+                            depth=hierarchy_depth,
+                        )
+                        hierarchy_context.append(node)
+                        current_item = None
+                        row_ledger.append(add_row_ledger(
+                            sheet_name, row_number, cells,
+                            role="group", status="interpreted",
+                            classification_basis={
+                                "rule": "explicit_nested_group_label",
+                                "hierarchy_role": hierarchy_role,
+                                "hierarchy_depth": hierarchy_depth,
+                                "group_path": [parent.to_dict() for parent in (*parents, node)],
+                            },
+                            group_number=group_count,
+                            group_id=hierarchy_group_id,
+                        ))
+                        continue
+
+                    item_label = marked_group[1] if marked_group and marked_group[0] == "nomenclature" else raw_group_name
                     shared_name_price_cell = (
                         group_mapping.get("item_name") is not None
                         and group_mapping.get("item_name") == event_mapping.get("reported_unit_price_gross")
                     )
                     numeric_shared_label = (
                         shared_name_price_cell
-                        and _is_numeric_price_value(_mapped(row, group_mapping, "item_name"))
+                        and _is_numeric_price_value(item_label)
                     )
-                    if (raw_group_name or raw_group_code) and not (numeric_shared_label and not raw_group_code):
-                        raw_group_unit = _cell_value(_mapped(row, group_mapping, "unit")) or ""
-                        name, unit = _split_name_unit(raw_group_name, raw_group_unit, item_name_parse_strategy)
+                    raw_group_unit = _cell_value(_mapped(row, group_mapping, "unit")) or ""
+                    name, unit = _split_name_unit(item_label, raw_group_unit, item_name_parse_strategy)
+                    group_optional = {
+                        field: _cell_value(_mapped(row, group_mapping, field))
+                        for field in ("article", "manufacturer", "characteristic", "supplier_code", "supplier_inn", "vat_rate", "currency", "organization")
+                    }
+                    mapped_identity = bool(
+                        raw_group_code
+                        or unit
+                        or marked_group and marked_group[0] == "nomenclature"
+                        or any(
+                            group_optional.get(field)
+                            for field in ("article", "manufacturer", "characteristic")
+                        )
+                    )
+                    # A legacy grouped section labels this column as
+                    # nomenclature. Keep its established text-only item rows
+                    # when no explicit nested hierarchy is active. Once a
+                    # section/subgroup marker is present, bare text is
+                    # ambiguous and cannot replace the proven item identity.
+                    has_item_identity = bool(raw_group_name or raw_group_code) and bool(
+                        mapped_identity or (raw_group_name and not hierarchy_context)
+                    )
+                    if has_item_identity and not (numeric_shared_label and not raw_group_code):
                         group_count += 1
                         if unit:
                             unit_values.add(unit)
@@ -2155,14 +2286,13 @@ def parse_workbook(
                             if name:
                                 labels_by_group[(_display_repeat_key(name), _display_repeat_key(unit))] += 1
                                 normalized_labels_by_group[(_header_key(name), _header_key(unit))] += 1
-                        group_optional = {
-                            field: _cell_value(_mapped(row, group_mapping, field))
-                            for field in ("article", "manufacturer", "characteristic", "supplier_code", "supplier_inn", "vat_rate", "currency", "organization")
-                        }
                         group_source = {
                             f"group_{field}": _cell_value(_mapped(row, group_mapping, field))
                             for field in FIELD_NAMES if field != "warehouse" and group_mapping.get(field) is not None
                         }
+                        group_id = source_group_id(file_sha256, sheet_name, group_count)
+                        item_depth = max((node.depth for node in hierarchy_context), default=-1) + 1
+                        group_path = tuple(hierarchy_context)
                         current_item = _GroupContext(
                             item_code=raw_group_code,
                             item_name=name,
@@ -2171,20 +2301,40 @@ def parse_workbook(
                             raw_label=raw_group_name,
                             optional_facts=group_optional,
                             source_facts=group_source,
+                            parent_path=group_path,
+                            hierarchy_depth=item_depth,
+                            source_row=row_number,
                         )
-                        row_group_id = source_group_id(file_sha256, sheet_name, group_count)
+                        row_group_id = group_id
+                        item_node = _HierarchyNode(
+                            group_number=group_count,
+                            group_id=group_id,
+                            source_row=row_number,
+                            label=name,
+                            role="nomenclature",
+                            depth=item_depth,
+                        )
                         row_ledger.append(add_row_ledger(
                             sheet_name, row_number, cells,
                             role="group", status="interpreted",
                             classification_basis={
-                                "rule": "group_identity_fields",
+                                "rule": "confirmed_nomenclature_group",
                                 "fields_present": _present_mapped_fields(row, group_mapping, FIELD_NAMES),
+                                "identity_evidence": (
+                                    "explicit_nomenclature_marker"
+                                    if marked_group and marked_group[0] == "nomenclature"
+                                    else "mapped_identity_fields" if mapped_identity
+                                    else "legacy_nomenclature_column_without_nested_context"
+                                ),
+                                "hierarchy_role": "nomenclature",
+                                "hierarchy_depth": item_depth,
+                                "group_path": [parent.to_dict() for parent in (*group_path, item_node)],
                             },
                             group_number=group_count,
                             group_id=row_group_id,
                         ))
                     else:
-                        current_item = None
+                        clear_group_context()
                         skipped_row_count += 1
                         group_signals = _present_mapped_fields(row, group_mapping, FIELD_NAMES)
                         event_signals = _present_mapped_fields(row, event_mapping, EVENT_FIELDS)
@@ -2197,10 +2347,12 @@ def parse_workbook(
                             role="uncertain" if uncertain else "skipped",
                             status="uncertain" if uncertain else "ignored",
                             classification_basis={
-                                "rule": "no_event_evidence_or_group_identity",
+                                "rule": "unconfirmed_group_role_or_identity",
                                 "group_fields_present": group_signals,
                                 "event_fields_present": event_signals,
                                 "unmapped_cell_coordinates": unmapped_coordinates,
+                                "raw_group_label_present": bool(raw_group_name),
+                                "numeric_shared_label": numeric_shared_label,
                             },
                         ))
                     continue
@@ -2225,6 +2377,17 @@ def parse_workbook(
                 group_num: int | None = current_item.group_number
                 raw_group_label = current_item.raw_label
                 row_group_id = source_group_id(file_sha256, sheet_name, group_num)
+                item_node = _HierarchyNode(
+                    group_number=current_item.group_number,
+                    group_id=row_group_id,
+                    source_row=current_item.source_row,
+                    label=current_item.item_name,
+                    role="nomenclature",
+                    depth=current_item.hierarchy_depth,
+                )
+                event_group_path = [
+                    node.to_dict() for node in (*current_item.parent_path, item_node)
+                ]
                 row_optional = {
                     field: _cell_value(_mapped(row, event_mapping, field))
                     for field in ("article", "manufacturer", "characteristic", "supplier_code", "supplier_inn", "vat_rate", "currency", "organization", "document_stable_reference", "document_line_number")
@@ -2293,6 +2456,7 @@ def parse_workbook(
                             raw_label=raw_name,
                             optional_facts=group_optional,
                             source_facts=group_source,
+                            source_row=row_number,
                         )
                         row_group_id = source_group_id(file_sha256, sheet_name, group_count)
                         row_ledger.append(add_row_ledger(
@@ -2306,7 +2470,7 @@ def parse_workbook(
                             group_id=row_group_id,
                         ))
                         continue
-                    current_item = None
+                    clear_group_context()
                     skipped_row_count += 1
                     row_ledger.append(add_row_ledger(
                         sheet_name, row_number, cells,
@@ -2377,7 +2541,7 @@ def parse_workbook(
                     }
                     if event_mapping.get("warehouse") is not None:
                         source_facts["warehouse"] = _warehouse_value(row, event_mapping)
-                    current_item = None
+                    clear_group_context()
 
             if layout_type == "hierarchical_grouped":
                 raw_unit_cell = _cell_value(_mapped(row, event_mapping, "unit")) or ""
@@ -2513,6 +2677,7 @@ def parse_workbook(
                         for field in numeric_fields if event_mapping.get(field) is not None
                     },
                     "uncertainty_codes": uncertainty_codes,
+                    **({"group_path": event_group_path} if event_group_path else {}),
                 },
                 group_number=group_num,
                 group_id=row_group_id,
