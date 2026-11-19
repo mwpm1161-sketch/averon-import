@@ -745,6 +745,7 @@ def _header_scan_limit(sheet) -> int:
 def _detect_header(sheet) -> tuple[int, list[str], dict[str, int | None]]:
     best: tuple[int, int, list[str], dict[str, int | None]] | None = None
     first_complete: tuple[int, list[str], dict[str, int | None]] | None = None
+    first_candidate: tuple[int, int, list[str], dict[str, int | None], int] | None = None
     for row_number, row in enumerate(sheet.iter_rows(min_row=1, max_row=MAX_HEADER_SCAN_ROWS, values_only=True), start=1):
         headers = [str(value).strip() if value is not None else "" for value in row]
         if any(len(value) > MAX_HEADER_LENGTH for value in headers):
@@ -759,11 +760,19 @@ def _detect_header(sheet) -> tuple[int, list[str], dict[str, int | None]]:
         core_fields = present.intersection({"quantity", "reported_unit_price_gross", "amount_gross"})
         context_fields = present.intersection({"document_date", "document_type", "document_reference", "counterparty", "contract"})
         core = "item_name" in present and bool(core_fields)
+        if core and first_candidate is None:
+            first_candidate = (score, row_number, headers, mapping, len(core_fields))
         if "item_name" in present and len(core_fields) >= 2 and context_fields and first_complete is None:
             first_complete = (row_number, headers, mapping)
         if core and (best is None or score > best[0]):
             best = (score, row_number, headers, mapping)
-    if first_complete is not None:
+    if first_candidate is not None and best is not None and first_candidate[1] < best[1]:
+        if first_candidate[4] >= 2:
+            return first_candidate[1], first_candidate[2], first_candidate[3]
+        raise OneCImportError(
+            f"Строка {first_candidate[1]}: найден ранний заголовок с неполным числовым составом перед более полной секцией. Проверьте структуру отчёта."
+        )
+    if first_complete is not None and (best is None or first_complete[0] < best[1]):
         return first_complete
     if best is None:
         raise OneCImportError("Не удалось определить строку заголовков. Настройте сопоставление вручную.")

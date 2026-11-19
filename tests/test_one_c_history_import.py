@@ -1683,6 +1683,89 @@ def test_flat_sections_with_reordered_headers_use_confirmed_section_mapping(tmp_
     assert section_a != section_b_header
 
 
+def test_early_valid_section_is_not_hidden_by_later_complete_header(tmp_path):
+    service = _make_service(tmp_path / "store")
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    sheet.append([
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена с НДС", "Сумма с НДС", "Ставка НДС", "Валюта", "Склад",
+        "Организация", "Комментарий",
+    ])
+    sheet.append([
+        "ITEM-A", "Клапан A", "шт", 2, 100, 200, "20%", "RUB", "Склад A",
+        "Организация A", "Первая секция",
+    ])
+    sheet.append([None] * 11)
+    sheet.append([
+        "Дата документа", "Документ прихода", "Контрагент", "Код номенклатуры",
+        "Наименование", "Количество", "Цена с НДС", "Сумма с НДС",
+    ])
+    sheet.append([
+        datetime(2026, 7, 2), "Поступление №2", "Поставщик B", "ITEM-B",
+        "Клапан B", 1, 50, 50,
+    ])
+    path = tmp_path / "early-section-without-document-context.xlsx"
+    workbook.save(path)
+
+    preview, result = asyncio.run(_import_preview(service, path.read_bytes()))
+
+    assert result["status"] == "succeeded"
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    by_row = {row["source_row"]: row for row in ledger_rows}
+    snapshot = service.repository.read_catalog_snapshot()
+    events = {event.source_row: event for item in snapshot.items for event in item.events}
+    assert sorted(events) == [2, 5]
+    assert preview["header_row"] == 1
+    assert by_row[1]["role"] == by_row[4]["role"] == "header"
+    display_names = {item.item_id: item.display_name for item in snapshot.items}
+    assert display_names[events[2].item_id] == "Клапан A"
+    assert display_names[events[5].item_id] == "Клапан B"
+    assert str(events[2].amount_gross) == "200"
+    assert str(events[5].amount_gross) == "50"
+    first_section = json.loads(by_row[2]["classification_basis_json"])["section_id"]
+    second_section = json.loads(by_row[4]["classification_basis_json"])["section_id"]
+    assert first_section != second_section
+
+
+def test_weak_early_header_before_complete_section_refuses_without_snapshot_loss(tmp_path):
+    service = _make_service(tmp_path / "store")
+    baseline_payload = _flat_xlsx_bytes(tmp_path / "baseline-flat.xlsx")
+    _preview, baseline = asyncio.run(_import_preview(service, baseline_payload))
+    old_snapshot = service.repository.database_path.read_bytes()
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    sheet.append(["Наименование", "Количество"])
+    sheet.append(["Ранняя секция", 2])
+    sheet.append([None] * 8)
+    sheet.append([
+        "Дата документа", "Документ прихода", "Контрагент", "Код номенклатуры",
+        "Наименование", "Количество", "Цена с НДС", "Сумма с НДС",
+    ])
+    sheet.append([
+        datetime(2026, 7, 2), "Поступление №2", "Поставщик B", "ITEM-B",
+        "Клапан B", 1, 50, 50,
+    ])
+    path = tmp_path / "weak-early-header-before-complete-section.xlsx"
+    workbook.save(path)
+
+    preview = asyncio.run(service.create_preview(_upload(path.read_bytes())))
+    assert preview["mapping_required"] is True
+    request = ImportMappingRequest(
+        preview_id=preview["preview_id"], sheet_name=preview["sheet_name"],
+        header_row=preview["header_row"], layout_type=preview["layout_type"],
+        field_mapping=preview["field_mapping"],
+        item_name_parse_strategy=preview["item_name_parse_strategy"],
+    )
+    with pytest.raises(OneCImportError):
+        asyncio.run(service.import_confirmed(request))
+
+    assert service.repository.database_path.read_bytes() == old_snapshot
+    assert service.repository.active_metadata()["sha256"] == baseline["active_import"]["sha256"]
+
+
 def test_two_level_sections_with_reordered_headers_keep_section_mappings(tmp_path):
     service = _make_service(tmp_path / "store")
     workbook = Workbook()
