@@ -2722,6 +2722,103 @@ def test_cancellation_is_kept_as_source_history_but_not_as_purchase_price(tmp_pa
     assert result.candidates[0].price is None
 
 
+@pytest.mark.parametrize(
+    ("storno_title", "quantity", "amount", "expected_operation"),
+    [
+        (
+            "Поступление товаров и услуг (сторно) №77", 2, 20,
+            ("cancellation", "confirmed", "document_type_and_reference_agree"),
+        ),
+        (
+            "Поступление товаров и услуг (отмена) №77", 2, 20,
+            ("cancellation", "confirmed", "document_type_and_reference_agree"),
+        ),
+        (
+            "Поступление товаров и услуг (возврат) №77", -2, -20,
+            ("return", "confirmed", "return_document_and_negative_source_value"),
+        ),
+    ],
+)
+def test_receipt_title_with_embedded_nonreceipt_marker_is_not_purchase(
+    tmp_path, storno_title, quantity, amount, expected_operation,
+):
+    service = _make_service(tmp_path / "service")
+    payload = _xlsx_bytes(
+        tmp_path / "embedded-storno.xlsx",
+        headers=_operation_import_headers(),
+        rows=[[
+            "OP-1", "Клапан М-500", "шт", quantity, 10, amount, datetime(2026, 8, 1),
+            storno_title, storno_title, "Поставщик", "ART-OP-1",
+        ]],
+    )
+    asyncio.run(_import_preview(service, payload))
+
+    snapshot = service.repository.read_catalog_snapshot()
+    assert snapshot is not None
+    event = snapshot.items[0].events[0]
+    assert event.document_type == storno_title
+    assert event.document_reference == storno_title
+    assert (event.quantity, event.reported_unit_price_gross, event.amount_gross) == (
+        Decimal(quantity), Decimal("10"), Decimal(amount),
+    )
+    assert (event.operation_kind, event.operation_status, event.operation_basis) == expected_operation
+    assert event.operation_kind != "receipt"
+    assert event.effective_unit_price_gross is None
+    assert event.price_usable is False
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    ledger = next(row for row in ledger_rows if row["source_row"] == event.source_row)
+    ledger_basis = json.loads(ledger["classification_basis_json"])
+    assert ledger_basis["operation_kind"] == event.operation_kind
+    assert ledger_basis["operation_basis"] == event.operation_basis
+
+    result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert result.outcome == HistoryMatchOutcome.REVIEW
+    assert result.selected_offer is None
+    assert result.candidates[0].price is None
+
+
+def test_later_embedded_storno_blocks_earlier_receipt_without_losing_source_rows(tmp_path):
+    service = _make_service(tmp_path / "service")
+    storno_title = "Поступление товаров и услуг (сторно) №77"
+    payload = _xlsx_bytes(
+        tmp_path / "receipt-then-embedded-storno.xlsx",
+        headers=_operation_import_headers(),
+        rows=[
+            ["OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 7, 1), "Поступление товаров и услуг", "Поступление товаров и услуг №77", "Поставщик", "ART-OP-1"],
+            ["OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 9, 1), storno_title, storno_title, "Поставщик", "ART-OP-1"],
+        ],
+    )
+    asyncio.run(_import_preview(service, payload))
+
+    snapshot = service.repository.read_catalog_snapshot()
+    assert snapshot is not None
+    item = snapshot.items[0]
+    assert len(item.events) == 2
+    receipt = next(event for event in item.events if event.source_row == 2)
+    storno = next(event for event in item.events if event.source_row == 3)
+    assert receipt.operation_kind == "receipt"
+    assert storno.document_type == storno_title
+    assert storno.document_reference == storno_title
+    assert (storno.quantity, storno.reported_unit_price_gross, storno.amount_gross) == (
+        Decimal("2"), Decimal("10"), Decimal("20"),
+    )
+    assert storno.operation_kind != "receipt"
+    assert storno.effective_unit_price_gross is None
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    storno_ledger = next(row for row in ledger_rows if row["source_row"] == 3)
+    ledger_basis = json.loads(storno_ledger["classification_basis_json"])
+    assert storno_ledger["event_id"] == storno.event_id
+    assert ledger_basis["operation_kind"] == storno.operation_kind
+    assert ledger_basis["operation_basis"] == storno.operation_basis
+
+    result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert result.outcome == HistoryMatchOutcome.REVIEW
+    assert result.selected_offer is None
+    assert result.candidates[0].price is None
+    assert result.candidates[0].data_provenance["latest_event_id"] == storno.event_id
+    assert result.candidates[0].data_provenance["price_suppressed_by_later_event"] is True
+
+
 def test_repeated_source_operation_rows_are_preserved_and_reimport_is_idempotent(tmp_path):
     service = _make_service(tmp_path / "service")
     payload = _xlsx_bytes(

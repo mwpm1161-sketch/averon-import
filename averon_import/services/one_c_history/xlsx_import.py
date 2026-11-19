@@ -1746,15 +1746,17 @@ def _document_type_value(explicit_value: object | None, document_reference: str)
 def _operation_kind_from_document(value: object | None) -> str | None:
     normalized = unicodedata.normalize("NFKC", _cell_value(value) or "")
     normalized = normalized.casefold().replace("ё", "е").strip()
+    non_receipt_kinds = set()
+    if any(marker in normalized for marker in ("сторно", "сторнир", "отмен", "аннулир")):
+        non_receipt_kinds.add("cancellation")
+    if "возврат" in normalized:
+        non_receipt_kinds.add("return")
+    if len(non_receipt_kinds) > 1:
+        return None
+    if non_receipt_kinds:
+        return next(iter(non_receipt_kinds))
     markers = (
-        ("поступление товаров и услуг отменено", "cancellation"),
-        ("отменено поступление товаров и услуг", "cancellation"),
-        ("аннулирование поступления", "cancellation"),
-        ("отмена поступления", "cancellation"),
-        ("сторно поступления", "cancellation"),
         ("корректировка поступления", "adjustment"),
-        ("возврат товаров поставщику", "return"),
-        ("возврат поставщику", "return"),
         ("поступление товаров и услуг", "receipt"),
         ("авансовый отчет", "advance_report"),
     )
