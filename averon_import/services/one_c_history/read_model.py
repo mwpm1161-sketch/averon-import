@@ -43,6 +43,10 @@ class OneCHistoryEvent:
     provenance_valid: bool = True
     numeric_values_valid: bool = True
     warehouse: str = ""
+    operation_kind: str = ""
+    operation_status: str = ""
+    operation_basis: str = ""
+    document_reference: str = ""
 
 
 @dataclass(frozen=True, slots=True)

@@ -23,7 +23,8 @@ from averon_import.core.unit_normalization import normalize_unit_family
 from averon_import.services.one_c_history.models import FIELD_NAMES
 
 
-PARSER_VERSION = 9
+OPERATION_CLASSIFICATION_PARSER_VERSION = 10
+PARSER_VERSION = OPERATION_CLASSIFICATION_PARSER_VERSION
 SUPPORTED_PROFILE_PARSER_VERSIONS = frozenset(range(1, PARSER_VERSION + 1))
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_ZIP_MEMBERS = 1500
@@ -120,6 +121,9 @@ class ParsedEvent:
     price_usable: bool
     optional_facts: dict[str, str | None]
     source_facts: dict[str, str | None]
+    operation_kind: str = ""
+    operation_status: str = ""
+    operation_basis: str = ""
 
 
 @dataclass(frozen=True)
@@ -1727,11 +1731,81 @@ def _document_type_value(explicit_value: object | None, document_reference: str)
         "поступление товаров и услуг",
         "авансовый отчет",
         "корректировка поступления",
+        "возврат товаров поставщику",
+        "возврат поставщику",
+        "отмена поступления",
+        "сторно поступления",
+        "аннулирование поступления",
     )
     for prefix in known_prefixes:
         if normalized.startswith(prefix):
             return prefix[0].upper() + prefix[1:]
     return ""
+
+
+def _operation_kind_from_document(value: object | None) -> str | None:
+    normalized = unicodedata.normalize("NFKC", _cell_value(value) or "")
+    normalized = normalized.casefold().replace("ё", "е").strip()
+    markers = (
+        ("поступление товаров и услуг отменено", "cancellation"),
+        ("отменено поступление товаров и услуг", "cancellation"),
+        ("аннулирование поступления", "cancellation"),
+        ("отмена поступления", "cancellation"),
+        ("сторно поступления", "cancellation"),
+        ("корректировка поступления", "adjustment"),
+        ("возврат товаров поставщику", "return"),
+        ("возврат поставщику", "return"),
+        ("поступление товаров и услуг", "receipt"),
+        ("авансовый отчет", "advance_report"),
+    )
+    return next((kind for prefix, kind in markers if normalized.startswith(prefix)), None)
+
+
+def _classify_purchase_operation(
+    explicit_document_type: object | None,
+    document_reference: str,
+    *,
+    quantity: Decimal | None,
+    reported_price: Decimal | None,
+    amount: Decimal | None,
+) -> tuple[str, str, str]:
+    """Classify only known source document labels; leave conflicting economics for review."""
+    explicit_kind = _operation_kind_from_document(explicit_document_type)
+    reference_kind = _operation_kind_from_document(document_reference)
+    explicit_text = _cell_value(explicit_document_type)
+    if explicit_text and explicit_kind is None and reference_kind is not None:
+        return "unknown", "uncertain", "unrecognized_explicit_document_type"
+    if explicit_kind and reference_kind and explicit_kind != reference_kind:
+        return "unknown", "uncertain", "document_type_reference_conflict"
+
+    kind = explicit_kind or reference_kind
+    if kind is None:
+        return "unknown", "uncertain", "unrecognized_document_operation"
+    if explicit_kind and reference_kind:
+        document_basis = "document_type_and_reference_agree"
+    elif explicit_kind:
+        document_basis = "explicit_document_type"
+    else:
+        document_basis = "document_reference"
+
+    if kind in {"receipt", "advance_report"}:
+        if any(value is not None and value < 0 for value in (quantity, reported_price, amount)):
+            return "unknown", "uncertain", "purchase_document_negative_financial_sign"
+        return kind, "confirmed", document_basis
+    if kind == "return":
+        economic_signs = [value for value in (quantity, amount) if value is not None]
+        if any(value > 0 for value in economic_signs) and any(value < 0 for value in economic_signs):
+            return "unknown", "uncertain", "return_quantity_amount_sign_conflict"
+        if not any(value < 0 for value in economic_signs):
+            return "unknown", "uncertain", "return_without_negative_quantity_or_amount"
+        if reported_price is not None and reported_price < 0:
+            return "unknown", "uncertain", "return_reported_price_sign_conflict"
+        return "return", "confirmed", "return_document_and_negative_source_value"
+    if kind == "adjustment":
+        return "adjustment", "review_required", "recognized_correction_price_impact_unresolved"
+    if kind == "cancellation":
+        return "cancellation", "confirmed", document_basis
+    return "unknown", "uncertain", "unrecognized_document_operation"
 
 
 def _mapped(row: tuple, mapping: dict[str, int | None], field: str) -> object | None:
@@ -1952,6 +2026,7 @@ def parse_workbook(
         type_counts: Counter[str] = Counter()
         event_dates: list[str] = []
         invalid_numeric_event_count = 0
+        operation_review_rows: list[int] = []
         unit_conflict_count = 0
         unit_conflict_rows: list[int] = []
         group_count = 0
@@ -2618,12 +2693,38 @@ def parse_workbook(
             quantity = numeric_values["quantity"]
             reported_price = numeric_values["reported_unit_price_gross"]
             amount = numeric_values["amount_gross"]
-            effective_price = (
-                None if invalid_numeric_fields
-                else _effective_unit_price(amount, quantity, reported_price)
-            )
             document_reference = _cell_value(_mapped(row, event_mapping, "document_reference")) or ""
-            document_type = _document_type_value(_mapped(row, event_mapping, "document_type"), document_reference)
+            explicit_document_type = _mapped(row, event_mapping, "document_type")
+            document_type = _document_type_value(explicit_document_type, document_reference)
+            operation_kind, operation_status, operation_basis = _classify_purchase_operation(
+                explicit_document_type,
+                document_reference,
+                quantity=quantity,
+                reported_price=reported_price,
+                amount=amount,
+            )
+            source_facts.update({
+                "operation_kind": operation_kind,
+                "operation_status": operation_status,
+                "operation_basis": operation_basis,
+            })
+            if operation_status != "confirmed" and len(operation_review_rows) < MAX_WARNING_EXAMPLES:
+                operation_review_rows.append(row_number)
+            preserve_unclassified_arithmetic = (
+                operation_kind == "unknown"
+                and operation_status == "uncertain"
+                and operation_basis == "unrecognized_document_operation"
+                and not any(value is not None and value < 0 for value in (quantity, reported_price, amount))
+            )
+            may_calculate_price = operation_kind in {"receipt", "advance_report"} and operation_status == "confirmed"
+            # Keep the legacy exact amount/quantity arithmetic for an otherwise
+            # unclassified row, but its operation status keeps it out of offers.
+            may_calculate_price = may_calculate_price or preserve_unclassified_arithmetic
+            effective_price = (
+                _effective_unit_price(amount, quantity, reported_price)
+                if not invalid_numeric_fields and may_calculate_price
+                else None
+            )
             date_value = _date_value(_mapped(row, event_mapping, "document_date"))
             if date_value:
                 event_dates.append(date_value)
@@ -2652,6 +2753,9 @@ def parse_workbook(
                 price_usable=effective_price is not None and not invalid_numeric_fields and not unit_conflict,
                 optional_facts=optional,
                 source_facts=source_facts,
+                operation_kind=operation_kind,
+                operation_status=operation_status,
+                operation_basis=operation_basis,
             )
             events.append(parsed_event)
             uncertainty_codes = []
@@ -2661,6 +2765,10 @@ def parse_workbook(
                 uncertainty_codes.append("group_event_unit_conflict")
             if not name:
                 uncertainty_codes.append("item_identity_missing")
+            if operation_status == "uncertain":
+                uncertainty_codes.append("operation_type_uncertain")
+            elif operation_status == "review_required":
+                uncertainty_codes.append("operation_price_impact_unresolved")
             row_ledger.append(add_row_ledger(
                 sheet_name, row_number, cells,
                 role="event",
@@ -2676,6 +2784,9 @@ def parse_workbook(
                         field: numeric_status[field]
                         for field in numeric_fields if event_mapping.get(field) is not None
                     },
+                    "operation_kind": operation_kind,
+                    "operation_status": operation_status,
+                    "operation_basis": operation_basis,
                     "uncertainty_codes": uncertainty_codes,
                     **({"group_path": event_group_path} if event_group_path else {}),
                 },
@@ -2705,6 +2816,14 @@ def parse_workbook(
             warnings.append({"code": "events_without_supplier", "count": supplier_missing_count, "message": "Часть событий не содержит контрагента; такие события сохраняются."})
         if unusable_price_count:
             warnings.append({"code": "events_without_usable_price", "count": unusable_price_count, "message": "События без цены или суммы сохраняются без пригодной цены."})
+        operation_review_count = sum(event.operation_status != "confirmed" for event in events)
+        if operation_review_count:
+            warnings.append({
+                "code": "operations_requiring_review",
+                "count": operation_review_count,
+                "source_rows": operation_review_rows,
+                "message": "Тип операции не подтверждён или её влияние на историческую цену не установлено. Исходные значения сохранены; безопасное сопоставление запрещено.",
+            })
         if invalid_numeric_event_count:
             warnings.append({
                 "code": "events_with_invalid_numeric_values",

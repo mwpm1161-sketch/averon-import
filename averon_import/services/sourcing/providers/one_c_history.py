@@ -219,6 +219,18 @@ def _history_price_source_eligible(event: OneCHistoryEvent) -> bool:
     quantity = event.quantity
     price = event.effective_unit_price_gross
     document_type = unicodedata.normalize("NFKC", event.document_type).casefold().replace("ё", "е").strip()
+    operation_metadata_present = any((event.operation_kind, event.operation_status, event.operation_basis))
+    if operation_metadata_present:
+        operation_confirmed = (
+            event.operation_status == "confirmed"
+            and event.operation_kind in {"receipt", "advance_report"}
+            and event.operation_basis in {
+                "document_type_and_reference_agree", "explicit_document_type", "document_reference",
+            }
+        )
+    else:
+        # Snapshots produced before operation classification retain their established contract.
+        operation_confirmed = document_type in _SAFE_PRICE_DOCUMENT_TYPES
     return bool(
         event.provenance_valid
         and event.numeric_values_valid
@@ -230,6 +242,7 @@ def _history_price_source_eligible(event: OneCHistoryEvent) -> bool:
         and price.is_finite()
         and price > 0
         and document_type in _SAFE_PRICE_DOCUMENT_TYPES
+        and operation_confirmed
     )
 
 
@@ -947,11 +960,16 @@ class OneCHistoryProvider:
         raw_unit = event.raw_unit if event is not None else (variant.raw_unit or item.raw_unit)
         unit_family = normalize_unit_family(raw_unit)
         selected_price = event.effective_unit_price_gross if event is not None else None
+        later_event_requires_review = _later_event_requires_review(item.events, event)
+        event_operation_confirmed = event is None or _history_price_source_eligible(event)
         offer_price = (
             selected_price
-            if selected_price is None or (selected_price.is_finite() and selected_price >= 0)
+            if not later_event_requires_review
+            and event_operation_confirmed
+            and (selected_price is None or (selected_price.is_finite() and selected_price >= 0))
             else None
         )
+        latest_event = max(item.events, key=_event_sort_key, default=None)
         source_currency = event.currency if event is not None else None
         currency, currency_basis = _effective_history_currency(source_currency)
         counterparty, counterparty_truncated = _bounded_display_text(
@@ -971,6 +989,9 @@ class OneCHistoryProvider:
             "selected_event_id": event.event_id if event is not None else None,
             "purchase_date": event.document_date if event is not None else None,
             "document_type": event.document_type if event is not None else "",
+            "operation_kind": event.operation_kind if event is not None else "",
+            "operation_status": event.operation_status if event is not None else "",
+            "operation_basis": event.operation_basis if event is not None else "",
             "counterparty": counterparty,
             "warehouse": warehouse,
             "purchased_quantity": event.quantity if event is not None else None,
@@ -978,7 +999,13 @@ class OneCHistoryProvider:
             "reported_unit_price_gross": event.reported_unit_price_gross if event is not None else None,
             "effective_unit_price_gross": selected_price,
             "offer_price_suppressed": selected_price is not None and offer_price is None,
-            "later_event_requires_review": _later_event_requires_review(item.events, event),
+            "later_event_requires_review": later_event_requires_review,
+            "latest_event_id": latest_event.event_id if latest_event is not None else None,
+            "latest_event_source_row": latest_event.source_row if latest_event is not None else None,
+            "latest_operation_kind": latest_event.operation_kind if latest_event is not None else "",
+            "latest_operation_status": latest_event.operation_status if latest_event is not None else "",
+            "latest_operation_basis": latest_event.operation_basis if latest_event is not None else "",
+            "price_suppressed_by_later_event": later_event_requires_review,
             "currency_basis": currency_basis,
             "unit_family": unit_family,
         }

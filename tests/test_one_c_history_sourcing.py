@@ -62,7 +62,36 @@ def _event(
     warehouse="",
     currency=None,
     group_number=1,
+    operation_kind=None,
+    operation_status=None,
+    operation_basis=None,
 ):
+    normalized_type = document_type.casefold().replace("ё", "е")
+    if operation_kind is None:
+        if normalized_type.startswith("поступление товаров и услуг"):
+            operation_kind = "receipt"
+        elif normalized_type.startswith("авансовый отчет"):
+            operation_kind = "advance_report"
+        elif normalized_type.startswith("корректировка поступления"):
+            operation_kind = "adjustment"
+        elif normalized_type.startswith(("возврат товаров поставщику", "возврат поставщику")):
+            operation_kind = "return"
+        elif normalized_type.startswith(("отмена поступления", "сторно поступления", "аннулирование поступления")):
+            operation_kind = "cancellation"
+        else:
+            operation_kind = "unknown"
+    if operation_status is None:
+        operation_status = (
+            "review_required" if operation_kind == "adjustment"
+            else "uncertain" if operation_kind == "unknown"
+            else "confirmed"
+        )
+    if operation_basis is None:
+        operation_basis = (
+            "recognized_correction_price_impact_unresolved" if operation_kind == "adjustment"
+            else "unrecognized_document_operation" if operation_kind == "unknown"
+            else "explicit_document_type"
+        )
     return ParsedEvent(
         item_key=item_id,
         item_code=item_code,
@@ -89,7 +118,14 @@ def _event(
             "currency": currency,
             **({"warehouse": warehouse} if warehouse != "__omit__" else {}),
         },
-        source_facts={},
+        source_facts={
+            "operation_kind": operation_kind,
+            "operation_status": operation_status,
+            "operation_basis": operation_basis,
+        },
+        operation_kind=operation_kind,
+        operation_status=operation_status,
+        operation_basis=operation_basis,
     )
 
 
@@ -278,9 +314,10 @@ def test_unusable_newest_event_does_not_replace_latest_usable_price(tmp_path):
 
     offer = provider.search(_intent())[0]
 
-    assert offer.price == Decimal("10.5")
+    assert offer.price is None
     assert offer.data_provenance["purchase_date"] == "2026-07-01"
     assert offer.data_provenance["selected_event_id"].endswith(":2")
+    assert offer.data_provenance["price_suppressed_by_later_event"] is True
 
 
 def test_later_unpriced_correction_requires_review_for_older_confirmed_price(tmp_path):
@@ -304,7 +341,7 @@ def test_later_unpriced_correction_requires_review_for_older_confirmed_price(tmp
     assert result.selected_offer is None
     assert result.reason_code == "history_requires_review"
     assert len(result.candidates) == 1
-    assert result.candidates[0].price == Decimal("10.5")
+    assert result.candidates[0].price is None
     assert result.candidates[0].data_provenance["selected_event_id"].endswith(":2")
     assert result.candidates[0].data_provenance["later_event_requires_review"] is True
 
@@ -389,7 +426,7 @@ def test_negative_quantity_return_is_selected_for_diagnostics_but_never_safe(tmp
 
     assert result.outcome == HistoryMatchOutcome.REVIEW
     assert result.selected_offer is None
-    assert result.candidates[0].price == Decimal("10")
+    assert result.candidates[0].price is None
     assert result.candidates[0].data_provenance["selected_event_id"].endswith(":3")
     assert result.candidates[0].data_provenance["purchased_quantity"] == Decimal("-2")
 
@@ -469,7 +506,7 @@ def test_nonfinite_history_price_is_rejected_by_read_model_and_requires_review(t
 
     assert result.outcome == HistoryMatchOutcome.REVIEW
     assert result.selected_offer is None
-    assert result.candidates[0].price == Decimal("10")
+    assert result.candidates[0].price is None
     assert result.candidates[0].data_provenance["selected_event_id"].endswith(":2")
     assert result.candidates[0].data_provenance["later_event_requires_review"] is True
 

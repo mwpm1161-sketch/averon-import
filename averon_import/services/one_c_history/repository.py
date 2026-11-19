@@ -32,6 +32,7 @@ from averon_import.services.one_c_history.xlsx_import import (
     MAX_EXCEL_ROWS,
     MAX_HEADER_SCAN_ROWS,
     MAX_ROWS,
+    OPERATION_CLASSIFICATION_PARSER_VERSION,
     PARSER_VERSION,
     ROW_EVIDENCE_FORMAT,
     ROW_LEDGER_VERSION,
@@ -964,7 +965,8 @@ class OneCHistoryRepository:
                     "SELECT event_id,item_id,item_code,item_name,document_date,document_type,counterparty,"
                     "quantity_decimal,reported_unit_price_gross_decimal,"
                     "effective_unit_price_gross_decimal,amount_gross_decimal,price_usable,"
-                    "price_basis,raw_unit,unit_family,source_row,optional_facts_json,source_facts_json "
+                    "price_basis,raw_unit,unit_family,source_row,parser_version,document_reference,"
+                    "optional_facts_json,source_facts_json "
                     "FROM purchase_events ORDER BY item_id,document_date DESC,source_row DESC,event_id DESC"
                 ).fetchall()
 
@@ -1097,7 +1099,10 @@ class OneCHistoryRepository:
                         code_consistent = False
                     if not event_name:
                         payload["integrity_conflicts"].add("missing_variant_provenance")
-                    string_fields = ("event_id", "document_date", "document_type", "counterparty", "price_basis", "raw_unit", "unit_family")
+                    string_fields = (
+                        "event_id", "document_date", "document_type", "document_reference", "counterparty",
+                        "price_basis", "raw_unit", "unit_family",
+                    )
                     text_pairs = {field: self._source_text(row[field]) for field in string_fields}
                     numeric_pairs = [self._decimal(row[field]) for field in (
                         "quantity_decimal", "reported_unit_price_gross_decimal",
@@ -1105,6 +1110,53 @@ class OneCHistoryRepository:
                     )]
                     optional_facts, optional_valid = self._json_object(row["optional_facts_json"])
                     source_facts, source_facts_valid = self._json_object(row["source_facts_json"])
+                    operation_kind = ""
+                    operation_status = ""
+                    operation_basis = ""
+                    operation_keys = ("operation_kind", "operation_status", "operation_basis")
+                    operation_metadata_present = any(key in source_facts for key in operation_keys)
+                    operation_metadata_valid = True
+                    try:
+                        event_parser_version = int(row["parser_version"])
+                    except (TypeError, ValueError, OverflowError):
+                        event_parser_version = 0
+                        operation_metadata_valid = False
+                    if event_parser_version >= OPERATION_CLASSIFICATION_PARSER_VERSION and not operation_metadata_present:
+                        operation_metadata_valid = False
+                        operation_kind = "unknown"
+                        operation_status = "uncertain"
+                        operation_basis = "malformed_operation_provenance"
+                    if operation_metadata_present:
+                        operation_kind_value = source_facts.get("operation_kind")
+                        operation_status_value = source_facts.get("operation_status")
+                        operation_basis_value = source_facts.get("operation_basis")
+                        allowed_operation_kinds = {
+                            "receipt", "advance_report", "return", "adjustment", "cancellation", "unknown",
+                        }
+                        allowed_operation_statuses = {"confirmed", "review_required", "uncertain"}
+                        allowed_operation_bases = {
+                            "document_type_and_reference_agree", "explicit_document_type", "document_reference",
+                            "document_type_reference_conflict", "unrecognized_explicit_document_type",
+                            "unrecognized_document_operation",
+                            "purchase_document_negative_financial_sign", "return_quantity_amount_sign_conflict",
+                            "return_without_negative_quantity_or_amount", "return_reported_price_sign_conflict",
+                            "return_document_and_negative_source_value",
+                            "recognized_correction_price_impact_unresolved",
+                        }
+                        operation_metadata_valid = (
+                            isinstance(operation_kind_value, str) and operation_kind_value in allowed_operation_kinds
+                            and isinstance(operation_status_value, str) and operation_status_value in allowed_operation_statuses
+                            and isinstance(operation_basis_value, str) and operation_basis_value in allowed_operation_bases
+                        )
+                        if operation_metadata_valid:
+                            operation_kind = operation_kind_value
+                            operation_status = operation_status_value
+                            operation_basis = operation_basis_value
+                        else:
+                            # Malformed new provenance must never fall through to legacy price eligibility.
+                            operation_kind = "unknown"
+                            operation_status = "uncertain"
+                            operation_basis = "malformed_operation_provenance"
                     numeric_statuses = [
                         source_facts.get(f"{field}_parse_status")
                         for field in ("quantity", "reported_unit_price_gross", "amount_gross")
@@ -1154,7 +1206,8 @@ class OneCHistoryRepository:
                     event_valid = (
                         item_valid and event_code_valid and event_name_valid and bool(event_name)
                         and code_consistent and source_row_valid and optional_valid and currency_valid
-                        and event_facts_valid and all(pair[1] for pair in text_pairs.values())
+                        and event_facts_valid and operation_metadata_valid
+                        and all(pair[1] for pair in text_pairs.values())
                     )
                     event_id = text_pairs["event_id"][0]
                     if not event_id:
@@ -1188,6 +1241,10 @@ class OneCHistoryRepository:
                         provenance_valid=event_valid,
                         numeric_values_valid=numeric_values_valid,
                         warehouse=warehouse,
+                        operation_kind=operation_kind,
+                        operation_status=operation_status,
+                        operation_basis=operation_basis,
+                        document_reference=text_pairs["document_reference"][0],
                     ))
 
                 expected_items = metadata.get("item_count")
@@ -1482,7 +1539,14 @@ class OneCHistoryRepository:
                             event.amount_gross, int(event.price_usable), "gross_including_vat",
                             parsed.sheet_name, event.source_row, PARSER_VERSION,
                             json.dumps(event.optional_facts, ensure_ascii=False, separators=(",", ":")),
-                            json.dumps(event.source_facts, ensure_ascii=False, separators=(",", ":")),
+                            json.dumps({
+                                **event.source_facts,
+                                **({
+                                    "operation_kind": event.operation_kind,
+                                    "operation_status": event.operation_status,
+                                    "operation_basis": event.operation_basis,
+                                } if event.operation_kind or event.operation_status or event.operation_basis else {}),
+                            }, ensure_ascii=False, separators=(",", ":")),
                         ) for event in parsed.events],
                     )
                     group_sources: dict[int, ParsedSourceRow] = {}

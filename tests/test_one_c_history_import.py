@@ -990,7 +990,7 @@ def test_manual_duplicate_header_mapping_is_saved_and_reused_only_as_parser_v5_p
         assert imported["status"] == "succeeded"
         profile_id = imported["profile_id"]
         profile = service.repository.profile(profile_id)
-        assert profile is not None and profile.parser_version == 9
+        assert profile is not None and profile.parser_version == 10
 
         reused = await service.create_preview(_upload(payload), profile_id=profile_id)
         assert reused["mapping_required"] is False
@@ -1046,7 +1046,7 @@ def test_grouped_single_header_duplicate_event_price_needs_no_group_price_mappin
         ))
         assert imported["status"] == "succeeded"
         profile = service.repository.profile(imported["profile_id"])
-        assert profile is not None and profile.parser_version == 9
+        assert profile is not None and profile.parser_version == 10
 
         reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
         assert reused["mapping_required"] is False
@@ -1106,7 +1106,7 @@ def test_two_level_tdsheet_duplicate_price_headers_map_only_active_role(tmp_path
         ))
         assert imported["status"] == "succeeded"
         profile = service.repository.profile(imported["profile_id"])
-        assert profile is not None and profile.parser_version == 9
+        assert profile is not None and profile.parser_version == 10
 
         reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
         assert reused["mapping_required"] is False
@@ -1356,6 +1356,7 @@ def test_grouped_row_ledger_covers_groups_events_gaps_totals_and_uncertainty(tmp
     assert by_row[7]["status"] == "uncertain"
     assert json.loads(by_row[7]["classification_basis_json"])["uncertainty_codes"] == [
         "invalid_or_ambiguous_numeric_value",
+        "operation_type_uncertain",
     ]
     assert by_row[3]["group_id"] == by_row[2]["group_id"]
     assert by_row[7]["group_id"] == by_row[6]["group_id"]
@@ -2430,11 +2431,11 @@ def test_decimal_parser_preserves_numeric_cell_and_decimal_inputs():
 
 
 def test_numeric_parser_version_keeps_existing_mapping_profiles_supported():
-    assert xlsx_import.PARSER_VERSION == 9
-    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9})
+    assert xlsx_import.PARSER_VERSION == 10
+    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
 
 
-def test_import_preserves_negative_source_amount_and_derived_price(tmp_path):
+def test_import_preserves_negative_correction_facts_without_a_purchase_price(tmp_path):
     headers = [
         "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
         "Цена с НДС", "Сумма с НДС", "Дата документа", "Документ прихода",
@@ -2456,9 +2457,298 @@ def test_import_preserves_negative_source_amount_and_derived_price(tmp_path):
     assert event.quantity == "2"
     assert event.reported_unit_price_gross == "-10"
     assert event.amount_gross == "-20"
-    assert event.effective_unit_price_gross == "-10"
+    assert event.effective_unit_price_gross is None
+    assert event.price_usable is False
     assert event.source_facts["amount_gross"] == "-20"
     assert event.source_facts["amount_gross_parse_status"] == "valid"
+    assert event.operation_kind == "adjustment"
+    assert event.operation_status == "review_required"
+    assert event.operation_basis == "recognized_correction_price_impact_unresolved"
+
+
+def _operation_import_headers():
+    return [
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена с НДС", "Сумма с НДС", "Дата документа", "Тип документа",
+        "Документ", "Контрагент", "Артикул",
+    ]
+
+
+def _operation_intent():
+    return ProductIntent(
+        source_row_id="operation-classification-regression",
+        source_text="Клапан М-500",
+        normalized_name="Клапан М-500",
+        article="ART-OP-1",
+        unit="шт",
+        model="",
+        required_attributes={},
+        search_queries=[],
+    )
+
+
+def test_confirmed_receipt_retains_operation_evidence_and_can_be_safe(tmp_path):
+    service = _make_service(tmp_path / "service")
+    payload = _xlsx_bytes(
+        tmp_path / "receipt.xlsx",
+        headers=_operation_import_headers(),
+        rows=[[
+            "OP-1", "Клапан М-500", "шт", 2, 9, 20, datetime(2026, 8, 1),
+            "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1",
+        ]],
+    )
+
+    _preview, activation = asyncio.run(_import_preview(service, payload))
+
+    assert activation["status"] == "succeeded"
+    snapshot = service.repository.read_catalog_snapshot()
+    assert snapshot is not None
+    event = snapshot.items[0].events[0]
+    assert (event.quantity, event.reported_unit_price_gross, event.amount_gross) == (
+        Decimal("2"), Decimal("9"), Decimal("20"),
+    )
+    assert event.effective_unit_price_gross == Decimal("10")
+    assert event.document_reference == "Поступление товаров и услуг №1"
+    assert (event.operation_kind, event.operation_status, event.operation_basis) == (
+        "receipt", "confirmed", "document_type_and_reference_agree",
+    )
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    event_ledger = next(row for row in ledger_rows if row["source_row"] == event.source_row)
+    basis = json.loads(event_ledger["classification_basis_json"])
+    assert basis["operation_kind"] == "receipt"
+    assert basis["operation_status"] == "confirmed"
+    assert basis["operation_basis"] == "document_type_and_reference_agree"
+
+    result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert result.outcome == HistoryMatchOutcome.SAFE_MATCH
+    assert result.selected_offer is not None
+    assert result.selected_offer.price == Decimal("10")
+
+
+@pytest.mark.parametrize(
+    ("stored_parser_version", "expected_outcome"),
+    [(9, HistoryMatchOutcome.SAFE_MATCH), (10, HistoryMatchOutcome.REVIEW)],
+)
+def test_operation_metadata_absence_is_legacy_only_for_pre_p31_snapshots(
+    tmp_path, stored_parser_version, expected_outcome,
+):
+    service = _make_service(tmp_path / str(stored_parser_version))
+    payload = _xlsx_bytes(
+        tmp_path / f"operation-metadata-{stored_parser_version}.xlsx",
+        headers=_operation_import_headers(),
+        rows=[[
+            "OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 8, 1),
+            "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1",
+        ]],
+    )
+    asyncio.run(_import_preview(service, payload))
+    with sqlite3.connect(service.repository.database_path) as connection:
+        row = connection.execute(
+            "SELECT event_id, source_facts_json FROM purchase_events LIMIT 1"
+        ).fetchone()
+        source_facts = json.loads(row[1])
+        for key in ("operation_kind", "operation_status", "operation_basis"):
+            source_facts.pop(key, None)
+        connection.execute(
+            "UPDATE purchase_events SET parser_version=?,source_facts_json=? WHERE event_id=?",
+            (stored_parser_version, json.dumps(source_facts, separators=(",", ":")), row[0]),
+        )
+
+    snapshot = service.repository.read_catalog_snapshot()
+    assert snapshot is not None
+    event = snapshot.items[0].events[0]
+    result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert result.outcome == expected_outcome
+    if stored_parser_version == 9:
+        assert event.provenance_valid is True
+        assert event.operation_status == ""
+        assert result.selected_offer is not None
+    else:
+        assert event.provenance_valid is False
+        assert event.operation_status == "uncertain"
+        assert result.selected_offer is None
+
+
+def test_confirmed_negative_return_is_preserved_and_blocks_older_price(tmp_path):
+    service = _make_service(tmp_path / "service")
+    payload = _xlsx_bytes(
+        tmp_path / "return.xlsx",
+        headers=_operation_import_headers(),
+        rows=[
+            ["OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 7, 1), "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1"],
+            ["OP-1", "Клапан М-500", "шт", -2, 10, -20, datetime(2026, 9, 1), "Возврат товаров поставщику", "Возврат товаров поставщику №2", "Поставщик", "ART-OP-1"],
+        ],
+    )
+    asyncio.run(_import_preview(service, payload))
+
+    snapshot = service.repository.read_catalog_snapshot()
+    assert snapshot is not None
+    item = snapshot.items[0]
+    returned = next(event for event in item.events if event.source_row == 3)
+    assert returned.quantity == Decimal("-2")
+    assert returned.reported_unit_price_gross == Decimal("10")
+    assert returned.amount_gross == Decimal("-20")
+    assert returned.effective_unit_price_gross is None
+    assert returned.price_usable is False
+    assert (returned.operation_kind, returned.operation_status) == ("return", "confirmed")
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    return_ledger = next(row for row in ledger_rows if row["source_row"] == 3)
+    assert return_ledger["event_id"] == returned.event_id
+    assert json.loads(return_ledger["classification_basis_json"])["operation_kind"] == "return"
+
+    result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert result.outcome == HistoryMatchOutcome.REVIEW
+    assert result.selected_offer is None
+    assert result.candidates[0].price is None
+    assert result.candidates[0].data_provenance["latest_operation_kind"] == "return"
+    assert result.candidates[0].data_provenance["price_suppressed_by_later_event"] is True
+
+
+def test_later_unpriced_correction_is_explicit_and_suppresses_older_price(tmp_path):
+    service = _make_service(tmp_path / "service")
+    payload = _xlsx_bytes(
+        tmp_path / "unpriced-correction.xlsx",
+        headers=_operation_import_headers(),
+        rows=[
+            ["OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 7, 1), "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1"],
+            ["OP-1", "Клапан М-500", "шт", 2, None, -20, datetime(2026, 9, 1), "Корректировка поступления", "Корректировка поступления №2", "Поставщик", "ART-OP-1"],
+        ],
+    )
+    asyncio.run(_import_preview(service, payload))
+
+    snapshot = service.repository.read_catalog_snapshot()
+    assert snapshot is not None
+    item = snapshot.items[0]
+    correction = next(event for event in item.events if event.source_row == 3)
+    assert correction.quantity == Decimal("2")
+    assert correction.reported_unit_price_gross is None
+    assert correction.amount_gross == Decimal("-20")
+    assert correction.effective_unit_price_gross is None
+    assert (correction.operation_kind, correction.operation_status) == ("adjustment", "review_required")
+    assert correction.operation_basis == "recognized_correction_price_impact_unresolved"
+
+    result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert result.outcome == HistoryMatchOutcome.REVIEW
+    assert result.selected_offer is None
+    assert result.candidates[0].price is None
+    assert result.candidates[0].data_provenance["later_event_requires_review"] is True
+    assert result.candidates[0].data_provenance["latest_operation_kind"] == "adjustment"
+
+
+def test_conflicting_document_type_and_reference_remain_uncertain(tmp_path):
+    service = _make_service(tmp_path / "service")
+    payload = _xlsx_bytes(
+        tmp_path / "conflicting-operation.xlsx",
+        headers=_operation_import_headers(),
+        rows=[[
+            "OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 8, 1),
+            "Поступление товаров и услуг", "Возврат товаров поставщику №2", "Поставщик", "ART-OP-1",
+        ]],
+    )
+    asyncio.run(_import_preview(service, payload))
+
+    snapshot = service.repository.read_catalog_snapshot()
+    assert snapshot is not None
+    event = snapshot.items[0].events[0]
+    assert event.quantity == Decimal("2")
+    assert event.reported_unit_price_gross == Decimal("10")
+    assert event.amount_gross == Decimal("20")
+    assert event.effective_unit_price_gross is None
+    assert (event.operation_kind, event.operation_status, event.operation_basis) == (
+        "unknown", "uncertain", "document_type_reference_conflict",
+    )
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    ledger = next(row for row in ledger_rows if row["source_row"] == event.source_row)
+    assert ledger["status"] == "uncertain"
+    assert "operation_type_uncertain" in json.loads(ledger["classification_basis_json"])["uncertainty_codes"]
+
+    result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert result.outcome != HistoryMatchOutcome.SAFE_MATCH
+    assert result.selected_offer is None
+    assert result.candidates[0].price is None
+
+
+def test_unrecognized_explicit_document_type_cannot_be_overridden_by_reference(tmp_path):
+    service = _make_service(tmp_path / "service")
+    payload = _xlsx_bytes(
+        tmp_path / "unknown-explicit-operation.xlsx",
+        headers=_operation_import_headers(),
+        rows=[[
+            "OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 8, 1),
+            "Внутреннее перемещение", "Поступление товаров и услуг №7", "Поставщик", "ART-OP-1",
+        ]],
+    )
+    asyncio.run(_import_preview(service, payload))
+
+    snapshot = service.repository.read_catalog_snapshot()
+    assert snapshot is not None
+    event = snapshot.items[0].events[0]
+    assert event.document_type == "Внутреннее перемещение"
+    assert event.document_reference == "Поступление товаров и услуг №7"
+    assert (event.operation_kind, event.operation_status, event.operation_basis) == (
+        "unknown", "uncertain", "unrecognized_explicit_document_type",
+    )
+    assert event.effective_unit_price_gross is None
+    result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert result.outcome == HistoryMatchOutcome.REVIEW
+    assert result.selected_offer is None
+    assert result.candidates[0].price is None
+
+
+def test_cancellation_is_kept_as_source_history_but_not_as_purchase_price(tmp_path):
+    service = _make_service(tmp_path / "service")
+    payload = _xlsx_bytes(
+        tmp_path / "cancelled-receipt.xlsx",
+        headers=_operation_import_headers(),
+        rows=[[
+            "OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 8, 1),
+            "Отмена поступления", "Отмена поступления №3", "Поставщик", "ART-OP-1",
+        ]],
+    )
+    asyncio.run(_import_preview(service, payload))
+
+    snapshot = service.repository.read_catalog_snapshot()
+    assert snapshot is not None
+    event = snapshot.items[0].events[0]
+    assert (event.quantity, event.reported_unit_price_gross, event.amount_gross) == (
+        Decimal("2"), Decimal("10"), Decimal("20"),
+    )
+    assert (event.operation_kind, event.operation_status) == ("cancellation", "confirmed")
+    assert event.effective_unit_price_gross is None
+    assert event.price_usable is False
+    result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert result.outcome == HistoryMatchOutcome.REVIEW
+    assert result.selected_offer is None
+    assert result.candidates[0].price is None
+
+
+def test_repeated_source_operation_rows_are_preserved_and_reimport_is_idempotent(tmp_path):
+    service = _make_service(tmp_path / "service")
+    payload = _xlsx_bytes(
+        tmp_path / "repeated-operation.xlsx",
+        headers=_operation_import_headers(),
+        rows=[
+            ["OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 8, 1), "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1"],
+            ["OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 8, 1), "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1"],
+        ],
+    )
+    _preview, first = asyncio.run(_import_preview(service, payload))
+    initial_version = service.repository.catalog_version()
+    first_snapshot = service.repository.read_catalog_snapshot()
+    assert first["status"] == "succeeded"
+    assert first_snapshot is not None
+    item = first_snapshot.items[0]
+    assert [event.source_row for event in item.events] == [3, 2]
+    assert len({event.event_id for event in item.events}) == 2
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    assert [row["source_row"] for row in ledger_rows if row["role"] == "event"] == [2, 3]
+
+    _preview_repeat, repeated = asyncio.run(_import_preview(service, payload))
+    snapshot_after_repeat = service.repository.read_catalog_snapshot()
+    assert repeated["idempotent"] is True
+    assert service.repository.catalog_version() == initial_version
+    assert snapshot_after_repeat is not None
+    assert len(snapshot_after_repeat.items[0].events) == 2
 
 
 @pytest.mark.parametrize(
