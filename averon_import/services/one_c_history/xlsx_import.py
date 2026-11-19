@@ -23,7 +23,7 @@ from averon_import.core.unit_normalization import normalize_unit_family
 from averon_import.services.one_c_history.models import FIELD_NAMES
 
 
-PARSER_VERSION = 7
+PARSER_VERSION = 8
 SUPPORTED_PROFILE_PARSER_VERSIONS = frozenset(range(1, PARSER_VERSION + 1))
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_ZIP_MEMBERS = 1500
@@ -77,6 +77,12 @@ FIELD_ALIASES = {
     "document_stable_reference": {"ссылканадокумент", "идентификатордокумента", "documentid", "documentstablereference"},
     "document_line_number": {"номерстроки", "номерпозиции", "linenumber", "documentlinenumber"},
 }
+_HEADER_ALIAS_FIELDS: dict[str, tuple[str, ...]] = {}
+for _alias_field, _alias_values in FIELD_ALIASES.items():
+    for _alias_value in _alias_values:
+        _HEADER_ALIAS_FIELDS[_alias_value] = tuple(sorted({
+            *_HEADER_ALIAS_FIELDS.get(_alias_value, ()), _alias_field,
+        }))
 
 EVENT_FIELDS = (
     "quantity", "reported_unit_price_gross", "amount_gross", "document_date",
@@ -147,6 +153,21 @@ class _GroupContext:
     raw_label: str
     optional_facts: dict[str, str | None]
     source_facts: dict[str, str | None]
+
+
+@dataclass(frozen=True)
+class _WorkbookSection:
+    section_index: int
+    section_id: str
+    start_row: int
+    signature: str
+    group_headers: tuple[str, ...]
+    event_headers: tuple[str, ...]
+    group_header_signature: str | None
+    event_header_signature: str
+    group_mapping: dict[str, int | None]
+    event_mapping: dict[str, int | None]
+    two_level: bool
 
 
 @dataclass
@@ -286,11 +307,9 @@ def header_signature(headers: list[str]) -> str:
 
 def _header_candidates(headers: list[str]) -> dict[str, list[int]]:
     result: dict[str, list[int]] = {}
-    normalized = [_header_key(label) for label in headers]
-    for field, aliases in FIELD_ALIASES.items():
-        matches = [index for index, key in enumerate(normalized) if key in aliases]
-        if matches:
-            result[field] = matches
+    for index, label in enumerate(headers):
+        for field in _HEADER_ALIAS_FIELDS.get(_header_key(label), ()):
+            result.setdefault(field, []).append(index)
     return result
 
 
@@ -725,6 +744,7 @@ def _header_scan_limit(sheet) -> int:
 
 def _detect_header(sheet) -> tuple[int, list[str], dict[str, int | None]]:
     best: tuple[int, int, list[str], dict[str, int | None]] | None = None
+    first_complete: tuple[int, list[str], dict[str, int | None]] | None = None
     for row_number, row in enumerate(sheet.iter_rows(min_row=1, max_row=MAX_HEADER_SCAN_ROWS, values_only=True), start=1):
         headers = [str(value).strip() if value is not None else "" for value in row]
         if any(len(value) > MAX_HEADER_LENGTH for value in headers):
@@ -736,9 +756,15 @@ def _detect_header(sheet) -> tuple[int, list[str], dict[str, int | None]]:
         mapping = _header_mapping(headers)
         present = set(_header_candidates(headers))
         score = len(present)
-        core = "item_name" in present and bool(present.intersection({"quantity", "reported_unit_price_gross", "amount_gross"}))
+        core_fields = present.intersection({"quantity", "reported_unit_price_gross", "amount_gross"})
+        context_fields = present.intersection({"document_date", "document_type", "document_reference", "counterparty", "contract"})
+        core = "item_name" in present and bool(core_fields)
+        if "item_name" in present and len(core_fields) >= 2 and context_fields and first_complete is None:
+            first_complete = (row_number, headers, mapping)
         if core and (best is None or score > best[0]):
             best = (score, row_number, headers, mapping)
+    if first_complete is not None:
+        return first_complete
     if best is None:
         raise OneCImportError("Не удалось определить строку заголовков. Настройте сопоставление вручную.")
     return best[1], best[2], best[3]
@@ -816,7 +842,10 @@ def _detect_two_level_header(sheet) -> dict | None:
         }))
     if not candidates:
         return None
-    return max(candidates, key=lambda item: (item[0], item[1]))[2]
+    # With multiple tables in one sheet, the first confirmed pair starts the
+    # report. A later section can contain more optional headings and must not
+    # cause earlier rows to be treated as preamble.
+    return max(candidates, key=lambda item: item[1])[2]
 
 
 def _detect_sheet_structure(sheet) -> dict:
@@ -1210,6 +1239,115 @@ def _matched_header_roles(row: tuple, header_roles: dict[str, list[str]]) -> lis
         if header_signature(expected) == signature:
             matches.append(role)
     return matches
+
+
+def _section_header_values(row: tuple) -> list[str]:
+    values = [_cell_value(value) or "" for value in row]
+    while values and not values[-1]:
+        values.pop()
+    return values
+
+
+def _section_header_kind(headers: list[str]) -> str | None:
+    candidates = _header_candidates(headers)
+    core_fields = {field for field in ("quantity", "reported_unit_price_gross", "amount_gross") if field in candidates}
+    context_fields = {
+        field for field in ("document_date", "document_type", "document_reference", "counterparty", "contract")
+        if field in candidates
+    }
+    if "item_name" in candidates:
+        if len(core_fields) >= 2:
+            return "single"
+        if not core_fields:
+            return "group"
+        return "partial"
+    if len(core_fields) >= 2 and context_fields:
+        return "event"
+    if core_fields or len(candidates) >= 3:
+        return "partial"
+    return None
+
+
+def _unique_section_mapping(headers: list[str], row_number: int, role: str) -> dict[str, int | None]:
+    ambiguities = _ambiguous_header_fields(headers)
+    if ambiguities:
+        fields = ", ".join(sorted(ambiguities))
+        raise OneCImportError(
+            f"Строка {row_number}: заголовки секции неоднозначны для полей {fields}."
+        )
+    mapping = _header_mapping(headers)
+    columns: dict[int, list[str]] = {}
+    for field, index in mapping.items():
+        if index is not None:
+            columns.setdefault(index, []).append(field)
+    conflicts = [fields for fields in columns.values() if len(fields) > 1]
+    if conflicts:
+        fields = ", ".join(sorted({field for group in conflicts for field in group}))
+        raise OneCImportError(
+            f"Строка {row_number}: заголовки секции конфликтуют между полями {fields}."
+        )
+    if role == "group" and mapping.get("item_name") is None:
+        raise OneCImportError(f"Строка {row_number}: в заголовках группы нет однозначного наименования.")
+    if role == "event":
+        core_count = sum(mapping.get(field) is not None for field in (
+            "quantity", "reported_unit_price_gross", "amount_gross",
+        ))
+        context_count = sum(mapping.get(field) is not None for field in (
+            "document_date", "document_type", "document_reference", "counterparty", "contract",
+        ))
+        if core_count < 2 or context_count < 1 or mapping.get("item_name") is not None:
+            raise OneCImportError(f"Строка {row_number}: заголовки событий секции не подтверждены.")
+    if role == "single":
+        core_count = sum(mapping.get(field) is not None for field in (
+            "quantity", "reported_unit_price_gross", "amount_gross",
+        ))
+        if mapping.get("item_name") is None or core_count < 2:
+            raise OneCImportError(f"Строка {row_number}: заголовки новой таблицы не подтверждены.")
+    return mapping
+
+
+def _section_schema_signature(
+    layout_type: str,
+    group_header_signature: str | None,
+    event_header_signature: str,
+    *,
+    two_level: bool,
+) -> str:
+    if layout_type != "hierarchical_grouped" or not two_level:
+        return event_header_signature
+    payload = json.dumps([group_header_signature, event_header_signature], separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _workbook_section(
+    *,
+    section_index: int,
+    start_row: int,
+    layout_type: str,
+    group_headers: list[str],
+    event_headers: list[str],
+    group_mapping: dict[str, int | None],
+    event_mapping: dict[str, int | None],
+    two_level: bool,
+) -> _WorkbookSection:
+    group_signature = header_signature(group_headers) if group_headers else None
+    event_signature = header_signature(event_headers)
+    signature = _section_schema_signature(
+        layout_type, group_signature, event_signature, two_level=two_level,
+    )
+    return _WorkbookSection(
+        section_index=section_index,
+        section_id=f"section-{section_index:04d}-{signature[:12]}",
+        start_row=start_row,
+        signature=signature,
+        group_headers=tuple(group_headers),
+        event_headers=tuple(event_headers),
+        group_header_signature=group_signature,
+        event_header_signature=event_signature,
+        group_mapping=dict(group_mapping),
+        event_mapping=dict(event_mapping),
+        two_level=two_level,
+    )
 
 
 def _explicit_total_label(value: object) -> bool:
@@ -1627,6 +1765,8 @@ def parse_workbook(
         raise OneCImportError("Сопоставьте поле «Наименование номенклатуры».")
     if not any(event_mapping.get(name) is not None for name in ("quantity", "reported_unit_price_gross", "amount_gross")):
         raise OneCImportError("Сопоставьте хотя бы одно поле: количество, цена или сумма.")
+    initial_event_mapping = dict(event_mapping)
+    initial_group_mapping = dict(group_mapping)
 
     workbook, normalized = _open_workbook(path)
     try:
@@ -1644,17 +1784,80 @@ def parse_workbook(
         if group_header_row is not None:
             selected_header_roles.setdefault(group_header_row, []).append("group_header")
         selected_header_roles.setdefault(event_header_row, []).append("event_header")
-        repeatable_headers: dict[str, list[str]] = {}
-        if group_header_row is not None:
-            repeatable_headers["group_header"] = group_headers
-        repeatable_headers["event_header"] = headers
+        two_level_sections = bool(
+            layout_type == "hierarchical_grouped" and group_header_row != event_header_row
+        )
+        initial_section_start = min(
+            row for row in (group_header_row, event_header_row) if row is not None
+        )
+        initial_group_signature = (
+            group_header_signature or header_signature(group_headers)
+            if layout_type == "hierarchical_grouped" else None
+        )
+        initial_event_signature = event_header_signature or header_signature(headers)
+        initial_section = _workbook_section(
+            section_index=1,
+            start_row=initial_section_start,
+            layout_type=layout_type,
+            group_headers=group_headers,
+            event_headers=headers,
+            group_mapping=group_mapping,
+            event_mapping=event_mapping,
+            two_level=two_level_sections,
+        )
+        # Profiles can resolve repeated headings in the selected section. Such
+        # an exact schema may be reused, but a new schema must be unambiguous.
+        known_single_sections: dict[str, _WorkbookSection] = {}
+        known_group_mappings: dict[str, dict[str, int | None]] = {}
+        known_event_mappings: dict[str, dict[str, int | None]] = {}
+        known_pair_sections: dict[str, _WorkbookSection] = {}
+        if two_level_sections:
+            known_group_mappings[initial_section.group_header_signature or ""] = dict(group_mapping)
+            known_event_mappings[initial_section.event_header_signature] = dict(event_mapping)
+            known_pair_sections[initial_section.signature] = initial_section
+        else:
+            known_single_sections[initial_section.event_header_signature] = initial_section
+        section_history = [initial_section]
+        active_section = initial_section
+
+        def add_row_ledger(
+            ledger_sheet_name: str,
+            ledger_row_number: int,
+            ledger_cells,
+            *,
+            role: str,
+            status: str,
+            classification_basis: dict[str, object],
+            group_number: int | None = None,
+            group_id: str | None = None,
+            event_id: str | None = None,
+            section: _WorkbookSection | None = None,
+            preamble: bool = False,
+        ) -> ParsedSourceRow:
+            section = section or active_section
+            basis = dict(classification_basis)
+            basis.update({
+                "section_id": "preamble" if preamble else section.section_id,
+                "section_index": 0 if preamble else section.section_index,
+                "section_schema_sha256": None if preamble else section.signature,
+            })
+            return _source_row_ledger_entry(
+                ledger_sheet_name, ledger_row_number, ledger_cells,
+                role=role,
+                status=status,
+                classification_basis=basis,
+                group_number=group_number,
+                group_id=group_id,
+                event_id=event_id,
+            )
+
         for row_number, cells in enumerate(
             sheet.iter_rows(min_row=1, max_row=event_header_row, values_only=False), start=1,
         ):
             if not _row_has_source_content(cells):
                 continue
             roles = selected_header_roles.get(row_number)
-            row_ledger.append(_source_row_ledger_entry(
+            row_ledger.append(add_row_ledger(
                 sheet_name, row_number, cells,
                 role="header" if roles else "preamble",
                 status="interpreted" if roles else "ignored",
@@ -1662,6 +1865,8 @@ def parse_workbook(
                     "rule": "selected_header_row" if roles else "outside_selected_header_rows",
                     "roles": roles or [],
                 },
+                section=initial_section,
+                preamble=not bool(roles),
             ))
 
         events: list[ParsedEvent] = []
@@ -1680,6 +1885,7 @@ def parse_workbook(
         group_count = 0
         observed_rows = 0
         skipped_row_count = 0
+        pending_group_header: dict | None = None
 
         for row_number, cells in enumerate(
             sheet.iter_rows(min_row=first_data_row, values_only=False), start=first_data_row
@@ -1689,23 +1895,194 @@ def parse_workbook(
             if observed_rows > MAX_ROWS:
                 raise OneCImportError(TOO_MANY_ROWS_MESSAGE)
             row = tuple(cell.value for cell in cells)
-            if not any(_cell_value(value) is not None for value in row):
-                continue
             if any(cell.data_type == "f" for cell in cells):
                 raise OneCImportError("Формулы в исходном отчёте не поддерживаются. Сохраните значения без формул.")
 
-            matched_header_roles = _matched_header_roles(row, repeatable_headers)
-            if matched_header_roles:
+            has_source_content = any(_cell_value(value) is not None for value in row)
+            if pending_group_header is not None:
+                if not has_source_content:
+                    raise OneCImportError(
+                        f"Строка {pending_group_header['row_number']}: заголовок группы секции не подтверждён заголовком событий."
+                    )
+                event_headers_for_section = _section_header_values(row)
+                event_signature_for_section = header_signature(event_headers_for_section)
+                event_kind = _section_header_kind(event_headers_for_section)
+                if event_signature_for_section in known_event_mappings:
+                    section_event_mapping = dict(known_event_mappings[event_signature_for_section])
+                elif event_kind == "event":
+                    section_event_mapping = _unique_section_mapping(
+                        event_headers_for_section, row_number, "event",
+                    )
+                else:
+                    raise OneCImportError(
+                        f"Строка {row_number}: заголовок событий новой секции отсутствует, неизвестен или неоднозначен."
+                    )
+
+                pair_signature = _section_schema_signature(
+                    layout_type,
+                    pending_group_header["signature"],
+                    event_signature_for_section,
+                    two_level=True,
+                )
+                known_pair = known_pair_sections.get(pair_signature)
+                section_group_headers = pending_group_header["headers"]
+                section_event_headers = event_headers_for_section
+                section_group_mapping = dict(pending_group_header["mapping"])
+                if known_pair is not None:
+                    section_group_headers = list(known_pair.group_headers)
+                    section_event_headers = list(known_pair.event_headers)
+                    section_group_mapping = dict(known_pair.group_mapping)
+                    section_event_mapping = dict(known_pair.event_mapping)
+                active_section = _workbook_section(
+                    section_index=len(section_history) + 1,
+                    start_row=pending_group_header["row_number"],
+                    layout_type=layout_type,
+                    group_headers=section_group_headers,
+                    event_headers=section_event_headers,
+                    group_mapping=section_group_mapping,
+                    event_mapping=section_event_mapping,
+                    two_level=True,
+                )
+                section_history.append(active_section)
+                known_group_mappings.setdefault(
+                    active_section.group_header_signature or "",
+                    dict(active_section.group_mapping),
+                )
+                known_event_mappings.setdefault(
+                    active_section.event_header_signature,
+                    dict(active_section.event_mapping),
+                )
+                known_pair_sections.setdefault(active_section.signature, active_section)
+                group_mapping = dict(active_section.group_mapping)
+                event_mapping = dict(active_section.event_mapping)
                 current_item = None
-                row_ledger.append(_source_row_ledger_entry(
+                row_ledger.append(add_row_ledger(
+                    sheet_name, pending_group_header["row_number"], pending_group_header["cells"],
+                    role="header", status="ignored",
+                    classification_basis={
+                        "rule": "confirmed_section_header_pair",
+                        "header_role": "group_header",
+                        "header_signature": active_section.group_header_signature,
+                    },
+                ))
+                row_ledger.append(add_row_ledger(
                     sheet_name, row_number, cells,
                     role="header", status="ignored",
                     classification_basis={
-                        "rule": "repeated_header_signature",
-                        "header_roles": matched_header_roles,
+                        "rule": "confirmed_section_header_pair",
+                        "header_role": "event_header",
+                        "header_signature": active_section.event_header_signature,
                     },
                 ))
+                pending_group_header = None
                 continue
+
+            if not has_source_content:
+                continue
+
+            section_headers = _section_header_values(row)
+            section_header_signature = header_signature(section_headers)
+            section_header_kind = _section_header_kind(section_headers)
+            if two_level_sections:
+                known_group_mapping = known_group_mappings.get(section_header_signature)
+                if known_group_mapping is not None or section_header_kind == "group":
+                    section_group_mapping = (
+                        dict(known_group_mapping)
+                        if known_group_mapping is not None
+                        else _unique_section_mapping(section_headers, row_number, "group")
+                    )
+                    pending_group_header = {
+                        "row_number": row_number,
+                        "cells": tuple(cells),
+                        "headers": section_headers,
+                        "signature": section_header_signature,
+                        "mapping": section_group_mapping,
+                    }
+                    current_item = None
+                    continue
+
+                known_event_mapping = known_event_mappings.get(section_header_signature)
+                if section_header_signature == active_section.event_header_signature:
+                    current_item = None
+                    row_ledger.append(add_row_ledger(
+                        sheet_name, row_number, cells,
+                        role="header", status="ignored",
+                        classification_basis={
+                            "rule": "repeated_event_header_without_group_boundary",
+                            "header_role": "event_header",
+                            "header_signature": section_header_signature,
+                        },
+                    ))
+                    continue
+                if known_event_mapping is not None or section_header_kind == "event":
+                    raise OneCImportError(
+                        f"Строка {row_number}: новый заголовок событий секции не подтверждён заголовком группы."
+                    )
+                if section_header_kind in {"single", "partial"}:
+                    raise OneCImportError(
+                        f"Строка {row_number}: заголовки секции неизвестны или несовместимы с двухуровневой структурой."
+                    )
+            else:
+                known_single = known_single_sections.get(section_header_signature)
+                if known_single is not None:
+                    section_group_headers = list(known_single.group_headers)
+                    section_event_headers = list(known_single.event_headers)
+                    section_group_mapping = dict(known_single.group_mapping)
+                    section_event_mapping = dict(known_single.event_mapping)
+                elif section_header_kind == "single":
+                    section_event_mapping = _unique_section_mapping(
+                        section_headers, row_number, "single",
+                    )
+                    section_event_headers = section_headers
+                    if layout_type == "hierarchical_grouped":
+                        section_group_headers = section_headers
+                        section_group_mapping = dict(section_event_mapping)
+                        section_group_mapping["warehouse"] = None
+                    else:
+                        section_group_headers = []
+                        section_group_mapping = {key: None for key in FIELD_NAMES}
+                else:
+                    if section_header_kind in {"event", "partial"}:
+                        raise OneCImportError(
+                            f"Строка {row_number}: заголовки секции неизвестны, неполны или неоднозначны."
+                        )
+                    section_event_headers = []
+                    section_group_headers = []
+                    section_event_mapping = {}
+                    section_group_mapping = {}
+
+                if known_single is not None or section_header_kind == "single":
+                    if known_single is not None:
+                        # An exact prior schema may reuse its confirmed mapping.
+                        pass
+                    section_template = _workbook_section(
+                        section_index=len(section_history) + 1,
+                        start_row=row_number,
+                        layout_type=layout_type,
+                        group_headers=section_group_headers,
+                        event_headers=section_event_headers,
+                        group_mapping=section_group_mapping,
+                        event_mapping=section_event_mapping,
+                        two_level=False,
+                    )
+                    active_section = section_template
+                    section_history.append(active_section)
+                    known_single_sections.setdefault(
+                        active_section.event_header_signature, active_section,
+                    )
+                    group_mapping = dict(active_section.group_mapping)
+                    event_mapping = dict(active_section.event_mapping)
+                    current_item = None
+                    row_ledger.append(add_row_ledger(
+                        sheet_name, row_number, cells,
+                        role="header", status="ignored",
+                        classification_basis={
+                            "rule": "confirmed_section_header",
+                            "header_role": "table_header",
+                            "header_signature": active_section.event_header_signature,
+                        },
+                    ))
+                    continue
 
             total_mapping = group_mapping if layout_type == "hierarchical_grouped" else event_mapping
             if _explicit_total_label(_mapped(row, total_mapping, "item_name")):
@@ -1715,7 +2092,7 @@ def parse_workbook(
                     )
                 current_item = None
                 skipped_row_count += 1
-                row_ledger.append(_source_row_ledger_entry(
+                row_ledger.append(add_row_ledger(
                     sheet_name, row_number, cells,
                     role="total", status="ignored",
                     classification_basis={
@@ -1787,7 +2164,7 @@ def parse_workbook(
                             source_facts=group_source,
                         )
                         row_group_id = source_group_id(file_sha256, sheet_name, group_count)
-                        row_ledger.append(_source_row_ledger_entry(
+                        row_ledger.append(add_row_ledger(
                             sheet_name, row_number, cells,
                             role="group", status="interpreted",
                             classification_basis={
@@ -1806,7 +2183,7 @@ def parse_workbook(
                             cells, group_mapping, event_mapping,
                         )
                         uncertain = bool(group_signals or event_signals or unmapped_coordinates)
-                        row_ledger.append(_source_row_ledger_entry(
+                        row_ledger.append(add_row_ledger(
                             sheet_name, row_number, cells,
                             role="uncertain" if uncertain else "skipped",
                             status="uncertain" if uncertain else "ignored",
@@ -1909,7 +2286,7 @@ def parse_workbook(
                             source_facts=group_source,
                         )
                         row_group_id = source_group_id(file_sha256, sheet_name, group_count)
-                        row_ledger.append(_source_row_ledger_entry(
+                        row_ledger.append(add_row_ledger(
                             sheet_name, row_number, cells,
                             role="group", status="interpreted",
                             classification_basis={
@@ -1922,7 +2299,7 @@ def parse_workbook(
                         continue
                     current_item = None
                     skipped_row_count += 1
-                    row_ledger.append(_source_row_ledger_entry(
+                    row_ledger.append(add_row_ledger(
                         sheet_name, row_number, cells,
                         role="uncertain" if fields_present or unmapped_coordinates else "skipped",
                         status="uncertain" if fields_present or unmapped_coordinates else "ignored",
@@ -2111,7 +2488,7 @@ def parse_workbook(
                 uncertainty_codes.append("group_event_unit_conflict")
             if not name:
                 uncertainty_codes.append("item_identity_missing")
-            row_ledger.append(_source_row_ledger_entry(
+            row_ledger.append(add_row_ledger(
                 sheet_name, row_number, cells,
                 role="event",
                 status="uncertain" if uncertainty_codes else "interpreted",
@@ -2182,6 +2559,9 @@ def parse_workbook(
             or any(
                 not re.fullmatch(r"[a-f0-9]{64}", row.evidence_sha256)
                 or row.evidence_cell_count <= 0
+                or not row.classification_basis.get("section_id")
+                or not row.classification_basis.get("section_schema_sha256")
+                and row.classification_basis.get("section_id") != "preamble"
                 for row in row_ledger
             )
         ):
@@ -2228,8 +2608,25 @@ def parse_workbook(
             "header_signature": header_signature(headers),
             "group_header_signature": group_header_signature,
             "event_header_signature": event_header_signature,
-            "group_field_mapping": {key: group_mapping[key] for key in sorted(group_mapping)},
-            "event_field_mapping": {key: event_mapping[key] for key in sorted(event_mapping)},
+            "group_field_mapping": {key: initial_group_mapping[key] for key in sorted(initial_group_mapping)},
+            "event_field_mapping": {key: initial_event_mapping[key] for key in sorted(initial_event_mapping)},
+            "sections": [
+                {
+                    "section_index": section.section_index,
+                    "section_id": section.section_id,
+                    "start_row": section.start_row,
+                    "signature": section.signature,
+                    "group_header_signature": section.group_header_signature,
+                    "event_header_signature": section.event_header_signature,
+                    "group_mapping": {
+                        key: section.group_mapping[key] for key in sorted(section.group_mapping)
+                    },
+                    "event_mapping": {
+                        key: section.event_mapping[key] for key in sorted(section.event_mapping)
+                    },
+                }
+                for section in section_history
+            ],
             "item_name_parse_strategy": item_name_parse_strategy,
         })
         row_ledger_sha256 = compute_row_ledger_sha256(
@@ -2250,10 +2647,10 @@ def parse_workbook(
                 if layout_type == "hierarchical_grouped" and group_header_row != event_header_row
                 else header_signature(headers)
             ),
-            layout_type=layout_type, field_mapping=event_mapping,
+            layout_type=layout_type, field_mapping=initial_event_mapping,
             group_header_row=group_header_row, event_header_row=event_header_row,
-            group_headers=list(group_headers), group_field_mapping=group_mapping,
-            event_field_mapping=event_mapping,
+            group_headers=list(group_headers), group_field_mapping=initial_group_mapping,
+            event_field_mapping=initial_event_mapping,
             group_header_signature=group_header_signature or (header_signature(group_headers) if group_headers else None),
             event_header_signature=event_header_signature or header_signature(headers),
             item_name_parse_strategy=item_name_parse_strategy, events=events,

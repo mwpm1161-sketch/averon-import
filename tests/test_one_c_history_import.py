@@ -990,7 +990,7 @@ def test_manual_duplicate_header_mapping_is_saved_and_reused_only_as_parser_v5_p
         assert imported["status"] == "succeeded"
         profile_id = imported["profile_id"]
         profile = service.repository.profile(profile_id)
-        assert profile is not None and profile.parser_version == 7
+        assert profile is not None and profile.parser_version == 8
 
         reused = await service.create_preview(_upload(payload), profile_id=profile_id)
         assert reused["mapping_required"] is False
@@ -1046,7 +1046,7 @@ def test_grouped_single_header_duplicate_event_price_needs_no_group_price_mappin
         ))
         assert imported["status"] == "succeeded"
         profile = service.repository.profile(imported["profile_id"])
-        assert profile is not None and profile.parser_version == 7
+        assert profile is not None and profile.parser_version == 8
 
         reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
         assert reused["mapping_required"] is False
@@ -1106,7 +1106,7 @@ def test_two_level_tdsheet_duplicate_price_headers_map_only_active_role(tmp_path
         ))
         assert imported["status"] == "succeeded"
         profile = service.repository.profile(imported["profile_id"])
-        assert profile is not None and profile.parser_version == 7
+        assert profile is not None and profile.parser_version == 8
 
         reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
         assert reused["mapping_required"] is False
@@ -1494,9 +1494,14 @@ def test_flat_repeated_header_is_ledgered_as_header_not_purchase(tmp_path):
     ledger_rows, _groups = _read_row_ledger(service.repository)
     repeated_header = next(row for row in ledger_rows if row["source_row"] == 4)
     assert repeated_header["role"] == "header"
-    assert json.loads(repeated_header["classification_basis_json"])["rule"] == "repeated_header_signature"
+    assert json.loads(repeated_header["classification_basis_json"])["rule"] == "confirmed_section_header"
     events = [event for item in service.repository.read_catalog_snapshot().items for event in item.events]
     assert [event.source_row for event in events] == [2, 5]
+    first_event_basis = json.loads(next(row for row in ledger_rows if row["source_row"] == 2)["classification_basis_json"])
+    repeated_header_basis = json.loads(repeated_header["classification_basis_json"])
+    second_event_basis = json.loads(next(row for row in ledger_rows if row["source_row"] == 5)["classification_basis_json"])
+    assert first_event_basis["section_id"] != repeated_header_basis["section_id"]
+    assert repeated_header_basis["section_id"] == second_event_basis["section_id"]
 
 
 def test_two_level_repeated_header_pair_starts_a_new_group_section(tmp_path):
@@ -1629,6 +1634,193 @@ def test_flat_purchase_without_identity_does_not_inherit_previous_purchase(tmp_p
     assert service.repository.database_path.read_bytes() == old_snapshot
     active = service.repository.active_metadata()
     assert active["sha256"] == baseline["active_import"]["sha256"]
+
+
+def test_flat_sections_with_reordered_headers_use_confirmed_section_mapping(tmp_path):
+    service = _make_service(tmp_path / "store")
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    sheet.append([
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена с НДС", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент",
+    ])
+    sheet.append([
+        "ITEM-A", "Клапан A", "шт", 2, 100, 200,
+        datetime(2026, 7, 1), "Поступление №1", "Поставщик A",
+    ])
+    sheet.append([None] * 9)
+    sheet.append([
+        "Дата документа", "Документ прихода", "Контрагент", "Код номенклатуры",
+        "Наименование", "Ед. изм.", "Количество", "Цена с НДС", "Сумма с НДС", "Склад", "Валюта",
+    ])
+    sheet.append([
+        datetime(2026, 7, 2), "Поступление №2", "Поставщик B", "ITEM-B",
+        "Клапан B", "шт", 1, 50, 50, "Склад B", "RUB",
+    ])
+    path = tmp_path / "flat-multiple-sections-reordered.xlsx"
+    workbook.save(path)
+
+    preview, result = asyncio.run(_import_preview(service, path.read_bytes()))
+
+    assert result["status"] == "succeeded"
+    assert preview["header_row"] == 1
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    by_row = {row["source_row"]: row for row in ledger_rows}
+    assert by_row[4]["role"] == "header"
+    snapshot = service.repository.read_catalog_snapshot()
+    events = {event.source_row: event for item in snapshot.items for event in item.events}
+    assert sorted(events) == [2, 5]
+    display_names = {item.item_id: item.display_name for item in snapshot.items}
+    assert display_names[events[2].item_id] == "Клапан A"
+    assert display_names[events[5].item_id] == "Клапан B"
+    assert str(events[2].amount_gross) == "200"
+    assert str(events[5].amount_gross) == "50"
+    section_a = json.loads(by_row[2]["classification_basis_json"]).get("section_id")
+    section_b_header = json.loads(by_row[4]["classification_basis_json"]).get("section_id")
+    section_b_event = json.loads(by_row[5]["classification_basis_json"]).get("section_id")
+    assert section_a and section_b_header and section_b_header == section_b_event
+    assert section_a != section_b_header
+
+
+def test_two_level_sections_with_reordered_headers_keep_section_mappings(tmp_path):
+    service = _make_service(tmp_path / "store")
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    group_headers_a = ["Номенклатура, ед. изм.", "Код номенклатуры", "Ед. изм.", None, None, None, None]
+    event_headers_a = ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент", "Договор"]
+    group_headers_b = ["Код номенклатуры", "Ед. изм.", "Номенклатура, ед. изм.", None, None, None, None]
+    event_headers_b = ["Документ прихода", "Контрагент", "Дата документа", "Сумма с НДС", "Количество", "Цена с НДС", "Договор", "Склад"]
+    for values in (
+        group_headers_a,
+        event_headers_a,
+        ["Шайба A", "ITEM-A", "шт", None, None, None, None],
+        [100, 2, 200, datetime(2026, 7, 1), "Поступление №1", "Поставщик A", "Договор A"],
+        [None] * 8,
+        group_headers_b,
+        event_headers_b,
+        ["ITEM-B", "шт", "Клапан B", None, None, None, None, None],
+        ["Поступление №2", "Поставщик B", datetime(2026, 7, 2), 50, 1, 50, "Договор B", "Склад B"],
+    ):
+        sheet.append(values)
+    path = tmp_path / "two-level-multiple-sections-reordered.xlsx"
+    workbook.save(path)
+
+    preview, result = asyncio.run(_import_preview(service, path.read_bytes()))
+
+    assert result["status"] == "succeeded"
+    assert preview["group_header_row"] == 1
+    assert preview["event_header_row"] == 2
+    ledger_rows, groups = _read_row_ledger(service.repository)
+    by_row = {row["source_row"]: row for row in ledger_rows}
+    assert by_row[6]["role"] == by_row[7]["role"] == "header"
+    assert [group["source_row"] for group in groups] == [3, 8]
+    snapshot = service.repository.read_catalog_snapshot()
+    events = {event.source_row: event for item in snapshot.items for event in item.events}
+    assert sorted(events) == [4, 9]
+    display_names = {item.item_id: item.display_name for item in snapshot.items}
+    assert display_names[events[4].item_id] == "Шайба A"
+    assert display_names[events[9].item_id] == "Клапан B"
+    assert str(events[4].amount_gross) == "200"
+    assert str(events[9].amount_gross) == "50"
+    section_a = json.loads(by_row[4]["classification_basis_json"]).get("section_id")
+    section_b_group = json.loads(by_row[6]["classification_basis_json"]).get("section_id")
+    section_b_event_header = json.loads(by_row[7]["classification_basis_json"]).get("section_id")
+    section_b_purchase = json.loads(by_row[9]["classification_basis_json"]).get("section_id")
+    assert section_a != section_b_group
+    assert section_b_group == section_b_event_header == section_b_purchase
+
+
+def test_ambiguous_new_section_headers_refuse_without_replacing_snapshot(tmp_path):
+    service = _make_service(tmp_path / "store")
+    baseline_payload = _flat_xlsx_bytes(tmp_path / "baseline-flat.xlsx")
+    _preview, baseline = asyncio.run(_import_preview(service, baseline_payload))
+    old_snapshot = service.repository.database_path.read_bytes()
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    sheet.append([
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена с НДС", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент",
+    ])
+    sheet.append(["ITEM-A", "Клапан A", "шт", 2, 100, 200, datetime(2026, 7, 1), "Поступление №1", "Поставщик A"])
+    sheet.append([None] * 10)
+    sheet.append([
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество", "Кол-во",
+        "Цена с НДС", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент",
+    ])
+    sheet.append(["ITEM-B", "Клапан B", "шт", 1, 1, 50, 50, datetime(2026, 7, 2), "Поступление №2", "Поставщик B"])
+    path = tmp_path / "ambiguous-new-section.xlsx"
+    workbook.save(path)
+
+    with pytest.raises(OneCImportError, match="Строка 4: заголовки секции неоднозначны"):
+        asyncio.run(_import_preview(service, path.read_bytes()))
+
+    assert service.repository.database_path.read_bytes() == old_snapshot
+    assert service.repository.active_metadata()["sha256"] == baseline["active_import"]["sha256"]
+
+
+def test_unknown_new_section_headers_refuse_without_replacing_snapshot(tmp_path):
+    service = _make_service(tmp_path / "store")
+    baseline_payload = _flat_xlsx_bytes(tmp_path / "baseline-flat.xlsx")
+    _preview, baseline = asyncio.run(_import_preview(service, baseline_payload))
+    old_snapshot = service.repository.database_path.read_bytes()
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    sheet.append([
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
+        "Цена с НДС", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент",
+    ])
+    sheet.append(["ITEM-A", "Клапан A", "шт", 2, 100, 200, datetime(2026, 7, 1), "Поступление №1", "Поставщик A"])
+    sheet.append([None] * 8)
+    sheet.append([
+        "Дата документа", "Документ прихода", "Контрагент", "Номер изделия",
+        "Ед. изм.", "Количество", "Цена с НДС", "Сумма с НДС",
+    ])
+    sheet.append([datetime(2026, 7, 2), "Поступление №2", "Поставщик B", "ITEM-B", "шт", 1, 50, 50])
+    path = tmp_path / "unknown-new-section.xlsx"
+    workbook.save(path)
+
+    with pytest.raises(OneCImportError, match="Строка 4: заголовки секции неизвестны"):
+        asyncio.run(_import_preview(service, path.read_bytes()))
+
+    assert service.repository.database_path.read_bytes() == old_snapshot
+    assert service.repository.active_metadata()["sha256"] == baseline["active_import"]["sha256"]
+
+
+def test_changed_two_level_section_clears_group_context_before_events(tmp_path):
+    service = _make_service(tmp_path / "store")
+    baseline_payload = _two_level_xlsx_bytes(tmp_path / "baseline-two-level.xlsx")
+    _preview, baseline = asyncio.run(_import_preview(service, baseline_payload))
+    old_snapshot = service.repository.database_path.read_bytes()
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    group_headers_a = ["Номенклатура, ед. изм.", "Код номенклатуры", "Ед. изм.", None, None, None, None]
+    event_headers_a = ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент", "Договор"]
+    group_headers_b = ["Код номенклатуры", "Ед. изм.", "Номенклатура, ед. изм.", None, None, None, None]
+    event_headers_b = ["Документ прихода", "Контрагент", "Дата документа", "Сумма с НДС", "Количество", "Цена с НДС", "Договор"]
+    for values in (
+        group_headers_a,
+        event_headers_a,
+        ["Шайба A", "ITEM-A", "шт", None, None, None, None],
+        [100, 2, 200, datetime(2026, 7, 1), "Поступление №1", "Поставщик A", "Договор A"],
+        [None] * 7,
+        group_headers_b,
+        event_headers_b,
+        ["Поступление №2", "Поставщик B", datetime(2026, 7, 2), 50, 1, 50, "Договор B"],
+    ):
+        sheet.append(values)
+    path = tmp_path / "changed-section-without-new-group.xlsx"
+    workbook.save(path)
+
+    with pytest.raises(OneCImportError, match="Строка 8: найдено событие закупки без предшествующей группы"):
+        asyncio.run(_import_preview(service, path.read_bytes()))
+
+    assert service.repository.database_path.read_bytes() == old_snapshot
+    assert service.repository.active_metadata()["sha256"] == baseline["active_import"]["sha256"]
 
 
 def test_mixed_flat_and_group_detail_rows_preserve_structural_groups(tmp_path):
@@ -1979,8 +2171,8 @@ def test_decimal_parser_preserves_numeric_cell_and_decimal_inputs():
 
 
 def test_numeric_parser_version_keeps_existing_mapping_profiles_supported():
-    assert xlsx_import.PARSER_VERSION == 7
-    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset({1, 2, 3, 4, 5, 6, 7})
+    assert xlsx_import.PARSER_VERSION == 8
+    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset({1, 2, 3, 4, 5, 6, 7, 8})
 
 
 def test_import_preserves_negative_source_amount_and_derived_price(tmp_path):
