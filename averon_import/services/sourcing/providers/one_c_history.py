@@ -24,6 +24,7 @@ from averon_import.services.one_c_history.read_model import (
     OneCHistoryVariant,
 )
 from averon_import.services.one_c_history.repository import OneCHistoryRepository
+from averon_import.services.one_c_history.xlsx_import import normalize_currency_code
 from averon_import.services.sourcing.matching import OfferMatcher
 from averon_import.services.sourcing.models import (
     HistorySafeMatchBasis,
@@ -46,7 +47,6 @@ from averon_import.services.sourcing.providers.base import SourcingProviderCache
 
 _MAX_PROVIDER_LIMIT = MAX_FUZZY_RETRIEVAL_RANK
 _MIN_FUZZY_SCORE = 58
-_COMPANY_DEFAULT_HISTORY_CURRENCY = "RUB"
 _WAREHOUSE_DISPLAY_MAX_BYTES = 128
 _COUNTERPARTY_DISPLAY_MAX_BYTES = 120
 _SAFE_PRICE_DOCUMENT_TYPES = {
@@ -60,11 +60,50 @@ _MATCHER_ARTICLE_TRANSLATION = str.maketrans({
 })
 
 
-def _effective_history_currency(source_currency: str | None) -> tuple[str, str]:
-    """Resolve currency for the sourcing offer without mutating source history."""
-    if source_currency is not None and source_currency.strip():
-        return source_currency, "source"
-    return _COMPANY_DEFAULT_HISTORY_CURRENCY, "company_default"
+def _effective_history_currency(event: OneCHistoryEvent | None) -> tuple[str, str]:
+    """Expose only a confirmed, source-backed currency; never invent a default."""
+    if event is None:
+        return "", "missing"
+    if event.currency_status != "confirmed":
+        return "", event.currency_status
+    code, valid = normalize_currency_code(event.currency_code or event.currency)
+    if not valid or not code:
+        return "", "uncertain"
+    return code, "source"
+
+
+def _intent_currency_target(intent: ProductIntent) -> tuple[str | None, bool]:
+    targets: set[str] = set()
+    found = False
+    invalid = False
+    for values in (intent.attributes, intent.required_attributes, intent.preferred_attributes):
+        for key, value in values.items():
+            normalized_key = unicodedata.normalize("NFKC", str(key)).casefold().replace("ё", "е").strip()
+            if normalized_key not in {"currency", "expected_currency", "валюта"}:
+                continue
+            candidates = value if isinstance(value, (list, tuple, set)) else (value,)
+            for candidate in candidates:
+                if candidate is None or candidate == "":
+                    continue
+                found = True
+                code, valid = normalize_currency_code(candidate)
+                if not valid or not code:
+                    invalid = True
+                else:
+                    targets.add(code)
+    if not found:
+        return None, True
+    if invalid or len(targets) != 1:
+        return None, False
+    return next(iter(targets)), True
+
+
+def _currency_query_match(intent: ProductIntent, source_currency: str) -> bool | None:
+    target, valid = _intent_currency_target(intent)
+    if target is None:
+        return None if valid else False
+    source_code, source_valid = normalize_currency_code(source_currency)
+    return bool(source_valid and source_code == target)
 
 
 def _bounded_display_text(value: object, max_bytes: int) -> tuple[str, bool]:
@@ -231,9 +270,13 @@ def _history_price_source_eligible(event: OneCHistoryEvent) -> bool:
     else:
         # Snapshots produced before operation classification retain their established contract.
         operation_confirmed = document_type in _SAFE_PRICE_DOCUMENT_TYPES
+    currency_code, currency_valid = normalize_currency_code(event.currency_code or event.currency)
     return bool(
         event.provenance_valid
         and event.numeric_values_valid
+        and event.currency_status == "confirmed"
+        and currency_valid
+        and bool(currency_code)
         and event.price_usable
         and quantity is not None
         and quantity.is_finite()
@@ -486,7 +529,7 @@ class OneCHistoryProvider:
         if projection is None:
             return []
         offers, _, _ = self._retrieve(projection, intent, bounded)
-        return offers
+        return [self._annotate_currency_query(intent, offer) for offer in offers]
 
     def manual_search(self, intent: ProductIntent, query: str, *, limit: int = 20) -> list[dict[str, object]]:
         """Search the cached local snapshot for one user-selected history item.
@@ -554,7 +597,7 @@ class OneCHistoryProvider:
             retrieved = _RetrievedItem(
                 indexed, variant, score, HistoryRetrievalClassification.MANUAL_HISTORY_SEARCH,
             )
-            offer = self._to_offer(projection, retrieved)
+            offer = self._annotate_currency_query(intent, self._to_offer(projection, retrieved))
             match = self.matcher.match(intent, [offer])[0]
             integrity_valid = bool(
                 indexed.item.provenance_valid
@@ -563,6 +606,7 @@ class OneCHistoryProvider:
                 and event is not None
                 and event.item_id == indexed.item.item_id
                 and _history_price_source_eligible(event)
+                and _currency_query_match(intent, event.currency_code) is not False
                 and not _later_event_requires_review(indexed.item.events, event)
             )
             offer = offer.model_copy(update={
@@ -610,7 +654,7 @@ class OneCHistoryProvider:
         retrieved = _RetrievedItem(
             indexed, variant, 0.0, HistoryRetrievalClassification.MANUAL_HISTORY_SEARCH,
         )
-        offer = self._to_offer(projection, retrieved)
+        offer = self._annotate_currency_query(intent, self._to_offer(projection, retrieved))
         match = self.matcher.match(intent, [offer])[0]
         event = indexed.selected_price_event
         integrity_valid = bool(
@@ -620,6 +664,7 @@ class OneCHistoryProvider:
             and event is not None
             and event.item_id == indexed.item.item_id
             and _history_price_source_eligible(event)
+            and _currency_query_match(intent, event.currency_code) is not False
             and not _later_event_requires_review(indexed.item.events, event)
         )
         offer = offer.model_copy(update={
@@ -703,6 +748,10 @@ class OneCHistoryProvider:
             offers = [self._to_offer(projection, candidate) for candidate in retrieved]
         else:
             offers, retrieved, top_score_tie_count = self._retrieve(projection, intent, bounded)
+        offers = [
+            self._annotate_currency_query(intent, offer, source_intent=source_intent)
+            for offer in offers
+        ]
         if not offers:
             return HistoryLookupResult(
                 HistoryMatchOutcome.NO_MATCH, True, reason_code="no_candidates",
@@ -970,8 +1019,8 @@ class OneCHistoryProvider:
             else None
         )
         latest_event = max(item.events, key=_event_sort_key, default=None)
-        source_currency = event.currency if event is not None else None
-        currency, currency_basis = _effective_history_currency(source_currency)
+        currency_event = event or latest_event
+        currency, currency_basis = _effective_history_currency(currency_event)
         counterparty, counterparty_truncated = _bounded_display_text(
             event.counterparty if event is not None else "", _COUNTERPARTY_DISPLAY_MAX_BYTES,
         )
@@ -1007,6 +1056,12 @@ class OneCHistoryProvider:
             "latest_operation_basis": latest_event.operation_basis if latest_event is not None else "",
             "price_suppressed_by_later_event": later_event_requires_review,
             "currency_basis": currency_basis,
+            "currency_status": currency_event.currency_status if currency_event is not None else "missing",
+            "currency_code": currency_event.currency_code if currency_event is not None else "",
+            "currency_classification_basis": currency_event.currency_basis if currency_event is not None else "no_currency_evidence",
+            "currency_source_value": currency_event.currency_source_value if currency_event is not None else None,
+            "group_currency_source_value": currency_event.group_currency_source_value if currency_event is not None else None,
+            "currency_evidence": currency_event.currency_evidence if currency_event is not None else (),
             "unit_family": unit_family,
         }
         if counterparty_truncated:
@@ -1021,6 +1076,8 @@ class OneCHistoryProvider:
             attributes["characteristic"] = characteristic
         if unit_family:
             attributes["unit_family"] = unit_family
+        if currency:
+            attributes["currency"] = currency
         return Offer(
             offer_id=f"one_c_history:{item.item_id}",
             provider="one_c_history",
@@ -1040,6 +1097,24 @@ class OneCHistoryProvider:
             data_provenance=provenance,
             history_retrieval_classification=candidate.classification,
         )
+
+    @staticmethod
+    def _annotate_currency_query(
+        intent: ProductIntent,
+        offer: Offer,
+        *,
+        source_intent: ProductIntent | None = None,
+    ) -> Offer:
+        checks = [_currency_query_match(intent, offer.currency)]
+        if source_intent is not None:
+            checks.append(_currency_query_match(source_intent, offer.currency))
+        match_state = False if False in checks else (True if True in checks else None)
+        return offer.model_copy(update={
+            "data_provenance": {
+                **offer.data_provenance,
+                "currency_query_match": match_state,
+            },
+        })
 
     @staticmethod
     def _safe_match(
@@ -1081,6 +1156,8 @@ class OneCHistoryProvider:
         if provenance.get("effective_unit_price_gross") != event.effective_unit_price_gross:
             return False
         if not _history_price_source_eligible(event) or offer.price is None:
+            return False
+        if _currency_query_match(intent, event.currency_code) is False:
             return False
         if _valid_purchase_date(event.document_date) is None:
             return False
@@ -1137,6 +1214,8 @@ class OneCHistoryProvider:
             or event is None
             or not event.provenance_valid
             or not _history_price_source_eligible(event)
+            or _currency_query_match(source_intent, event.currency_code) is False
+            or _currency_query_match(resolved_intent, event.currency_code) is False
             or _later_event_requires_review(item.events, event)
             or resolved_match.offer.price is None
             or resolved_match.offer.price != event.effective_unit_price_gross

@@ -28,6 +28,7 @@ from averon_import.services.one_c_history.read_model import (
     OneCHistoryVariant,
 )
 from averon_import.services.one_c_history.xlsx_import import (
+    CURRENCY_CLASSIFICATION_PARSER_VERSION,
     MAX_UPLOAD_BYTES,
     MAX_EXCEL_ROWS,
     MAX_HEADER_SCAN_ROWS,
@@ -41,6 +42,7 @@ from averon_import.services.one_c_history.xlsx_import import (
     ParsedWorkbook,
     ParsedSourceRow,
     compute_row_ledger_sha256,
+    classify_source_currency,
     source_group_id,
     verify_row_ledger_source,
 )
@@ -1121,6 +1123,26 @@ class OneCHistoryRepository:
                     except (TypeError, ValueError, OverflowError):
                         event_parser_version = 0
                         operation_metadata_valid = False
+                    currency_classification = classify_source_currency(source_facts, optional_facts)
+                    currency_metadata_valid = True
+                    if event_parser_version >= CURRENCY_CLASSIFICATION_PARSER_VERSION:
+                        expected_currency_evidence = [list(item) for item in currency_classification["evidence"]]
+                        stored_currency_evidence = source_facts.get("currency_evidence")
+                        currency_metadata_valid = (
+                            source_facts.get("currency_status") == currency_classification["status"]
+                            and source_facts.get("currency_code") == currency_classification["code"]
+                            and source_facts.get("currency_basis") == currency_classification["basis"]
+                            and source_facts.get("currency_source_value") == currency_classification["source_value"]
+                            and source_facts.get("group_currency_source_value") == currency_classification["group_source_value"]
+                            and stored_currency_evidence == expected_currency_evidence
+                        )
+                        if not currency_metadata_valid:
+                            currency_classification = {
+                                **currency_classification,
+                                "status": "uncertain",
+                                "code": "",
+                                "basis": "malformed_currency_provenance",
+                            }
                     if event_parser_version >= OPERATION_CLASSIFICATION_PARSER_VERSION and not operation_metadata_present:
                         operation_metadata_valid = False
                         operation_kind = "unknown"
@@ -1184,7 +1206,13 @@ class OneCHistoryRepository:
                             warehouse = warehouse_value
                     if not optional_valid:
                         payload["integrity_conflicts"].add("malformed_descriptive_provenance")
-                    currency, currency_valid = self._source_text(optional_facts.get("currency"))
+                    currency = (
+                        currency_classification["code"]
+                        if currency_classification["status"] == "confirmed" else ""
+                    )
+                    currency_valid = isinstance(currency_classification["source_value"], (str, type(None))) and isinstance(
+                        currency_classification["group_source_value"], (str, type(None)),
+                    ) and currency_metadata_valid
                     event_fact_keys: dict[str, str] = {}
                     event_facts_valid = True
                     for field in ("article", "manufacturer", "characteristic"):
@@ -1245,6 +1273,12 @@ class OneCHistoryRepository:
                         operation_status=operation_status,
                         operation_basis=operation_basis,
                         document_reference=text_pairs["document_reference"][0],
+                        currency_status=currency_classification["status"],
+                        currency_code=currency,
+                        currency_basis=currency_classification["basis"],
+                        currency_source_value=currency_classification["source_value"],
+                        group_currency_source_value=currency_classification["group_source_value"],
+                        currency_evidence=tuple(currency_classification["evidence"]),
                     ))
 
                 expected_items = metadata.get("item_count")

@@ -990,7 +990,7 @@ def test_manual_duplicate_header_mapping_is_saved_and_reused_only_as_parser_v5_p
         assert imported["status"] == "succeeded"
         profile_id = imported["profile_id"]
         profile = service.repository.profile(profile_id)
-        assert profile is not None and profile.parser_version == 10
+        assert profile is not None and profile.parser_version == 11
 
         reused = await service.create_preview(_upload(payload), profile_id=profile_id)
         assert reused["mapping_required"] is False
@@ -1046,7 +1046,7 @@ def test_grouped_single_header_duplicate_event_price_needs_no_group_price_mappin
         ))
         assert imported["status"] == "succeeded"
         profile = service.repository.profile(imported["profile_id"])
-        assert profile is not None and profile.parser_version == 10
+        assert profile is not None and profile.parser_version == 11
 
         reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
         assert reused["mapping_required"] is False
@@ -1106,7 +1106,7 @@ def test_two_level_tdsheet_duplicate_price_headers_map_only_active_role(tmp_path
         ))
         assert imported["status"] == "succeeded"
         profile = service.repository.profile(imported["profile_id"])
-        assert profile is not None and profile.parser_version == 10
+        assert profile is not None and profile.parser_version == 11
 
         reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
         assert reused["mapping_required"] is False
@@ -1123,9 +1123,9 @@ def test_group_event_units_are_compared_and_conflict_blocks_safe_match(tmp_path,
     sheet.title = "TDSheet"
     for row_number, values in (
         (9, ["Код номенклатуры", "Наименование", "Ед. изм.", "Артикул", None, None, None, None, None]),
-        (10, [None, "Цена с НДС", "Ед. изм.", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент", "Артикул"]),
-        (11, ["UNIT-1", "Клапан тестовый", "шт", "ART-UNIT-1", None, None, None, None, None]),
-        (12, [None, 10, event_unit, 2, 20, datetime(2026, 6, 1), "Поступление товаров и услуг №1", "Поставщик", "ART-UNIT-1"]),
+        (10, [None, "Цена с НДС", "Ед. изм.", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент", "Артикул", "Валюта"]),
+        (11, ["UNIT-1", "Клапан тестовый", "шт", "ART-UNIT-1", None, None, None, None, None, None]),
+        (12, [None, 10, event_unit, 2, 20, datetime(2026, 6, 1), "Поступление товаров и услуг №1", "Поставщик", "ART-UNIT-1", "RUB"]),
     ):
         for column, value in enumerate(values, start=1):
             if value is not None:
@@ -1356,6 +1356,7 @@ def test_grouped_row_ledger_covers_groups_events_gaps_totals_and_uncertainty(tmp
     assert by_row[7]["status"] == "uncertain"
     assert json.loads(by_row[7]["classification_basis_json"])["uncertainty_codes"] == [
         "invalid_or_ambiguous_numeric_value",
+        "currency_missing",
         "operation_type_uncertain",
     ]
     assert by_row[3]["group_id"] == by_row[2]["group_id"]
@@ -1682,6 +1683,244 @@ def test_flat_sections_with_reordered_headers_use_confirmed_section_mapping(tmp_
     section_b_event = json.loads(by_row[5]["classification_basis_json"]).get("section_id")
     assert section_a and section_b_header and section_b_header == section_b_event
     assert section_a != section_b_header
+
+
+@pytest.mark.parametrize(
+    ("currency", "expected_code"),
+    [("RUB", "RUB"), ("USD", "USD"), ("EUR", "EUR"), (" USD ", "USD")],
+)
+def test_import_currency_is_normalized_with_source_and_ledger_provenance(
+    tmp_path, currency, expected_code,
+):
+    service = _make_service(tmp_path / expected_code)
+    headers = [*_operation_import_headers(), "Валюта"]
+    payload = _xlsx_bytes(
+        tmp_path / f"currency-{currency}.xlsx",
+        headers=headers,
+        rows=[[
+            "OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 8, 1),
+            "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1",
+            currency,
+        ]],
+    )
+    asyncio.run(_import_preview(service, payload))
+
+    snapshot = service.repository.read_catalog_snapshot()
+    assert snapshot is not None
+    event = snapshot.items[0].events[0]
+    assert event.currency_source_value == currency
+    assert event.currency_code == expected_code
+    assert event.currency_status == "confirmed"
+    assert event.currency_basis == "currency_column"
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    ledger = next(row for row in ledger_rows if row["source_row"] == event.source_row)
+    basis = json.loads(ledger["classification_basis_json"])
+    assert basis["currency_source_value"] == currency
+    assert basis["currency_code"] == expected_code
+    assert basis["currency_basis"] == "currency_column"
+
+    result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert result.outcome == HistoryMatchOutcome.SAFE_MATCH
+    assert result.selected_offer.currency == expected_code
+
+
+def test_currency_suffix_is_confirmed_without_a_currency_column(tmp_path):
+    service = _make_service(tmp_path / "service")
+    payload = _xlsx_bytes(
+        tmp_path / "ruble-suffix.xlsx",
+        headers=_operation_import_headers(),
+        rows=[[
+            "OP-1", "Клапан М-500", "шт", 2, "10 руб.", "20 руб.", datetime(2026, 8, 1),
+            "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1",
+        ]],
+    )
+    asyncio.run(_import_preview(service, payload))
+
+    event = service.repository.read_catalog_snapshot().items[0].events[0]
+    assert event.currency_status == "confirmed"
+    assert event.currency_code == "RUB"
+    assert event.currency_basis == "price_amount_suffix_agreement"
+    result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert result.outcome == HistoryMatchOutcome.SAFE_MATCH
+    assert result.selected_offer.currency == "RUB"
+
+
+def test_unknown_currency_is_retained_but_cannot_expose_a_safe_price(tmp_path):
+    service = _make_service(tmp_path / "service")
+    payload = _xlsx_bytes(
+        tmp_path / "unknown-currency.xlsx",
+        headers=[*_operation_import_headers(), "Валюта"],
+        rows=[[
+            "OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 8, 1),
+            "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1",
+            "USD/RUB?",
+        ]],
+    )
+    asyncio.run(_import_preview(service, payload))
+
+    event = service.repository.read_catalog_snapshot().items[0].events[0]
+    assert event.currency_source_value == "USD/RUB?"
+    assert event.currency_status == "uncertain"
+    assert event.currency_code == ""
+    result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert result.outcome == HistoryMatchOutcome.REVIEW
+    assert result.selected_offer is None
+    assert result.candidates[0].price is None
+
+
+def test_group_currency_is_inherited_only_when_event_currency_is_absent(tmp_path):
+    service = _make_service(tmp_path / "service")
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    for row_number, values in (
+        (9, ["Номенклатура, ед. изм.", "Ед. изм.", None, None, None, None, None, "Валюта"]),
+        (10, ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент", "Артикул", None]),
+        (11, ["Клапан М-500, шт", "шт", None, None, None, None, None, "RUB"]),
+        (12, [10, 2, 20, datetime(2026, 8, 1), "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1", None]),
+    ):
+        for column, value in enumerate(values, start=1):
+            if value is not None:
+                sheet.cell(row=row_number, column=column, value=value)
+    workbook_path = tmp_path / "group-inherited-currency.xlsx"
+    workbook.save(workbook_path)
+    asyncio.run(_import_preview(service, workbook_path.read_bytes()))
+
+    event = service.repository.read_catalog_snapshot().items[0].events[0]
+    assert event.currency_source_value is None
+    assert event.group_currency_source_value == "RUB"
+    assert event.currency_status == "confirmed"
+    assert event.currency_code == "RUB"
+    assert event.currency_basis == "group_currency_inherited"
+
+
+def test_reimport_keeps_currency_provenance_and_semantic_snapshot_version(tmp_path):
+    service = _make_service(tmp_path / "service")
+    payload = _xlsx_bytes(
+        tmp_path / "currency-idempotency.xlsx",
+        headers=[*_operation_import_headers(), "Валюта"],
+        rows=[[
+            "OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 8, 1),
+            "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1", "EUR",
+        ]],
+    )
+    _first_preview, first_result = asyncio.run(_import_preview(service, payload))
+    first_version = service.repository.catalog_version()
+    _second_preview, second_result = asyncio.run(_import_preview(service, payload))
+
+    assert first_result["status"] == "succeeded"
+    assert second_result["status"] in {"succeeded", "already_active"}
+    assert service.repository.catalog_version() == first_version
+    event = service.repository.read_catalog_snapshot().items[0].events[0]
+    assert event.currency_source_value == "EUR"
+    assert event.currency_code == "EUR"
+    assert event.currency_status == "confirmed"
+
+
+def test_missing_currency_is_not_assumed_to_be_rub(tmp_path):
+    service = _make_service(tmp_path / "service")
+    payload = _xlsx_bytes(
+        tmp_path / "missing-currency.xlsx",
+        headers=[*_operation_import_headers(), "Валюта"],
+        rows=[[
+            "OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 8, 1),
+            "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1",
+            None,
+        ]],
+    )
+    asyncio.run(_import_preview(service, payload))
+
+    snapshot = service.repository.read_catalog_snapshot()
+    assert snapshot is not None
+    event = snapshot.items[0].events[0]
+    assert event.currency == ""
+    assert event.currency_status == "missing"
+    assert event.currency_code == ""
+    assert event.currency_basis == "no_currency_evidence"
+    result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert result.outcome == HistoryMatchOutcome.REVIEW
+    assert result.selected_offer is None
+    assert result.candidates[0].currency == ""
+    assert result.candidates[0].price is None
+
+
+def test_currency_column_conflicting_with_price_suffix_is_review_only(tmp_path):
+    service = _make_service(tmp_path / "service")
+    payload = _xlsx_bytes(
+        tmp_path / "currency-conflict.xlsx",
+        headers=[*_operation_import_headers(), "Валюта"],
+        rows=[[
+            "OP-1", "Клапан М-500", "шт", 2, "10 руб.", "20 руб.", datetime(2026, 8, 1),
+            "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1",
+            "USD",
+        ]],
+    )
+    asyncio.run(_import_preview(service, payload))
+
+    snapshot = service.repository.read_catalog_snapshot()
+    assert snapshot is not None
+    event = snapshot.items[0].events[0]
+    assert event.reported_unit_price_gross == Decimal("10")
+    assert event.amount_gross == Decimal("20")
+    assert event.currency_source_value == "USD"
+    assert event.currency_status == "conflict"
+    assert event.currency_code == ""
+    assert event.currency_basis == "currency_column_price_suffix_conflict"
+    assert event.currency_evidence == (
+        ("currency", "USD", "USD"),
+        ("reported_unit_price_gross", "10 руб.", "RUB"),
+        ("amount_gross", "20 руб.", "RUB"),
+    )
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    ledger = next(row for row in ledger_rows if row["source_row"] == event.source_row)
+    basis = json.loads(ledger["classification_basis_json"])
+    assert basis["currency_status"] == "conflict"
+    assert basis["currency_source_value"] == "USD"
+    assert basis["currency_basis"] == "currency_column_price_suffix_conflict"
+    result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert result.outcome == HistoryMatchOutcome.REVIEW
+    assert result.selected_offer is None
+    assert result.candidates[0].price is None
+
+
+def test_group_and_event_currency_conflict_is_not_resolved_by_inheritance(tmp_path):
+    service = _make_service(tmp_path / "service")
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    for row_number, values in (
+        (9, ["Номенклатура, ед. изм.", "Ед. изм.", None, None, None, None, None, "Валюта"]),
+        (10, ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент", "Артикул", "Валюта"]),
+        (11, ["Клапан М-500, шт", "шт", None, None, None, None, None, "RUB"]),
+        (12, [10, 2, 20, datetime(2026, 8, 1), "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1", "USD"]),
+    ):
+        for column, value in enumerate(values, start=1):
+            if value is not None:
+                sheet.cell(row=row_number, column=column, value=value)
+    workbook_path = tmp_path / "group-event-currency-conflict.xlsx"
+    workbook.save(workbook_path)
+    asyncio.run(_import_preview(service, workbook_path.read_bytes()))
+
+    snapshot = service.repository.read_catalog_snapshot()
+    assert snapshot is not None
+    event = snapshot.items[0].events[0]
+    assert event.currency_source_value == "USD"
+    assert event.group_currency_source_value == "RUB"
+    assert event.currency_status == "conflict"
+    assert event.currency_code == ""
+    assert event.currency_basis == "group_event_currency_conflict"
+    assert (event.quantity, event.amount_gross, event.reported_unit_price_gross) == (
+        Decimal("2"), Decimal("20"), Decimal("10"),
+    )
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    ledger = next(row for row in ledger_rows if row["source_row"] == event.source_row)
+    basis = json.loads(ledger["classification_basis_json"])
+    assert basis["currency_source_value"] == "USD"
+    assert basis["group_currency_source_value"] == "RUB"
+    assert basis["currency_status"] == "conflict"
+    result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert result.outcome == HistoryMatchOutcome.REVIEW
+    assert result.selected_offer is None
 
 
 def test_early_valid_section_is_not_hidden_by_later_complete_header(tmp_path):
@@ -2431,8 +2670,8 @@ def test_decimal_parser_preserves_numeric_cell_and_decimal_inputs():
 
 
 def test_numeric_parser_version_keeps_existing_mapping_profiles_supported():
-    assert xlsx_import.PARSER_VERSION == 10
-    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
+    assert xlsx_import.PARSER_VERSION == 11
+    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset(range(1, 12))
 
 
 def test_import_preserves_negative_correction_facts_without_a_purchase_price(tmp_path):
@@ -2491,10 +2730,10 @@ def test_confirmed_receipt_retains_operation_evidence_and_can_be_safe(tmp_path):
     service = _make_service(tmp_path / "service")
     payload = _xlsx_bytes(
         tmp_path / "receipt.xlsx",
-        headers=_operation_import_headers(),
+        headers=[*_operation_import_headers(), "Валюта"],
         rows=[[
             "OP-1", "Клапан М-500", "шт", 2, 9, 20, datetime(2026, 8, 1),
-            "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1",
+            "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1", "RUB",
         ]],
     )
 
@@ -2535,10 +2774,10 @@ def test_operation_metadata_absence_is_legacy_only_for_pre_p31_snapshots(
     service = _make_service(tmp_path / str(stored_parser_version))
     payload = _xlsx_bytes(
         tmp_path / f"operation-metadata-{stored_parser_version}.xlsx",
-        headers=_operation_import_headers(),
+        headers=[*_operation_import_headers(), "Валюта"],
         rows=[[
             "OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 8, 1),
-            "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1",
+            "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1", "RUB",
         ]],
     )
     asyncio.run(_import_preview(service, payload))
@@ -2567,6 +2806,104 @@ def test_operation_metadata_absence_is_legacy_only_for_pre_p31_snapshots(
         assert event.provenance_valid is False
         assert event.operation_status == "uncertain"
         assert result.selected_offer is None
+
+
+@pytest.mark.parametrize(
+    ("currency", "expected_status", "expected_code", "expected_outcome"),
+    [
+        ("USD", "confirmed", "USD", HistoryMatchOutcome.SAFE_MATCH),
+        (None, "missing", "", HistoryMatchOutcome.REVIEW),
+    ],
+)
+def test_pre_p32_snapshot_currency_is_derived_without_rub_default(
+    tmp_path, currency, expected_status, expected_code, expected_outcome,
+):
+    service = _make_service(tmp_path / str(currency))
+    payload = _xlsx_bytes(
+        tmp_path / f"legacy-currency-{currency}.xlsx",
+        headers=[*_operation_import_headers(), "Валюта"],
+        rows=[[
+            "OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 8, 1),
+            "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1", currency,
+        ]],
+    )
+    asyncio.run(_import_preview(service, payload))
+    with sqlite3.connect(service.repository.database_path) as connection:
+        event_id, source_facts_json = connection.execute(
+            "SELECT event_id,source_facts_json FROM purchase_events LIMIT 1"
+        ).fetchone()
+        source_facts = json.loads(source_facts_json)
+        for key in (
+            "currency_status", "currency_code", "currency_basis", "currency_source_value",
+            "group_currency_source_value", "currency_evidence",
+        ):
+            source_facts.pop(key, None)
+        connection.execute(
+            "UPDATE purchase_events SET parser_version=10,source_facts_json=? WHERE event_id=?",
+            (json.dumps(source_facts, ensure_ascii=False, separators=(",", ":")), event_id),
+        )
+        metadata = {
+            key: json.loads(value)
+            for key, value in connection.execute("SELECT key,value FROM import_metadata").fetchall()
+        }
+        metadata["parser_version"] = 10
+        metadata["original_source"]["parser_version"] = 10
+        metadata["row_ledger"]["parser_version"] = 10
+        rows = []
+        for raw in connection.execute(
+            "SELECT source_row,role,status,classification_basis_json,group_number,group_id,event_id,evidence_sha256,evidence_cell_count "
+            "FROM source_row_ledger ORDER BY source_row"
+        ).fetchall():
+            basis = json.loads(raw[3])
+            for key in (
+                "currency_status", "currency_code", "currency_basis", "currency_source_value",
+                "group_currency_source_value", "currency_evidence",
+            ):
+                basis.pop(key, None)
+            uncertainty_codes = basis.get("uncertainty_codes", [])
+            if isinstance(uncertainty_codes, list):
+                basis["uncertainty_codes"] = [code for code in uncertainty_codes if code != "currency_missing"]
+                if raw[1] == "event" and not basis["uncertainty_codes"]:
+                    raw_status = "interpreted"
+                else:
+                    raw_status = raw[2]
+            else:
+                raw_status = raw[2]
+            encoded_basis = json.dumps(basis, ensure_ascii=False, separators=(",", ":"))
+            connection.execute(
+                "UPDATE source_row_ledger SET status=?,classification_basis_json=? WHERE source_row=?",
+                (raw_status, encoded_basis, raw[0]),
+            )
+            rows.append(xlsx_import.ParsedSourceRow(
+                source_row=raw[0], role=raw[1], status=raw_status, classification_basis=basis,
+                group_number=raw[4], group_id=raw[5], event_id=raw[6],
+                evidence_sha256=raw[7], evidence_cell_count=raw[8],
+            ))
+        ledger_sha = xlsx_import.compute_row_ledger_sha256(
+            rows,
+            source_sha256=metadata["sha256"],
+            sheet_name=metadata["sheet_name"],
+            parser_version=10,
+            interpretation_sha256=metadata["row_ledger"]["interpretation_sha256"],
+        )
+        metadata["row_ledger"]["row_ledger_sha256"] = ledger_sha
+        for key in ("parser_version", "original_source", "row_ledger"):
+            connection.execute(
+                "UPDATE import_metadata SET value=? WHERE key=?",
+                (json.dumps(metadata[key], ensure_ascii=False, separators=(",", ":")), key),
+            )
+
+    legacy_metadata = service.repository.active_metadata()
+    assert legacy_metadata["parser_version"] == 10
+    assert service.repository.has_valid_row_ledger(legacy_metadata)
+    assert service.repository.has_valid_original_source(legacy_metadata)
+    event = service.repository.read_catalog_snapshot().items[0].events[0]
+    result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert event.currency_status == expected_status
+    assert event.currency_code == expected_code
+    assert result.outcome == expected_outcome
+    if expected_status == "missing":
+        assert result.candidates[0].price is None
 
 
 def test_confirmed_negative_return_is_preserved_and_blocks_older_price(tmp_path):

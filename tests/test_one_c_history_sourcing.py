@@ -20,6 +20,7 @@ from averon_import.services.one_c_history.xlsx_import import (
     ParsedWorkbook,
     compute_interpretation_sha256,
     compute_row_ledger_sha256,
+    classify_source_currency,
     source_group_id,
 )
 from averon_import.services.sourcing.models import (
@@ -60,7 +61,7 @@ def _event(
     counterparty="Контрагент синтетический",
     document_type="Поступление товаров и услуг",
     warehouse="",
-    currency=None,
+    currency="RUB",
     group_number=1,
     operation_kind=None,
     operation_status=None,
@@ -92,6 +93,30 @@ def _event(
             else "unrecognized_document_operation" if operation_kind == "unknown"
             else "explicit_document_type"
         )
+    optional_facts = {
+        "article": article,
+        "manufacturer": manufacturer,
+        "characteristic": characteristic,
+        "currency": currency,
+        **({"warehouse": warehouse} if warehouse != "__omit__" else {}),
+    }
+    source_facts = {
+        "operation_kind": operation_kind,
+        "operation_status": operation_status,
+        "operation_basis": operation_basis,
+        "currency_source_value": currency,
+        "reported_unit_price_gross": reported,
+        "amount_gross": amount,
+    }
+    currency_classification = classify_source_currency(source_facts, optional_facts)
+    source_facts.update({
+        "currency_status": currency_classification["status"],
+        "currency_code": currency_classification["code"],
+        "currency_basis": currency_classification["basis"],
+        "currency_source_value": currency_classification["source_value"],
+        "group_currency_source_value": currency_classification["group_source_value"],
+        "currency_evidence": [list(item) for item in currency_classification["evidence"]],
+    })
     return ParsedEvent(
         item_key=item_id,
         item_code=item_code,
@@ -111,18 +136,8 @@ def _event(
         effective_unit_price_gross=price,
         amount_gross=amount,
         price_usable=price_usable,
-        optional_facts={
-            "article": article,
-            "manufacturer": manufacturer,
-            "characteristic": characteristic,
-            "currency": currency,
-            **({"warehouse": warehouse} if warehouse != "__omit__" else {}),
-        },
-        source_facts={
-            "operation_kind": operation_kind,
-            "operation_status": operation_status,
-            "operation_basis": operation_basis,
-        },
+        optional_facts=optional_facts,
+        source_facts=source_facts,
         operation_kind=operation_kind,
         operation_status=operation_status,
         operation_basis=operation_basis,
@@ -770,9 +785,9 @@ def test_conservative_exact_source_name_normalizer_preserves_punctuation_and_ord
     assert normalize_exact_source_name("Клапан DN50 M-500") != normalize_exact_source_name("Клапан M-500 DN50")
 
 
-def test_exact_source_name_unit_with_specification_token_is_safe_and_uses_company_currency_default(tmp_path):
+def test_exact_source_name_unit_with_specification_token_requires_source_currency(tmp_path):
     repository, provider = _provider(tmp_path, [
-        _event(name="Клапан M-500", article="ART-001", currency=None),
+        _event(name="Клапан M-500", article="ART-001", currency="RUB"),
     ])
     source = _intent(name="Клапан M-500", article="")
 
@@ -782,8 +797,8 @@ def test_exact_source_name_unit_with_specification_token_is_safe_and_uses_compan
     assert result.safe_basis == HistorySafeMatchBasis.EXACT_SOURCE_NAME_UNIT
     assert result.selected_offer is not None
     assert result.selected_offer.currency == "RUB"
-    assert result.selected_offer.data_provenance["currency_basis"] == "company_default"
-    assert repository.read_catalog_snapshot().items[0].events[0].currency == ""
+    assert result.selected_offer.data_provenance["currency_basis"] == "source"
+    assert repository.read_catalog_snapshot().items[0].events[0].currency == "RUB"
     assert result.selected_offer.availability is None
     assert result.selected_offer.url == ""
 
@@ -1200,7 +1215,7 @@ def test_multiple_equally_strong_article_matches_are_ambiguous(tmp_path):
     assert len([match for match in result.match_results if match.decision == MatchDecision.MATCH]) == 2
 
 
-def test_historical_offer_never_claims_live_availability_or_url_and_uses_company_currency_default(tmp_path):
+def test_historical_offer_without_currency_has_no_price_or_invented_currency(tmp_path):
     _, provider = _provider(tmp_path, [_event(currency=None)])
 
     offer = provider.search(_intent())[0]
@@ -1208,15 +1223,16 @@ def test_historical_offer_never_claims_live_availability_or_url_and_uses_company
     assert offer.availability is None
     assert "неизвестна" in offer.availability_text.casefold()
     assert offer.url == ""
-    assert offer.currency == "RUB"
-    assert offer.data_provenance["currency_basis"] == "company_default"
+    assert offer.currency == ""
+    assert offer.price is None
+    assert offer.data_provenance["currency_basis"] == "missing"
 
 
 @pytest.mark.parametrize(
     ("source_currency", "effective_currency", "currency_basis"),
     [
-        (None, "RUB", "company_default"),
-        ("", "RUB", "company_default"),
+        (None, "", "missing"),
+        ("", "", "missing"),
         ("RUB", "RUB", "source"),
         ("rub", "RUB", "source"),
         ("USD", "USD", "source"),
@@ -1237,7 +1253,9 @@ def test_currency_policy_is_applied_to_offer_without_reimport_or_source_mutation
 
     offer = provider.search(_intent())[0]
 
-    assert source_event_currency == (source_currency or "")
+    assert source_event_currency == effective_currency
+    stored_event = repository.read_catalog_snapshot().items[0].events[0]
+    assert stored_event.currency_source_value == source_currency
     assert repository.read_catalog_snapshot().items[0].events[0].currency == source_event_currency
     assert repository.catalog_version() == active_version
     assert offer.currency == effective_currency
@@ -1254,6 +1272,53 @@ def test_source_currency_is_normalized_and_price_fields_remain_decimal(tmp_path)
     assert offer.price == Decimal("12.50")
     assert offer.data_provenance["reported_unit_price_gross"] == Decimal("12.50")
     assert offer.data_provenance["effective_unit_price_gross"] == Decimal("12.50")
+
+
+def test_explicit_query_currency_mismatch_cannot_be_safe(tmp_path):
+    _, provider = _provider(tmp_path, [_event(currency="USD")])
+    intent = _intent().model_copy(update={"attributes": {"currency": "RUB"}})
+
+    result = provider.lookup(intent)
+
+    assert result.outcome == HistoryMatchOutcome.REVIEW
+    assert result.selected_offer is None
+    assert len(result.candidates) == 1
+    assert result.candidates[0].currency == "USD"
+    assert result.candidates[0].price == Decimal("12.50")
+    assert result.candidates[0].data_provenance["currency_query_match"] is False
+
+
+def test_explicit_query_currency_match_remains_safe(tmp_path):
+    _, provider = _provider(tmp_path, [_event(currency="USD")])
+    intent = _intent().model_copy(update={"attributes": {"currency": "USD"}})
+
+    result = provider.lookup(intent)
+
+    assert result.outcome == HistoryMatchOutcome.SAFE_MATCH
+    assert result.selected_offer is not None
+    assert result.selected_offer.currency == "USD"
+    assert result.selected_offer.data_provenance["currency_query_match"] is True
+
+
+def test_manual_history_routes_mark_currency_mismatch_untrusted(tmp_path):
+    _, provider = _provider(tmp_path, [_event(currency="USD")])
+    intent = _intent().model_copy(update={"attributes": {"currency": "RUB"}})
+
+    candidates = provider.manual_search(intent, "Насос тестовый")
+    assert len(candidates) == 1
+    assert candidates[0]["offer"].currency == "USD"
+    assert candidates[0]["offer"].data_provenance["currency_query_match"] is False
+    assert candidates[0]["integrity_valid"] is False
+
+    materialized = provider.materialize_manual_ref(
+        intent,
+        history_item_id=candidates[0]["offer"].source_item_id,
+        variant_id=candidates[0]["variant_id"],
+    )
+    assert materialized is not None
+    assert materialized["offer"].currency == "USD"
+    assert materialized["offer"].data_provenance["currency_query_match"] is False
+    assert materialized["integrity_valid"] is False
 
 
 def test_snapshot_version_uses_source_and_semantic_identity_not_import_time(tmp_path):
@@ -1552,7 +1617,7 @@ def test_provider_only_default_is_identical_and_never_touches_history(tmp_path, 
 def test_one_c_then_provider_safe_history_row_skips_provider_network(tmp_path):
     service, _, _, live = _routed_service(
         tmp_path,
-        [_event(name="Клапан M-500", article="", currency=None)],
+        [_event(name="Клапан M-500", article="", currency="RUB")],
     )
 
     result = service.search_row_routed(
@@ -1621,7 +1686,7 @@ def test_historical_routing_has_no_age_cutoff_for_user_selected_periods(
 def test_provider_only_cached_result_cannot_satisfy_one_c_only(tmp_path):
     service, _, _, live = _routed_service(
         tmp_path,
-        [_event(name="Клапан M-500", article="", currency=None)],
+        [_event(name="Клапан M-500", article="", currency="RUB")],
     )
     row = _row("Клапан M-500")
     live_result = service.search_row(row, ai_rerank=False)
@@ -1783,7 +1848,7 @@ def test_one_c_only_review_and_unavailable_never_call_live_provider(tmp_path):
 def test_one_c_only_safe_never_calls_live_provider(tmp_path):
     service, _, _, live = _routed_service(
         tmp_path,
-        [_event(name="Клапан M-500", article="", currency=None)],
+        [_event(name="Клапан M-500", article="", currency="RUB")],
     )
 
     result = service.search_row_routed(_row("Клапан M-500"), source_mode="one_c_only", ai_rerank=False)
@@ -1797,7 +1862,7 @@ def test_one_c_only_safe_never_calls_live_provider(tmp_path):
 def test_mixed_project_falls_back_per_row_and_keeps_historical_amount_out_of_live_totals(tmp_path, monkeypatch):
     service, repository, _, live = _routed_service(
         tmp_path,
-        [_event(name="Клапан M-500", article="", currency=None)],
+        [_event(name="Клапан M-500", article="", currency="RUB")],
     )
     snapshot_reads = 0
     read_snapshot = repository.read_catalog_snapshot
@@ -1849,13 +1914,13 @@ def test_search_intent_routing_requires_explicit_source_intent(tmp_path):
 def test_routed_lookup_observes_active_snapshot_version_after_activation(tmp_path):
     service, repository, _, live = _routed_service(
         tmp_path,
-        [_event(name="Клапан M-500", article="", currency=None)],
+        [_event(name="Клапан M-500", article="", currency="RUB")],
     )
     first = service.search_row_routed(_row("Клапан M-500"), source_mode="one_c_only", ai_rerank=False)
     first_version = first.route.history_catalog_version
     _activate(
         repository,
-        [_event(name="Клапан M-501", article="", currency=None)],
+        [_event(name="Клапан M-501", article="", currency="RUB")],
         source_sha="7" * 64,
         fingerprint="8" * 64,
     )

@@ -24,7 +24,8 @@ from averon_import.services.one_c_history.models import FIELD_NAMES
 
 
 OPERATION_CLASSIFICATION_PARSER_VERSION = 10
-PARSER_VERSION = OPERATION_CLASSIFICATION_PARSER_VERSION
+CURRENCY_CLASSIFICATION_PARSER_VERSION = 11
+PARSER_VERSION = CURRENCY_CLASSIFICATION_PARSER_VERSION
 SUPPORTED_PROFILE_PARSER_VERSIONS = frozenset(range(1, PARSER_VERSION + 1))
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_ZIP_MEMBERS = 1500
@@ -45,6 +46,18 @@ _MIN_DECIMAL_EXPONENT = -18
 _MAX_DECIMAL_ADJUSTED = 30
 _MAX_NUMERIC_LEXEME_LENGTH = 128
 _CURRENCY_SUFFIX_RE = re.compile(r"\s*(?:₽|руб(?:\.|ля|лей)?|rub)$", re.IGNORECASE)
+_CURRENCY_VALUE_MAX_LENGTH = 128
+_SUPPORTED_CURRENCY_CODES = frozenset({
+    "AED", "AMD", "AUD", "AZN", "BYN", "CAD", "CHF", "CNY", "CZK", "DKK", "EUR", "GBP",
+    "GEL", "HKD", "HUF", "IDR", "ILS", "INR", "IRR", "ISK", "JPY", "KGS", "KRW", "KWD",
+    "KZT", "MXN", "MYR", "NGN", "NOK", "NZD", "OMR", "PLN", "QAR", "RON", "RUB", "SAR",
+    "SEK", "SGD", "THB", "TJS", "TMT", "TRY", "TWD", "UAH", "USD", "UZS", "VND", "ZAR",
+})
+_CURRENCY_ALIASES = {
+    "₽": "RUB", "руб": "RUB", "руб.": "RUB", "рубль": "RUB", "рубля": "RUB",
+    "рублей": "RUB", "российский рубль": "RUB", "рубль российский": "RUB",
+    "евро": "EUR", "доллар сша": "USD", "доллары сша": "USD", "us dollar": "USD",
+}
 _NESTED_GROUP_LABEL_RE = re.compile(
     r"^\s*(раздел|секция|подраздел|подгруппа|номенклатура)\s*:\s*(\S.*?)\s*$",
     re.IGNORECASE,
@@ -1697,6 +1710,141 @@ def _parse_decimal(value: object) -> Decimal | None:
     return _parse_decimal_result(value)[0]
 
 
+def normalize_currency_code(value: object) -> tuple[str | None, bool]:
+    """Normalize only explicit, supported currency identifiers; never infer a default."""
+    if value is None:
+        return None, True
+    if not isinstance(value, str):
+        return None, False
+    if len(value) > _CURRENCY_VALUE_MAX_LENGTH:
+        return None, False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None, False
+    normalized = " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+    if not normalized:
+        return None, True
+    alias_code = _CURRENCY_ALIASES.get(normalized)
+    if alias_code:
+        return alias_code, True
+    code = normalized.upper()
+    if code in _SUPPORTED_CURRENCY_CODES:
+        return code, True
+    return None, False
+
+
+def _currency_source_cell_value(value: object) -> str | None:
+    """Keep the exact cell text for currency provenance, including surrounding spaces."""
+    if value is None:
+        return None
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return str(value)
+
+
+def classify_source_currency(
+    source_facts: dict[str, object] | object,
+    optional_facts: dict[str, object] | object | None = None,
+) -> dict[str, object]:
+    """Classify source-backed currency evidence without applying locale or company defaults."""
+    source = source_facts if isinstance(source_facts, dict) else {}
+    optional = optional_facts if isinstance(optional_facts, dict) else {}
+    if "currency_source_value" in source:
+        event_raw = source.get("currency_source_value")
+    elif source.get("currency") not in (None, ""):
+        event_raw = source.get("currency")
+    elif optional.get("currency") not in (None, ""):
+        event_raw = optional.get("currency")
+    else:
+        event_raw = source.get("currency")
+    if "group_currency_source_value" in source:
+        group_raw = source.get("group_currency_source_value")
+    else:
+        group_raw = source.get("group_currency")
+
+    evidence: list[tuple[str, str, str]] = []
+    recognized: dict[str, str] = {}
+    unknown_present = False
+    for field, raw_value in (("currency", event_raw), ("group_currency", group_raw)):
+        if raw_value is None or raw_value == "":
+            continue
+        raw = raw_value if isinstance(raw_value, str) else str(raw_value)
+        code, valid = normalize_currency_code(raw_value)
+        if valid and code is None:
+            continue
+        if not valid or code is None:
+            unknown_present = True
+            evidence.append((field, raw[:_CURRENCY_VALUE_MAX_LENGTH], ""))
+            continue
+        recognized[field] = code
+        evidence.append((field, raw[:_CURRENCY_VALUE_MAX_LENGTH], code))
+
+    suffix_codes: dict[str, str] = {}
+    for field in ("reported_unit_price_gross", "amount_gross"):
+        raw_value = source.get(f"{field}_source_value", source.get(field))
+        if not isinstance(raw_value, str):
+            continue
+        bounded_raw = raw_value[:_CURRENCY_VALUE_MAX_LENGTH]
+        if _CURRENCY_SUFFIX_RE.search(raw_value):
+            suffix_codes[field] = "RUB"
+            evidence.append((field, bounded_raw, "RUB"))
+
+    distinct_codes = set(recognized.values()) | set(suffix_codes.values())
+    basis = ""
+    if len(distinct_codes) > 1:
+        if recognized.get("currency") and recognized.get("group_currency") and recognized["currency"] != recognized["group_currency"]:
+            basis = "group_event_currency_conflict"
+        elif recognized.get("currency") and any(code != recognized["currency"] for code in suffix_codes.values()):
+            basis = "currency_column_price_suffix_conflict"
+        elif recognized.get("group_currency") and any(code != recognized["group_currency"] for code in suffix_codes.values()):
+            basis = "group_currency_price_suffix_conflict"
+        else:
+            basis = "price_amount_currency_conflict"
+        status, code = "conflict", ""
+    elif unknown_present:
+        status, code, basis = "uncertain", "", "unrecognized_currency_value"
+    elif not distinct_codes:
+        status, code, basis = "missing", "", "no_currency_evidence"
+    else:
+        code = next(iter(distinct_codes))
+        if recognized.get("currency") and recognized.get("group_currency"):
+            basis = "event_group_currency_agreement"
+        elif recognized.get("currency") and suffix_codes:
+            basis = "currency_column_price_suffix_agreement"
+        elif recognized.get("group_currency") and suffix_codes:
+            basis = "group_currency_price_suffix_agreement"
+        elif recognized.get("currency"):
+            basis = "currency_column"
+        elif recognized.get("group_currency"):
+            basis = "group_currency_inherited"
+        elif len(suffix_codes) > 1:
+            basis = "price_amount_suffix_agreement"
+        else:
+            basis = "price_suffix"
+        status = "confirmed"
+
+    return {
+        "status": status,
+        "code": code,
+        "basis": basis,
+        "source_value": event_raw if isinstance(event_raw, str) else (str(event_raw) if event_raw is not None else None),
+        "group_source_value": group_raw if isinstance(group_raw, str) else (str(group_raw) if group_raw is not None else None),
+        "evidence": tuple(evidence),
+    }
+
+
+def _currency_ledger_basis(source_facts: dict[str, object]) -> dict[str, object]:
+    currency = classify_source_currency(source_facts)
+    return {
+        "currency_status": currency["status"],
+        "currency_code": currency["code"],
+        "currency_basis": currency["basis"],
+        "group_currency_source_value": currency["group_source_value"],
+        "currency_evidence": [list(item) for item in currency["evidence"]],
+    }
+
+
 def _decimal_text(value: Decimal | None) -> str | None:
     if value is None:
         return None
@@ -2029,6 +2177,8 @@ def parse_workbook(
         event_dates: list[str] = []
         invalid_numeric_event_count = 0
         operation_review_rows: list[int] = []
+        currency_review_count = 0
+        currency_review_rows: list[int] = []
         unit_conflict_count = 0
         unit_conflict_rows: list[int] = []
         group_count = 0
@@ -2367,6 +2517,9 @@ def parse_workbook(
                             f"group_{field}": _cell_value(_mapped(row, group_mapping, field))
                             for field in FIELD_NAMES if field != "warehouse" and group_mapping.get(field) is not None
                         }
+                        group_source["group_currency_source_value"] = _currency_source_cell_value(
+                            _mapped(row, group_mapping, "currency")
+                        )
                         group_id = source_group_id(file_sha256, sheet_name, group_count)
                         item_depth = max((node.depth for node in hierarchy_context), default=-1) + 1
                         group_path = tuple(hierarchy_context)
@@ -2406,6 +2559,7 @@ def parse_workbook(
                                 "hierarchy_role": "nomenclature",
                                 "hierarchy_depth": item_depth,
                                 "group_path": [parent.to_dict() for parent in (*group_path, item_node)],
+                                **_currency_ledger_basis(group_source),
                             },
                             group_number=group_count,
                             group_id=row_group_id,
@@ -2525,6 +2679,9 @@ def parse_workbook(
                             f"group_{field}": _cell_value(_mapped(row, event_mapping, field))
                             for field in FIELD_NAMES if event_mapping.get(field) is not None
                         }
+                        group_source["group_currency_source_value"] = _currency_source_cell_value(
+                            _mapped(row, event_mapping, "currency")
+                        )
                         current_item = _GroupContext(
                             item_code=item_code_value,
                             item_name=group_name,
@@ -2542,6 +2699,7 @@ def parse_workbook(
                             classification_basis={
                                 "rule": "identity_fields_without_event_evidence",
                                 "identity_fields_present": group_identity_fields,
+                                **_currency_ledger_basis(group_source),
                             },
                             group_number=group_count,
                             group_id=row_group_id,
@@ -2628,6 +2786,9 @@ def parse_workbook(
                     unit_values.add(unit)
             if raw_group_label:
                 source_facts["raw_item_label"] = raw_group_label
+            source_facts["currency_source_value"] = _currency_source_cell_value(
+                _mapped(row, event_mapping, "currency")
+            )
 
             if name and not unit and item_name_parse_strategy != "none":
                 name, unit = _split_name_unit(name, unit, item_name_parse_strategy)
@@ -2695,6 +2856,19 @@ def parse_workbook(
             quantity = numeric_values["quantity"]
             reported_price = numeric_values["reported_unit_price_gross"]
             amount = numeric_values["amount_gross"]
+            currency_classification = classify_source_currency(source_facts, optional)
+            source_facts.update({
+                "currency_status": currency_classification["status"],
+                "currency_code": currency_classification["code"],
+                "currency_basis": currency_classification["basis"],
+                "currency_source_value": currency_classification["source_value"],
+                "group_currency_source_value": currency_classification["group_source_value"],
+                "currency_evidence": [list(item) for item in currency_classification["evidence"]],
+            })
+            if currency_classification["status"] != "confirmed":
+                currency_review_count += 1
+                if len(currency_review_rows) < MAX_WARNING_EXAMPLES:
+                    currency_review_rows.append(row_number)
             document_reference = _cell_value(_mapped(row, event_mapping, "document_reference")) or ""
             explicit_document_type = _mapped(row, event_mapping, "document_type")
             document_type = _document_type_value(explicit_document_type, document_reference)
@@ -2765,6 +2939,8 @@ def parse_workbook(
                 uncertainty_codes.append("invalid_or_ambiguous_numeric_value")
             if unit_conflict:
                 uncertainty_codes.append("group_event_unit_conflict")
+            if currency_classification["status"] != "confirmed":
+                uncertainty_codes.append(f"currency_{currency_classification['status']}")
             if not name:
                 uncertainty_codes.append("item_identity_missing")
             if operation_status == "uncertain":
@@ -2789,6 +2965,12 @@ def parse_workbook(
                     "operation_kind": operation_kind,
                     "operation_status": operation_status,
                     "operation_basis": operation_basis,
+                    "currency_status": currency_classification["status"],
+                    "currency_code": currency_classification["code"],
+                    "currency_basis": currency_classification["basis"],
+                    "currency_source_value": currency_classification["source_value"],
+                    "group_currency_source_value": currency_classification["group_source_value"],
+                    "currency_evidence": [list(item) for item in currency_classification["evidence"]],
                     "uncertainty_codes": uncertainty_codes,
                     **({"group_path": event_group_path} if event_group_path else {}),
                 },
@@ -2825,6 +3007,13 @@ def parse_workbook(
                 "count": operation_review_count,
                 "source_rows": operation_review_rows,
                 "message": "Тип операции не подтверждён или её влияние на историческую цену не установлено. Исходные значения сохранены; безопасное сопоставление запрещено.",
+            })
+        if currency_review_count:
+            warnings.append({
+                "code": "currency_requiring_review",
+                "count": currency_review_count,
+                "source_rows": currency_review_rows,
+                "message": "Валюта части закупочных событий отсутствует, не распознана или конфликтует с другими исходными признаками. Исходные данные сохранены; безопасное сопоставление таких цен запрещено.",
             })
         if invalid_numeric_event_count:
             warnings.append({
@@ -2984,8 +3173,8 @@ def summarize_rows(parsed: ParsedWorkbook) -> list[dict]:
 
 
 __all__ = [
-    "FIELD_ALIASES", "MAX_PREVIEW_ROWS", "PARSER_VERSION", "ROW_EVIDENCE_FORMAT", "ROW_LEDGER_VERSION",
+    "CURRENCY_CLASSIFICATION_PARSER_VERSION", "FIELD_ALIASES", "MAX_PREVIEW_ROWS", "PARSER_VERSION", "ROW_EVIDENCE_FORMAT", "ROW_LEDGER_VERSION",
     "SUPPORTED_PROFILE_PARSER_VERSIONS", "ParsedSourceRow", "ParsedWorkbook",
-    "OneCImportError", "detect_workbook", "header_signature", "inspect_sheet", "parse_workbook",
+    "OneCImportError", "classify_source_currency", "detect_workbook", "header_signature", "inspect_sheet", "normalize_currency_code", "parse_workbook",
     "preflight_xlsx", "compute_row_ledger_sha256", "source_group_id", "verify_row_ledger_source",
 ]

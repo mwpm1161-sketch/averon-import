@@ -47,6 +47,12 @@ class OneCHistoryEvent:
     operation_status: str = ""
     operation_basis: str = ""
     document_reference: str = ""
+    currency_status: str = "uncertain"
+    currency_code: str = ""
+    currency_basis: str = ""
+    currency_source_value: str | None = None
+    group_currency_source_value: str | None = None
+    currency_evidence: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
