@@ -29,6 +29,7 @@ from averon_import.services.one_c_history.read_model import (
 )
 from averon_import.services.one_c_history.xlsx_import import (
     CURRENCY_CLASSIFICATION_PARSER_VERSION,
+    TAX_BASIS_CLASSIFICATION_PARSER_VERSION,
     MAX_UPLOAD_BYTES,
     MAX_EXCEL_ROWS,
     MAX_HEADER_SCAN_ROWS,
@@ -43,6 +44,7 @@ from averon_import.services.one_c_history.xlsx_import import (
     ParsedSourceRow,
     compute_row_ledger_sha256,
     classify_source_currency,
+    classify_source_tax_basis,
     source_group_id,
     verify_row_ledger_source,
 )
@@ -1143,6 +1145,32 @@ class OneCHistoryRepository:
                                 "code": "",
                                 "basis": "malformed_currency_provenance",
                             }
+                    tax_classification = {
+                        "tax_basis_status": "unknown",
+                        "tax_basis": "unknown",
+                        "tax_basis_basis": "legacy_tax_basis_unverified",
+                        "tax_basis_evidence": [],
+                    }
+                    tax_metadata_valid = False
+                    if event_parser_version >= TAX_BASIS_CLASSIFICATION_PARSER_VERSION:
+                        expected_tax = classify_source_tax_basis(source_facts)
+                        tax_metadata_valid = (
+                            all(
+                                isinstance(source_facts.get(key), (str, type(None)))
+                                for key in (
+                                    "reported_unit_price_header", "amount_header", "vat_rate_header",
+                                    "vat_rate_source_value",
+                                )
+                            )
+                            and source_facts.get("tax_basis_status") == expected_tax["tax_basis_status"]
+                            and source_facts.get("tax_basis") == expected_tax["tax_basis"]
+                            and source_facts.get("tax_basis_basis") == expected_tax["tax_basis_basis"]
+                            and source_facts.get("tax_basis_evidence") == expected_tax["tax_basis_evidence"]
+                        )
+                        if tax_metadata_valid:
+                            tax_classification = expected_tax
+                        else:
+                            tax_classification["tax_basis_basis"] = "malformed_tax_provenance"
                     if event_parser_version >= OPERATION_CLASSIFICATION_PARSER_VERSION and not operation_metadata_present:
                         operation_metadata_valid = False
                         operation_kind = "unknown"
@@ -1261,7 +1289,7 @@ class OneCHistoryRepository:
                         effective_unit_price_gross=numeric_pairs[2][0],
                         amount_gross=numeric_pairs[3][0],
                         price_usable=price_usable,
-                        price_basis=text_pairs["price_basis"][0],
+                        price_basis=tax_classification["tax_basis"],
                         raw_unit=text_pairs["raw_unit"][0],
                         unit_family=text_pairs["unit_family"][0] or None,
                         currency=currency,
@@ -1279,6 +1307,29 @@ class OneCHistoryRepository:
                         currency_source_value=currency_classification["source_value"],
                         group_currency_source_value=currency_classification["group_source_value"],
                         currency_evidence=tuple(currency_classification["evidence"]),
+                        tax_basis_status=tax_classification["tax_basis_status"],
+                        tax_basis=tax_classification["tax_basis"],
+                        tax_basis_basis=tax_classification["tax_basis_basis"],
+                        reported_unit_price_header=(
+                            source_facts.get("reported_unit_price_header")
+                            if isinstance(source_facts.get("reported_unit_price_header"), str) else None
+                        ),
+                        amount_header=(
+                            source_facts.get("amount_header")
+                            if isinstance(source_facts.get("amount_header"), str) else None
+                        ),
+                        vat_rate_source_value=(
+                            source_facts.get("vat_rate_source_value")
+                            if isinstance(source_facts.get("vat_rate_source_value"), str) else None
+                        ),
+                        vat_rate_header=(
+                            source_facts.get("vat_rate_header")
+                            if isinstance(source_facts.get("vat_rate_header"), str) else None
+                        ),
+                        tax_basis_evidence=tuple(
+                            tuple(item) for item in tax_classification["tax_basis_evidence"]
+                            if isinstance(item, list) and len(item) == 2
+                        ),
                     ))
 
                 expected_items = metadata.get("item_count")
@@ -1372,6 +1423,16 @@ class OneCHistoryRepository:
             raise OneCImportError("Исходный XLSX не соответствует проверяемому snapshot.")
         staging = self.root / f".history-{parsed.file_sha256[:12]}-{os.getpid()}-{threading.get_ident()}.staging.sqlite3"
         staging.unlink(missing_ok=True)
+        tax_bases = {
+            event.source_facts.get("tax_basis")
+            if event.source_facts.get("tax_basis_status") == "confirmed" else "unknown"
+            for event in parsed.events
+            if event.source_facts.get("reported_unit_price_gross") not in (None, "")
+            or event.source_facts.get("amount_gross") not in (None, "")
+        }
+        snapshot_price_basis = (
+            next(iter(tax_bases)) if len(tax_bases) == 1 else "mixed_or_unknown" if tax_bases else "unknown"
+        )
         metadata = {
             "sha256": parsed.file_sha256,
             "original_filename": parsed.filename,
@@ -1383,7 +1444,7 @@ class OneCHistoryRepository:
             "mapping_profile_id": profile_id,
             "semantic_import_fingerprint": semantic_import_fingerprint,
             "identity_quality": "stable_code_present" if parsed.missing_code_count == 0 else "degraded_missing_stable_code",
-            "price_basis": "gross_including_vat",
+            "price_basis": snapshot_price_basis,
             "item_count": parsed.item_count,
             "group_count": parsed.group_count,
             "physical_row_count": parsed.physical_row_count,
@@ -1570,7 +1631,8 @@ class OneCHistoryRepository:
                             event.document_date, event.document_type, event.document_reference,
                             event.counterparty, event.contract, event.quantity,
                             event.reported_unit_price_gross, event.effective_unit_price_gross,
-                            event.amount_gross, int(event.price_usable), "gross_including_vat",
+                            event.amount_gross, int(event.price_usable),
+                            event.source_facts.get("tax_basis", "unknown"),
                             parsed.sheet_name, event.source_row, PARSER_VERSION,
                             json.dumps(event.optional_facts, ensure_ascii=False, separators=(",", ":")),
                             json.dumps({

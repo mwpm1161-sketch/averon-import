@@ -990,7 +990,7 @@ def test_manual_duplicate_header_mapping_is_saved_and_reused_only_as_parser_v5_p
         assert imported["status"] == "succeeded"
         profile_id = imported["profile_id"]
         profile = service.repository.profile(profile_id)
-        assert profile is not None and profile.parser_version == 11
+        assert profile is not None and profile.parser_version == 12
 
         reused = await service.create_preview(_upload(payload), profile_id=profile_id)
         assert reused["mapping_required"] is False
@@ -1046,7 +1046,7 @@ def test_grouped_single_header_duplicate_event_price_needs_no_group_price_mappin
         ))
         assert imported["status"] == "succeeded"
         profile = service.repository.profile(imported["profile_id"])
-        assert profile is not None and profile.parser_version == 11
+        assert profile is not None and profile.parser_version == 12
 
         reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
         assert reused["mapping_required"] is False
@@ -1106,7 +1106,7 @@ def test_two_level_tdsheet_duplicate_price_headers_map_only_active_role(tmp_path
         ))
         assert imported["status"] == "succeeded"
         profile = service.repository.profile(imported["profile_id"])
-        assert profile is not None and profile.parser_version == 11
+        assert profile is not None and profile.parser_version == 12
 
         reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
         assert reused["mapping_required"] is False
@@ -1923,6 +1923,126 @@ def test_group_and_event_currency_conflict_is_not_resolved_by_inheritance(tmp_pa
     assert result.selected_offer is None
 
 
+@pytest.mark.parametrize(
+    ("price_header", "amount_header", "vat_rate", "expected_status", "expected_basis"),
+    [
+        ("Цена с НДС", "Сумма с НДС", "20%", "confirmed", "gross_including_vat"),
+        ("Цена без НДС", "Сумма без НДС", "20%", "confirmed", "net_excluding_vat"),
+        ("Цена", "Сумма", "20%", "unknown", "unknown"),
+        ("reported_unit_price_gross", "amount_gross", "20%", "unknown", "unknown"),
+    ],
+)
+def test_tax_basis_comes_from_selected_price_header_and_preserves_rate(
+    tmp_path, price_header, amount_header, vat_rate, expected_status, expected_basis,
+):
+    service = _make_service(tmp_path / expected_basis)
+    headers = [*_operation_import_headers(), "Валюта", "Ставка НДС"]
+    headers[4] = price_header
+    headers[5] = amount_header
+    payload = _xlsx_bytes(
+        tmp_path / f"tax-basis-{expected_basis}.xlsx",
+        headers=headers,
+        rows=[[
+            "OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 8, 1),
+            "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1",
+            "RUB", vat_rate,
+        ]],
+    )
+    _preview, result = _import_tax_basis_workbook(service, payload, headers)
+    assert result["status"] == "succeeded"
+
+    event = service.repository.read_catalog_snapshot().items[0].events[0]
+    assert event.tax_basis_status == expected_status
+    assert event.tax_basis == expected_basis
+    assert event.reported_unit_price_header == price_header
+    assert event.amount_header == amount_header
+    assert event.vat_rate_source_value == vat_rate
+    assert event.vat_rate_header == "Ставка НДС"
+    assert (event.reported_unit_price_gross, event.amount_gross) == (Decimal("10"), Decimal("20"))
+
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    ledger = next(row for row in ledger_rows if row["source_row"] == event.source_row)
+    basis = json.loads(ledger["classification_basis_json"])
+    assert basis["reported_unit_price_header"] == price_header
+    assert basis["amount_header"] == amount_header
+    assert basis["vat_rate_source_value"] == vat_rate
+    assert basis["tax_basis"] == expected_basis
+    assert ledger["status"] == ("interpreted" if expected_status == "confirmed" else "uncertain")
+    assert service.repository.active_metadata()["price_basis"] == expected_basis
+
+    lookup = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    if expected_basis == "gross_including_vat":
+        assert lookup.outcome == HistoryMatchOutcome.SAFE_MATCH
+        assert lookup.selected_offer.price == Decimal("10")
+    else:
+        assert lookup.outcome == HistoryMatchOutcome.REVIEW
+        assert lookup.selected_offer is None
+        assert lookup.candidates[0].price is None
+        assert lookup.candidates[0].data_provenance["tax_basis"] == expected_basis
+
+
+@pytest.mark.parametrize(
+    ("price_header", "amount_header", "vat_rate", "expected_basis"),
+    [
+        ("Цена с НДС", "Сумма без НДС", "20%", "price_amount_header_conflict"),
+        ("Цена с НДС", "Сумма с НДС", "Без НДС", "price_header_vat_status_conflict"),
+    ],
+)
+def test_conflicting_tax_signals_are_uncertain_and_not_safe(
+    tmp_path, price_header, amount_header, vat_rate, expected_basis,
+):
+    service = _make_service(tmp_path / expected_basis)
+    headers = [*_operation_import_headers(), "Валюта", "Ставка НДС"]
+    headers[4] = price_header
+    headers[5] = amount_header
+    payload = _xlsx_bytes(
+        tmp_path / f"tax-conflict-{expected_basis}.xlsx",
+        headers=headers,
+        rows=[[
+            "OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 8, 1),
+            "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1",
+            "RUB", vat_rate,
+        ]],
+    )
+    _preview, result = _import_tax_basis_workbook(service, payload, headers)
+    assert result["status"] == "succeeded"
+
+    event = service.repository.read_catalog_snapshot().items[0].events[0]
+    assert event.tax_basis_status == "conflict"
+    assert event.tax_basis == "unknown"
+    assert event.tax_basis_basis == expected_basis
+    assert (event.reported_unit_price_gross, event.amount_gross) == (Decimal("10"), Decimal("20"))
+    lookup = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert lookup.outcome == HistoryMatchOutcome.REVIEW
+    assert lookup.selected_offer is None
+    assert lookup.candidates[0].price is None
+
+
+def test_tax_basis_provenance_survives_semantic_reimport(tmp_path):
+    service = _make_service(tmp_path / "service")
+    headers = [*_operation_import_headers(), "Валюта", "Ставка НДС"]
+    payload = _xlsx_bytes(
+        tmp_path / "tax-basis-idempotency.xlsx",
+        headers=headers,
+        rows=[[
+            "OP-1", "Клапан М-500", "шт", 2, 10, 20, datetime(2026, 8, 1),
+            "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик", "ART-OP-1",
+            "RUB", "20%",
+        ]],
+    )
+    _first_preview, first_result = _import_tax_basis_workbook(service, payload, headers)
+    first_version = service.repository.catalog_version()
+    _second_preview, second_result = _import_tax_basis_workbook(service, payload, headers)
+
+    assert first_result["status"] == "succeeded"
+    assert second_result["status"] == "already_active"
+    assert service.repository.catalog_version() == first_version
+    event = service.repository.read_catalog_snapshot().items[0].events[0]
+    assert event.tax_basis_status == "confirmed"
+    assert event.tax_basis == "gross_including_vat"
+    assert event.vat_rate_source_value == "20%"
+
+
 def test_early_valid_section_is_not_hidden_by_later_complete_header(tmp_path):
     service = _make_service(tmp_path / "store")
     workbook = Workbook()
@@ -2669,9 +2789,9 @@ def test_decimal_parser_preserves_numeric_cell_and_decimal_inputs():
     assert _parse_decimal(True) is None
 
 
-def test_numeric_parser_version_keeps_existing_mapping_profiles_supported():
-    assert xlsx_import.PARSER_VERSION == 11
-    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset(range(1, 12))
+def test_tax_basis_parser_version_keeps_existing_mapping_profiles_supported():
+    assert xlsx_import.PARSER_VERSION == 12
+    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset(range(1, 13))
 
 
 def test_import_preserves_negative_correction_facts_without_a_purchase_price(tmp_path):
@@ -2711,6 +2831,43 @@ def _operation_import_headers():
         "Цена с НДС", "Сумма с НДС", "Дата документа", "Тип документа",
         "Документ", "Контрагент", "Артикул",
     ]
+
+
+def _import_tax_basis_workbook(service, payload: bytes, headers: list[str]):
+    async def import_with_mapping():
+        preview = await service.create_preview(_upload(payload))
+        mapping = dict(preview["event_field_mapping"])
+        for field, heading in (
+            ("reported_unit_price_gross", headers[4]),
+            ("amount_gross", headers[5]),
+            ("currency", "Валюта"),
+            ("vat_rate", "Ставка НДС"),
+        ):
+            if heading in headers:
+                mapping[field] = headers.index(heading)
+        analyzed = await service.analyze_preview(
+            preview["preview_id"],
+            PreviewMappingRequest(
+                sheet_name=preview["sheet_name"],
+                header_row=preview["header_row"],
+                layout_type=preview["layout_type"],
+                field_mapping=mapping,
+                event_field_mapping=mapping,
+                item_name_parse_strategy=preview["item_name_parse_strategy"],
+            ),
+        )
+        result = await service.import_confirmed(ImportMappingRequest(
+            preview_id=preview["preview_id"],
+            sheet_name=analyzed["sheet_name"],
+            header_row=analyzed["header_row"],
+            layout_type=analyzed["layout_type"],
+            field_mapping=analyzed["field_mapping"],
+            event_field_mapping=analyzed["event_field_mapping"],
+            item_name_parse_strategy=analyzed["item_name_parse_strategy"],
+        ))
+        return preview, result
+
+    return asyncio.run(import_with_mapping())
 
 
 def _operation_intent():
@@ -2765,12 +2922,10 @@ def test_confirmed_receipt_retains_operation_evidence_and_can_be_safe(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("stored_parser_version", "expected_outcome"),
-    [(9, HistoryMatchOutcome.SAFE_MATCH), (10, HistoryMatchOutcome.REVIEW)],
+    "stored_parser_version",
+    [9, 10],
 )
-def test_operation_metadata_absence_is_legacy_only_for_pre_p31_snapshots(
-    tmp_path, stored_parser_version, expected_outcome,
-):
+def test_legacy_operation_and_tax_metadata_are_not_price_proof(tmp_path, stored_parser_version):
     service = _make_service(tmp_path / str(stored_parser_version))
     payload = _xlsx_bytes(
         tmp_path / f"operation-metadata-{stored_parser_version}.xlsx",
@@ -2797,21 +2952,23 @@ def test_operation_metadata_absence_is_legacy_only_for_pre_p31_snapshots(
     assert snapshot is not None
     event = snapshot.items[0].events[0]
     result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
-    assert result.outcome == expected_outcome
+    assert result.outcome == HistoryMatchOutcome.REVIEW
+    assert result.selected_offer is None
+    assert result.candidates[0].price is None
+    assert event.tax_basis_status == "unknown"
+    assert event.tax_basis_basis == "legacy_tax_basis_unverified"
     if stored_parser_version == 9:
         assert event.provenance_valid is True
         assert event.operation_status == ""
-        assert result.selected_offer is not None
     else:
         assert event.provenance_valid is False
         assert event.operation_status == "uncertain"
-        assert result.selected_offer is None
 
 
 @pytest.mark.parametrize(
     ("currency", "expected_status", "expected_code", "expected_outcome"),
     [
-        ("USD", "confirmed", "USD", HistoryMatchOutcome.SAFE_MATCH),
+        ("USD", "confirmed", "USD", HistoryMatchOutcome.REVIEW),
         (None, "missing", "", HistoryMatchOutcome.REVIEW),
     ],
 )
@@ -2901,9 +3058,10 @@ def test_pre_p32_snapshot_currency_is_derived_without_rub_default(
     result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
     assert event.currency_status == expected_status
     assert event.currency_code == expected_code
+    assert event.tax_basis_status == "unknown"
     assert result.outcome == expected_outcome
-    if expected_status == "missing":
-        assert result.candidates[0].price is None
+    assert result.selected_offer is None
+    assert result.candidates[0].price is None
 
 
 def test_confirmed_negative_return_is_preserved_and_blocks_older_price(tmp_path):

@@ -21,6 +21,7 @@ from averon_import.services.one_c_history.xlsx_import import (
     compute_interpretation_sha256,
     compute_row_ledger_sha256,
     classify_source_currency,
+    classify_source_tax_basis,
     source_group_id,
 )
 from averon_import.services.sourcing.models import (
@@ -107,6 +108,10 @@ def _event(
         "currency_source_value": currency,
         "reported_unit_price_gross": reported,
         "amount_gross": amount,
+        "reported_unit_price_header": "Цена с НДС",
+        "amount_header": "Сумма с НДС",
+        "vat_rate_header": None,
+        "vat_rate_source_value": None,
     }
     currency_classification = classify_source_currency(source_facts, optional_facts)
     source_facts.update({
@@ -117,6 +122,7 @@ def _event(
         "group_currency_source_value": currency_classification["group_source_value"],
         "currency_evidence": [list(item) for item in currency_classification["evidence"]],
     })
+    source_facts.update(classify_source_tax_basis(source_facts))
     return ParsedEvent(
         item_key=item_id,
         item_code=item_code,

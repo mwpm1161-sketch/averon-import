@@ -25,7 +25,8 @@ from averon_import.services.one_c_history.models import FIELD_NAMES
 
 OPERATION_CLASSIFICATION_PARSER_VERSION = 10
 CURRENCY_CLASSIFICATION_PARSER_VERSION = 11
-PARSER_VERSION = CURRENCY_CLASSIFICATION_PARSER_VERSION
+TAX_BASIS_CLASSIFICATION_PARSER_VERSION = 12
+PARSER_VERSION = TAX_BASIS_CLASSIFICATION_PARSER_VERSION
 SUPPORTED_PROFILE_PARSER_VERSIONS = frozenset(range(1, PARSER_VERSION + 1))
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_ZIP_MEMBERS = 1500
@@ -76,8 +77,8 @@ FIELD_ALIASES = {
     "item_name": {"номенклатураедизм", "номенклатура", "наименование", "товар", "номенклатуранаименование", "itemname", "item"},
     "unit": {"едизм", "единицаизмерения", "единица", "unit", "measurementunit"},
     "quantity": {"колво", "количество", "количествоединиц", "qty", "quantity"},
-    "reported_unit_price_gross": {"ценасндс", "ценасучетомндс", "ценабрутто", "цена", "unitpricegross", "grossunitprice", "reportedunitpricegross"},
-    "amount_gross": {"суммасндс", "суммаучетомндс", "суммабрутто", "сумма", "amountgross", "grossamount"},
+    "reported_unit_price_gross": {"ценасндс", "ценасучетомндс", "ценабрутто", "ценабезндс", "ценабезучетандс", "ценанетто", "цена", "unitpricegross", "grossunitprice", "reportedunitpricegross", "unitpricenet", "netunitprice"},
+    "amount_gross": {"суммасндс", "суммаучетомндс", "суммабрутто", "суммабезндс", "суммабезучетандс", "сумманетто", "сумма", "amountgross", "grossamount", "amountnet", "netamount"},
     "document_date": {"датадокумента", "датапоступления", "дата", "documentdate", "date"},
     "document_type": {"типдокумента", "виддокумента", "типоперации", "documenttype"},
     "document_reference": {"документприхода", "документ", "номердокумента", "основание", "documentreference", "document"},
@@ -314,6 +315,81 @@ class _XlsxPreflightResult:
 def _header_key(value: object) -> str:
     text = unicodedata.normalize("NFKC", str(value or "")).casefold().replace("ё", "е")
     return re.sub(r"[^a-zа-я0-9]+", "", text)
+
+
+def _mapped_header(headers, mapping: dict[str, int | None], field: str) -> str | None:
+    index = mapping.get(field)
+    if not isinstance(index, int) or index < 0 or index >= len(headers):
+        return None
+    return str(headers[index])
+
+
+def _tax_header_basis(value: object) -> str:
+    key = _header_key(value)
+    # These names mirror internal persistence fields; they are not source
+    # evidence that the report expressed a VAT-inclusive amount.
+    if key in {"reportedunitpricegross", "amountgross"}:
+        return "unknown"
+    if any(token in key for token in ("безндс", "безучетандс", "нетто", "excludingvat", "vatexcluded", "netunitprice", "amountnet", "netamount")):
+        return "net_excluding_vat"
+    if any(token in key for token in ("сндс", "сучетомндс", "брутто", "includingvat", "vatincluded", "grossunitprice", "unitpricegross", "grossamount", "amountgross")):
+        return "gross_including_vat"
+    return "unknown"
+
+
+def classify_source_tax_basis(source_facts: dict[str, object]) -> dict[str, object]:
+    """Classify the selected historical price basis only from explicit source evidence."""
+    price_header = source_facts.get("reported_unit_price_header")
+    amount_header = source_facts.get("amount_header")
+    vat_value = source_facts.get("vat_rate_source_value")
+    price_present = source_facts.get("reported_unit_price_gross") not in (None, "")
+    amount_present = source_facts.get("amount_gross") not in (None, "")
+    price_basis = _tax_header_basis(price_header) if price_present else "unknown"
+    amount_basis = _tax_header_basis(amount_header) if amount_present else "unknown"
+    vat_key = _header_key(vat_value)
+    vat_basis = "unknown"
+    if vat_key in {"безндс", "ндсотсутствует", "необлагаетсяндс", "ндснеоблагается"}:
+        vat_basis = "net_excluding_vat"
+    elif vat_key in {"сндс", "включаяндс", "втомчислендс"}:
+        vat_basis = "gross_including_vat"
+
+    evidence = [
+        ["reported_unit_price_header", price_header],
+        ["amount_header", amount_header],
+        ["vat_rate_source_value", vat_value],
+    ]
+    recognized = [basis for basis in (price_basis, amount_basis, vat_basis) if basis != "unknown"]
+    has_conflict = (
+        price_basis != "unknown" and amount_basis != "unknown" and price_basis != amount_basis
+    ) or any(basis != recognized[0] for basis in recognized[1:])
+    if has_conflict:
+        status, basis, reason = "conflict", "unknown", (
+            "price_amount_header_conflict"
+            if price_basis != "unknown" and amount_basis != "unknown" and price_basis != amount_basis
+            else "price_header_vat_status_conflict"
+        )
+    else:
+        # The rate (for example, 20%) is deliberately not evidence of whether
+        # the selected amount includes VAT. Both populated financial columns
+        # must be explicit and agree before a derived amount/quantity price is usable.
+        required = [
+            price_basis if price_present else None,
+            amount_basis if amount_present else None,
+        ]
+        required = [value for value in required if value is not None]
+        if vat_basis != "unknown":
+            required.append(vat_basis)
+        if required and all(value == required[0] for value in required) and all(value != "unknown" for value in required):
+            status, basis = "confirmed", required[0]
+            reason = "explicit_matching_source_tax_evidence"
+        else:
+            status, basis, reason = "unknown", "unknown", "tax_basis_not_explicit_or_incomplete"
+    return {
+        "tax_basis_status": status,
+        "tax_basis": basis,
+        "tax_basis_basis": reason,
+        "tax_basis_evidence": evidence,
+    }
 
 
 def _display_repeat_key(value: object) -> str:
@@ -2179,6 +2255,8 @@ def parse_workbook(
         operation_review_rows: list[int] = []
         currency_review_count = 0
         currency_review_rows: list[int] = []
+        tax_basis_review_count = 0
+        tax_basis_review_rows: list[int] = []
         unit_conflict_count = 0
         unit_conflict_rows: list[int] = []
         group_count = 0
@@ -2789,6 +2867,18 @@ def parse_workbook(
             source_facts["currency_source_value"] = _currency_source_cell_value(
                 _mapped(row, event_mapping, "currency")
             )
+            source_facts["reported_unit_price_header"] = _mapped_header(
+                active_section.event_headers, event_mapping, "reported_unit_price_gross",
+            )
+            source_facts["amount_header"] = _mapped_header(
+                active_section.event_headers, event_mapping, "amount_gross",
+            )
+            source_facts["vat_rate_header"] = _mapped_header(
+                active_section.event_headers, event_mapping, "vat_rate",
+            )
+            source_facts["vat_rate_source_value"] = _cell_value(
+                _mapped(row, event_mapping, "vat_rate")
+            )
 
             if name and not unit and item_name_parse_strategy != "none":
                 name, unit = _split_name_unit(name, unit, item_name_parse_strategy)
@@ -2833,6 +2923,12 @@ def parse_workbook(
             raw_quantity = _mapped(row, event_mapping, "quantity")
             raw_price = _mapped(row, event_mapping, "reported_unit_price_gross")
             raw_amount = _mapped(row, event_mapping, "amount_gross")
+            tax_classification = classify_source_tax_basis(source_facts)
+            source_facts.update(tax_classification)
+            if tax_classification["tax_basis_status"] != "confirmed":
+                tax_basis_review_count += 1
+                if len(tax_basis_review_rows) < MAX_WARNING_EXAMPLES:
+                    tax_basis_review_rows.append(row_number)
             numeric_fields = {
                 "quantity": raw_quantity,
                 "reported_unit_price_gross": raw_price,
@@ -2941,6 +3037,8 @@ def parse_workbook(
                 uncertainty_codes.append("group_event_unit_conflict")
             if currency_classification["status"] != "confirmed":
                 uncertainty_codes.append(f"currency_{currency_classification['status']}")
+            if tax_classification["tax_basis_status"] != "confirmed":
+                uncertainty_codes.append(f"tax_basis_{tax_classification['tax_basis_status']}")
             if not name:
                 uncertainty_codes.append("item_identity_missing")
             if operation_status == "uncertain":
@@ -2971,6 +3069,11 @@ def parse_workbook(
                     "currency_source_value": currency_classification["source_value"],
                     "group_currency_source_value": currency_classification["group_source_value"],
                     "currency_evidence": [list(item) for item in currency_classification["evidence"]],
+                    "reported_unit_price_header": source_facts["reported_unit_price_header"],
+                    "amount_header": source_facts["amount_header"],
+                    "vat_rate_source_value": source_facts["vat_rate_source_value"],
+                    "vat_rate_header": source_facts["vat_rate_header"],
+                    **tax_classification,
                     "uncertainty_codes": uncertainty_codes,
                     **({"group_path": event_group_path} if event_group_path else {}),
                 },
@@ -3014,6 +3117,13 @@ def parse_workbook(
                 "count": currency_review_count,
                 "source_rows": currency_review_rows,
                 "message": "Валюта части закупочных событий отсутствует, не распознана или конфликтует с другими исходными признаками. Исходные данные сохранены; безопасное сопоставление таких цен запрещено.",
+            })
+        if tax_basis_review_count:
+            warnings.append({
+                "code": "tax_basis_requiring_review",
+                "count": tax_basis_review_count,
+                "source_rows": tax_basis_review_rows,
+                "message": "Налоговая база части исторических цен не подтверждена или противоречива. Исходные суммы и цены сохранены; безопасное сопоставление таких цен запрещено.",
             })
         if invalid_numeric_event_count:
             warnings.append({
@@ -3174,6 +3284,7 @@ def summarize_rows(parsed: ParsedWorkbook) -> list[dict]:
 
 __all__ = [
     "CURRENCY_CLASSIFICATION_PARSER_VERSION", "FIELD_ALIASES", "MAX_PREVIEW_ROWS", "PARSER_VERSION", "ROW_EVIDENCE_FORMAT", "ROW_LEDGER_VERSION",
+    "TAX_BASIS_CLASSIFICATION_PARSER_VERSION", "classify_source_tax_basis",
     "SUPPORTED_PROFILE_PARSER_VERSIONS", "ParsedSourceRow", "ParsedWorkbook",
     "OneCImportError", "classify_source_currency", "detect_workbook", "header_signature", "inspect_sheet", "normalize_currency_code", "parse_workbook",
     "preflight_xlsx", "compute_row_ledger_sha256", "source_group_id", "verify_row_ledger_source",

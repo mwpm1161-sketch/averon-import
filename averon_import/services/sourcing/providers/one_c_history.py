@@ -274,6 +274,8 @@ def _history_price_source_eligible(event: OneCHistoryEvent) -> bool:
     return bool(
         event.provenance_valid
         and event.numeric_values_valid
+        and event.tax_basis_status == "confirmed"
+        and event.tax_basis == "gross_including_vat"
         and event.currency_status == "confirmed"
         and currency_valid
         and bool(currency_code)
@@ -1045,6 +1047,14 @@ class OneCHistoryProvider:
             "warehouse": warehouse,
             "purchased_quantity": event.quantity if event is not None else None,
             "price_basis": event.price_basis if event is not None else "",
+            "tax_basis_status": event.tax_basis_status if event is not None else "unknown",
+            "tax_basis": event.tax_basis if event is not None else "unknown",
+            "tax_basis_classification_basis": event.tax_basis_basis if event is not None else "",
+            "reported_unit_price_header": event.reported_unit_price_header if event is not None else None,
+            "amount_header": event.amount_header if event is not None else None,
+            "vat_rate_source_value": event.vat_rate_source_value if event is not None else None,
+            "vat_rate_header": event.vat_rate_header if event is not None else None,
+            "tax_basis_evidence": event.tax_basis_evidence if event is not None else (),
             "reported_unit_price_gross": event.reported_unit_price_gross if event is not None else None,
             "effective_unit_price_gross": selected_price,
             "offer_price_suppressed": selected_price is not None and offer_price is None,

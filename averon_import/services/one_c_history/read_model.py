@@ -53,6 +53,14 @@ class OneCHistoryEvent:
     currency_source_value: str | None = None
     group_currency_source_value: str | None = None
     currency_evidence: tuple[tuple[str, str, str], ...] = ()
+    tax_basis_status: str = "unknown"
+    tax_basis: str = "unknown"
+    tax_basis_basis: str = ""
+    reported_unit_price_header: str | None = None
+    amount_header: str | None = None
+    vat_rate_source_value: str | None = None
+    vat_rate_header: str | None = None
+    tax_basis_evidence: tuple[tuple[str, str | None], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
