@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
+from decimal import Decimal
 
 from scripts.one_c_history_benchmark import (
     DEFAULT_MANIFEST,
@@ -11,6 +13,7 @@ from scripts.one_c_history_benchmark import (
     run_benchmark,
     validate_qwen_suggestion,
 )
+from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
 
 
 def test_offline_gold_benchmark_matches_events_ledger_and_sourcing_outcomes():
@@ -63,6 +66,31 @@ def test_benchmark_counts_false_safe_lost_price_and_unjustified_refusal_separate
         "wrong_prices": 1,
         "unjustified_refusals": 1,
     }
+
+
+def test_benchmark_detects_wrong_selected_offer_price_when_snapshot_price_is_correct(monkeypatch):
+    original_lookup = OneCHistoryProvider.lookup
+
+    def lookup_with_mutated_offer(self, intent, **kwargs):
+        result = original_lookup(self, intent, **kwargs)
+        if result.selected_offer is None:
+            return result
+        wrong_offer = result.selected_offer.model_copy(update={"price": Decimal("999")})
+        return replace(result, selected_offer=wrong_offer)
+
+    monkeypatch.setattr(OneCHistoryProvider, "lookup", lookup_with_mutated_offer)
+    report = run_benchmark()
+
+    assert report["mismatch_count"] > 0
+    assert report["metrics"]["wrong_prices"] >= 5
+    flat = next(result["actual"] for result in report["results"] if result["case_id"] == "flat_receipt_rub_gross")
+    assert flat["lookup_outcomes"]["flat"] == "SAFE_MATCH"
+    assert flat["events"][0]["effective_price"] == "10"
+    assert flat["lookups"]["flat"]["selected_offer"]["price"] == "999"
+    assert flat["lookups"]["flat"]["selected_offer"]["currency"] == "RUB"
+    assert flat["lookups"]["flat"]["selected_offer"]["selected_event_row"] == 2
+    flat_case = next(result for result in report["results"] if result["case_id"] == "flat_receipt_rub_gross")
+    assert any("selected offer price" in error for error in flat_case["mismatches"])
 
 
 def test_qwen_suggestion_schema_is_review_only_and_rejects_financial_overrides():

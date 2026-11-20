@@ -17,7 +17,13 @@ schema is intentionally inert: it permits proposed structural roles and column
 references only, requires human review, and rejects additional fields. No code
 applies these suggestions.
 
+For each lookup the report includes the selected offer and candidates with
+their price, currency, and the source event row resolved from the offer's event
+identifier. Gold expectations pin the returned price and event for every
+`SAFE_MATCH`; review cases that require price suppression pin candidate prices
+to `null`.
+
 Metrics count false positive `SAFE_MATCH` results, expected events absent from
-the imported snapshot, mismatched effective prices, and expected safe matches
-that were refused by the current path. The case details retain the separate
-`REVIEW`, `NO_MATCH`, and import-refusal outcomes.
+the imported snapshot, mismatched snapshot or offer prices, and expected safe
+matches that were refused by the current path. The case details retain the
+separate `REVIEW`, `NO_MATCH`, and import-refusal outcomes.

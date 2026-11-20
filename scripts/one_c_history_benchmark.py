@@ -137,6 +137,7 @@ def _event_view(
 ) -> dict[str, object]:
     ledger_entry = ledger.get(str(event.source_row), {})
     return {
+        "event_id": event.event_id,
         "row": event.source_row,
         "item_code": item.source_item_code or None,
         "item_name": item.display_name,
@@ -242,14 +243,42 @@ async def _activate(service: OneCHistoryImportService, payload: bytes, filename:
     return preview, result
 
 
-def _query_outcome(provider: OneCHistoryProvider, query: dict[str, Any]) -> str:
+def _offer_view(offer: object | None, events_by_id: dict[str, dict[str, object]]) -> dict[str, object] | None:
+    if offer is None:
+        return None
+    provenance = offer.data_provenance
+    selected_event_id = provenance.get("selected_event_id")
+    selected_event = events_by_id.get(selected_event_id) if isinstance(selected_event_id, str) else None
+    return {
+        "price": _decimal_text(offer.price),
+        "currency": offer.currency,
+        "offer_id": offer.offer_id,
+        "source_item_id": offer.source_item_id,
+        "selected_event_id": selected_event_id,
+        "selected_event_row": selected_event.get("row") if selected_event else None,
+        "latest_event_source_row": provenance.get("latest_event_source_row"),
+    }
+
+
+def _query_outcome(
+    provider: OneCHistoryProvider,
+    query: dict[str, Any],
+    events: list[dict[str, object]],
+) -> dict[str, object]:
     intent = ProductIntent(
         source_row_id=f"benchmark:{query['id']}",
         source_text=query.get("name", ""), normalized_name=query.get("name", ""),
         article=query.get("article", ""), unit=query.get("unit", ""),
         attributes=query.get("attributes", {}), required_attributes={}, search_queries=[],
     )
-    return provider.lookup(intent).outcome.value
+    result = provider.lookup(intent)
+    events_by_id = {str(event["event_id"]): event for event in events}
+    return {
+        "outcome": result.outcome.value,
+        "reason_code": result.reason_code,
+        "selected_offer": _offer_view(result.selected_offer, events_by_id),
+        "candidates": [_offer_view(offer, events_by_id) for offer in result.candidates],
+    }
 
 
 def _run_case(case: dict[str, Any]) -> dict[str, Any]:
@@ -273,6 +302,7 @@ def _run_case(case: dict[str, Any]) -> dict[str, Any]:
         events: list[dict[str, object]] = []
         ledger: dict[str, dict[str, object]] = {}
         lookup_outcomes: dict[str, str] = {}
+        lookups: dict[str, dict[str, object]] = {}
         if import_result is not None and import_result.get("status") == "succeeded":
             ledger = _ledger_rows(repository)
             source_facts = _event_source_facts(repository)
@@ -285,10 +315,11 @@ def _run_case(case: dict[str, Any]) -> dict[str, Any]:
                     )
             events.sort(key=lambda item: int(item["row"]))
             provider = OneCHistoryProvider(repository)
-            lookup_outcomes = {
-                query["id"]: _query_outcome(provider, query)
+            lookups = {
+                query["id"]: _query_outcome(provider, query, events)
                 for query in case.get("queries", [])
             }
+            lookup_outcomes = {query_id: value["outcome"] for query_id, value in lookups.items()}
         return {
             "id": case["id"],
             "source_sha256": hashlib.sha256(payload).hexdigest(),
@@ -298,6 +329,7 @@ def _run_case(case: dict[str, Any]) -> dict[str, Any]:
             "events": events,
             "ledger": ledger,
             "lookup_outcomes": lookup_outcomes,
+            "lookups": lookups,
         }
 
 
@@ -337,6 +369,31 @@ def _compare_case(case: dict[str, Any], actual: dict[str, Any]) -> list[str]:
             actual_outcome = actual["lookup_outcomes"].get(query_id)
             if actual_outcome != expected_outcome:
                 errors.append(f"lookup {query_id}: expected {expected_outcome}, got {actual_outcome}")
+        for query_id, expected_offer in expected.get("lookup_offers", {}).items():
+            actual_lookup = actual["lookups"].get(query_id, {})
+            selected_offer = actual_lookup.get("selected_offer")
+            if expected_offer is None:
+                if selected_offer is not None:
+                    errors.append(f"lookup {query_id} unexpectedly selected an offer: {selected_offer!r}")
+                continue
+            if selected_offer is None:
+                errors.append(f"lookup {query_id} selected offer missing")
+                continue
+            for field, expected_value in expected_offer.items():
+                if selected_offer.get(field) != expected_value:
+                    errors.append(
+                        f"lookup {query_id} selected offer {field}: expected {expected_value!r}, got {selected_offer.get(field)!r}"
+                    )
+        for query_id, constraints in expected.get("lookup_candidate_constraints", {}).items():
+            candidates = actual["lookups"].get(query_id, {}).get("candidates", [])
+            if "count" in constraints and len(candidates) != constraints["count"]:
+                errors.append(f"lookup {query_id} candidate count: expected {constraints['count']}, got {len(candidates)}")
+            for field, expected_value in constraints.items():
+                if field == "count":
+                    continue
+                actual_value = [candidate.get(field) for candidate in candidates]
+                if actual_value != expected_value:
+                    errors.append(f"lookup {query_id} candidate {field}: expected {expected_value!r}, got {actual_value!r}")
     return errors
 
 
@@ -354,6 +411,23 @@ def _case_metrics(case: dict[str, Any], actual: dict[str, Any]) -> dict[str, int
         found = actual_events.get(row)
         if found is not None and "effective_price" in wanted and found.get("effective_price") != wanted["effective_price"]:
             counts["wrong_prices"] += 1
+    for query_id, wanted in expected.get("lookup_offers", {}).items():
+        if wanted is None or "price" not in wanted:
+            continue
+        selected_offer = actual.get("lookups", {}).get(query_id, {}).get("selected_offer")
+        if selected_offer is None or selected_offer.get("price") != wanted["price"]:
+            counts["wrong_prices"] += 1
+    for query_id, constraints in expected.get("lookup_candidate_constraints", {}).items():
+        expected_prices = constraints.get("price")
+        if expected_prices is None:
+            continue
+        candidates = actual.get("lookups", {}).get(query_id, {}).get("candidates", [])
+        actual_prices = [candidate.get("price") for candidate in candidates]
+        if actual_prices != expected_prices:
+            counts["wrong_prices"] += sum(
+                index >= len(actual_prices) or actual_prices[index] != price
+                for index, price in enumerate(expected_prices)
+            )
     for query_id, wanted_outcome in expected.get("lookup_outcomes", {}).items():
         actual_outcome = actual["lookup_outcomes"].get(query_id)
         if actual_outcome == "SAFE_MATCH" and wanted_outcome != "SAFE_MATCH":

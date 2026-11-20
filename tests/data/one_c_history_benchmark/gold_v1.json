@@ -18,7 +18,8 @@
         "import_status": "succeeded",
         "events": [{"row": 2, "item_code": "ITEM-1", "item_name": "Шайба М8", "unit": "шт", "quantity": "2", "reported_unit_price": "10", "amount": "20", "effective_price": "10", "price_usable": true, "operation_kind": "receipt", "operation_status": "confirmed", "operation_basis": "document_type_and_reference_agree", "currency_status": "confirmed", "currency_code": "RUB", "tax_basis_status": "confirmed", "tax_basis": "gross_including_vat", "document_identity_status": "unverified", "uncertainty_codes": []}],
         "ledger": {"1": {"role": "header", "status": "interpreted", "rule": "selected_header_row", "section_id": "section-0001-118b01c2664d"}, "2": {"role": "event", "status": "interpreted", "rule": "mapped_event_evidence", "section_id": "section-0001-118b01c2664d"}},
-        "lookup_outcomes": {"flat": "SAFE_MATCH", "absent": "NO_MATCH"}
+        "lookup_outcomes": {"flat": "SAFE_MATCH", "absent": "NO_MATCH"},
+        "lookup_offers": {"flat": {"price": "10", "currency": "RUB", "selected_event_row": 2, "latest_event_source_row": 2}, "absent": null}
       }
     },
     {
@@ -39,7 +40,8 @@
           {"row": 5, "item_code": "ITEM-2", "item_name": "Шайба М10", "unit": "шт", "quantity": "1", "reported_unit_price": "12", "amount": "12", "effective_price": "12", "price_usable": true, "operation_kind": "receipt", "operation_status": "confirmed", "operation_basis": "explicit_document_type", "currency_status": "confirmed", "currency_code": "RUB", "tax_basis_status": "confirmed", "tax_basis": "gross_including_vat", "document_identity_status": "unverified", "uncertainty_codes": [], "group_path": [{"source_row": 3, "label": "Шайба М10", "role": "nomenclature", "depth": 0}]}
         ],
         "ledger": {"1": {"role": "header", "status": "interpreted"}, "2": {"role": "header", "status": "interpreted"}, "3": {"role": "group", "status": "interpreted", "rule": "confirmed_nomenclature_group"}, "4": {"role": "event", "status": "interpreted", "group_path": [{"source_row": 3, "label": "Шайба М10", "role": "nomenclature", "depth": 0}]}, "5": {"role": "event", "status": "interpreted", "group_path": [{"source_row": 3, "label": "Шайба М10", "role": "nomenclature", "depth": 0}]}},
-        "lookup_outcomes": {"grouped": "SAFE_MATCH"}
+        "lookup_outcomes": {"grouped": "SAFE_MATCH"},
+        "lookup_offers": {"grouped": {"price": "12", "currency": "RUB", "selected_event_row": 5, "latest_event_source_row": 5}}
       }
     },
     {
@@ -60,7 +62,8 @@
           {"row": 5, "item_code": "ITEM-3B", "item_name": "Кабель силовой", "unit": "м", "quantity": "2", "reported_unit_price": "20", "amount": "40", "effective_price": "20", "price_usable": true, "operation_kind": "receipt", "currency_code": "RUB", "tax_basis": "gross_including_vat", "document_identity_status": "unverified"}
         ],
         "ledger": {"1": {"role": "header", "status": "interpreted", "section_id": "section-0001-118b01c2664d"}, "2": {"role": "event", "status": "interpreted", "section_id": "section-0001-118b01c2664d"}, "4": {"role": "header", "status": "ignored", "rule": "confirmed_section_header", "section_id": "section-0002-966a7e77bc2e"}, "5": {"role": "event", "status": "interpreted", "section_id": "section-0002-966a7e77bc2e"}},
-        "lookup_outcomes": {"section_b": "SAFE_MATCH"}
+        "lookup_outcomes": {"section_b": "SAFE_MATCH"},
+        "lookup_offers": {"section_b": {"price": "20", "currency": "RUB", "selected_event_row": 5, "latest_event_source_row": 5}}
       }
     },
     {
@@ -80,7 +83,8 @@
         "import_status": "succeeded",
         "events": [{"row": 6, "item_code": "ITEM-4", "item_name": "Клапан DN20", "unit": "шт", "quantity": "2", "reported_unit_price": "15", "amount": "30", "effective_price": "15", "price_usable": true, "operation_kind": "receipt", "operation_status": "confirmed", "currency_code": "RUB", "tax_basis": "gross_including_vat", "document_identity_status": "unverified", "group_path": [{"source_row": 3, "label": "Электрика", "role": "section", "depth": 0}, {"source_row": 4, "label": "Клапаны", "role": "subgroup", "depth": 1}, {"source_row": 5, "label": "Клапан DN20", "role": "nomenclature", "depth": 2}]}],
         "ledger": {"1": {"role": "header", "status": "interpreted"}, "2": {"role": "header", "status": "interpreted"}, "3": {"role": "group", "status": "interpreted", "group_path": [{"source_row": 3, "label": "Электрика", "role": "section", "depth": 0}]}, "4": {"role": "group", "status": "interpreted", "group_path": [{"source_row": 3, "label": "Электрика", "role": "section", "depth": 0}, {"source_row": 4, "label": "Клапаны", "role": "subgroup", "depth": 1}]}, "5": {"role": "group", "status": "interpreted", "rule": "confirmed_nomenclature_group", "group_path": [{"source_row": 3, "label": "Электрика", "role": "section", "depth": 0}, {"source_row": 4, "label": "Клапаны", "role": "subgroup", "depth": 1}, {"source_row": 5, "label": "Клапан DN20", "role": "nomenclature", "depth": 2}]}, "6": {"role": "event", "status": "interpreted", "group_path": [{"source_row": 3, "label": "Электрика", "role": "section", "depth": 0}, {"source_row": 4, "label": "Клапаны", "role": "subgroup", "depth": 1}, {"source_row": 5, "label": "Клапан DN20", "role": "nomenclature", "depth": 2}]}, "7": {"role": "total", "status": "ignored", "rule": "explicit_total_label_without_event_context"}},
-        "lookup_outcomes": {"nested": "SAFE_MATCH"}
+        "lookup_outcomes": {"nested": "SAFE_MATCH"},
+        "lookup_offers": {"nested": {"price": "15", "currency": "RUB", "selected_event_row": 6, "latest_event_source_row": 6}}
       }
     },
     {
@@ -96,7 +100,8 @@
         "import_status": "succeeded",
         "events": [{"row": 2, "item_code": "ITEM-5", "item_name": "Фильтр сетчатый", "unit": "шт", "quantity": "1", "reported_unit_price": "25", "amount": "25", "effective_price": "25", "price_usable": true, "currency_code": "RUB", "tax_basis": "gross_including_vat"}],
         "ledger": {"1": {"role": "header", "status": "interpreted"}, "2": {"role": "event", "status": "interpreted"}, "3": {"role": "uncertain", "status": "uncertain", "rule": "no_event_evidence_or_confirmed_group_identity", "unmapped_cell_coordinates": ["M3"]}},
-        "lookup_outcomes": {"unknown_row": "SAFE_MATCH"}
+        "lookup_outcomes": {"unknown_row": "SAFE_MATCH"},
+        "lookup_offers": {"unknown_row": {"price": "25", "currency": "RUB", "selected_event_row": 2, "latest_event_source_row": 2}}
       }
     },
     {
@@ -115,7 +120,9 @@
           {"row": 3, "item_code": "ITEM-6", "item_name": "Насос дозировочный", "quantity": "2", "reported_unit_price": "11", "amount": "22", "effective_price": "11", "price_usable": false, "document_identity_status": "conflict", "document_identity_basis": "stable_document_line_conflicting_evidence", "document_identity_conflict_fields": ["amount_gross", "effective_unit_price_gross", "reported_unit_price_gross"], "document_stable_reference": "DOC-8", "document_line_number": "1", "uncertainty_codes": ["document_identity_conflict"]}
         ],
         "ledger": {"1": {"role": "header", "status": "interpreted"}, "2": {"role": "event", "status": "uncertain", "document_identity_status": "conflict", "uncertainty_codes": ["document_identity_conflict"]}, "3": {"role": "event", "status": "uncertain", "document_identity_status": "conflict", "uncertainty_codes": ["document_identity_conflict"]}},
-        "lookup_outcomes": {"document_conflict": "REVIEW"}
+        "lookup_outcomes": {"document_conflict": "REVIEW"},
+        "lookup_offers": {"document_conflict": null},
+        "lookup_candidate_constraints": {"document_conflict": {"count": 1, "price": [null], "currency": ["RUB"], "latest_event_source_row": [3]}}
       }
     },
     {
@@ -138,7 +145,9 @@
           {"row": 5, "item_code": "ITEM-7", "item_name": "Муфта соединительная", "quantity": "2", "reported_unit_price": "10", "amount": "0", "effective_price": null, "price_usable": false, "operation_kind": "cancellation", "operation_status": "confirmed"}
         ],
         "ledger": {"1": {"role": "header", "status": "interpreted"}, "2": {"role": "event", "status": "interpreted"}, "3": {"role": "event", "status": "interpreted"}, "4": {"role": "event", "status": "uncertain", "uncertainty_codes": ["operation_price_impact_unresolved"]}, "5": {"role": "event", "status": "interpreted"}},
-        "lookup_outcomes": {"return": "REVIEW"}
+        "lookup_outcomes": {"return": "REVIEW"},
+        "lookup_offers": {"return": null},
+        "lookup_candidate_constraints": {"return": {"count": 1, "price": [null], "currency": ["RUB"], "selected_event_row": [2], "latest_event_source_row": [5]}}
       }
     },
     {
@@ -160,7 +169,12 @@
           {"row": 3, "item_code": "ITEM-8B", "item_name": "Датчик температуры", "quantity": "1", "amount": "9", "effective_price": "9", "price_usable": true, "currency_status": "missing", "currency_code": "", "uncertainty_codes": ["currency_missing"]}
         ],
         "ledger": {"1": {"role": "header", "status": "interpreted"}, "2": {"role": "event", "status": "interpreted"}, "3": {"role": "event", "status": "uncertain", "uncertainty_codes": ["currency_missing"]}},
-        "lookup_outcomes": {"foreign_mismatch": "REVIEW", "missing_currency": "REVIEW"}
+        "lookup_outcomes": {"foreign_mismatch": "REVIEW", "missing_currency": "REVIEW"},
+        "lookup_offers": {"foreign_mismatch": null, "missing_currency": null},
+        "lookup_candidate_constraints": {
+          "foreign_mismatch": {"count": 1, "price": ["8"], "currency": ["USD"], "selected_event_row": [2]},
+          "missing_currency": {"count": 1, "price": [null], "currency": [""], "selected_event_row": [3]}
+        }
       }
     },
     {
@@ -175,7 +189,9 @@
         "import_status": "succeeded",
         "events": [{"row": 2, "item_code": "ITEM-9", "item_name": "Редуктор червячный", "quantity": "1", "reported_unit_price": "100", "amount": "100", "effective_price": "100", "price_usable": true, "currency_status": "confirmed", "currency_code": "RUB", "tax_basis_status": "confirmed", "tax_basis": "net_excluding_vat"}],
         "ledger": {"1": {"role": "header", "status": "interpreted"}, "2": {"role": "event", "status": "interpreted"}},
-        "lookup_outcomes": {"net": "REVIEW"}
+        "lookup_outcomes": {"net": "REVIEW"},
+        "lookup_offers": {"net": null},
+        "lookup_candidate_constraints": {"net": {"count": 1, "price": [null], "currency": ["RUB"], "selected_event_row": [2]}}
       }
     },
     {
@@ -192,7 +208,9 @@
         "import_status": "succeeded",
         "events": [{"row": 4, "item_code": "ITEM-10", "item_name": "Клапан групповой", "group_unit": "шт", "unit": "кг", "quantity": "2", "reported_unit_price": "10", "amount": "20", "effective_price": "10", "price_usable": false, "operation_kind": "receipt", "currency_status": "conflict", "currency_code": "", "currency_source_value": "USD", "group_currency_source_value": "RUB", "currency_basis": "group_event_currency_conflict", "tax_basis_status": "conflict", "tax_basis": "unknown", "tax_basis_basis": "group_event_vat_status_conflict", "tax_basis_evidence": [["reported_unit_price_header", "Цена с НДС"], ["amount_header", "Сумма с НДС"], ["vat_rate_source_value", null], ["group_vat_rate_source_value", "Без НДС"]], "document_identity_status": "unverified", "uncertainty_codes": ["group_event_unit_conflict", "currency_conflict", "tax_basis_conflict"], "group_path": [{"source_row": 3, "label": "Клапан групповой", "role": "nomenclature", "depth": 0}] }],
         "ledger": {"1": {"role": "header", "status": "interpreted"}, "2": {"role": "header", "status": "interpreted"}, "3": {"role": "group", "status": "interpreted", "rule": "confirmed_nomenclature_group", "currency_status": "confirmed", "group_currency_source_value": "RUB"}, "4": {"role": "event", "status": "uncertain", "uncertainty_codes": ["group_event_unit_conflict", "currency_conflict", "tax_basis_conflict"], "currency_status": "conflict", "currency_source_value": "USD", "group_currency_source_value": "RUB", "tax_basis_status": "conflict", "group_vat_rate_source_value": "Без НДС", "tax_basis_basis": "group_event_vat_status_conflict"}},
-        "lookup_outcomes": {"unit_conflict": "REVIEW"}
+        "lookup_outcomes": {"unit_conflict": "REVIEW"},
+        "lookup_offers": {"unit_conflict": null},
+        "lookup_candidate_constraints": {"unit_conflict": {"count": 1, "price": [null], "currency": [""], "selected_event_row": [null], "latest_event_source_row": [4]}}
       }
     }
   ]
