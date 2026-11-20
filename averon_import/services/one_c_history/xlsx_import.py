@@ -337,28 +337,35 @@ def _tax_header_basis(value: object) -> str:
     return "unknown"
 
 
+def _tax_status_basis(value: object) -> str:
+    key = _header_key(value)
+    if key in {"безндс", "ндсотсутствует", "необлагаетсяндс", "ндснеоблагается"}:
+        return "net_excluding_vat"
+    if key in {"сндс", "включаяндс", "втомчислендс"}:
+        return "gross_including_vat"
+    return "unknown"
+
+
 def classify_source_tax_basis(source_facts: dict[str, object]) -> dict[str, object]:
     """Classify the selected historical price basis only from explicit source evidence."""
     price_header = source_facts.get("reported_unit_price_header")
     amount_header = source_facts.get("amount_header")
     vat_value = source_facts.get("vat_rate_source_value")
+    group_vat_value = source_facts.get("group_vat_rate")
     price_present = source_facts.get("reported_unit_price_gross") not in (None, "")
     amount_present = source_facts.get("amount_gross") not in (None, "")
     price_basis = _tax_header_basis(price_header) if price_present else "unknown"
     amount_basis = _tax_header_basis(amount_header) if amount_present else "unknown"
-    vat_key = _header_key(vat_value)
-    vat_basis = "unknown"
-    if vat_key in {"безндс", "ндсотсутствует", "необлагаетсяндс", "ндснеоблагается"}:
-        vat_basis = "net_excluding_vat"
-    elif vat_key in {"сндс", "включаяндс", "втомчислендс"}:
-        vat_basis = "gross_including_vat"
+    vat_basis = _tax_status_basis(vat_value)
+    group_vat_basis = _tax_status_basis(group_vat_value)
 
     evidence = [
         ["reported_unit_price_header", price_header],
         ["amount_header", amount_header],
         ["vat_rate_source_value", vat_value],
+        ["group_vat_rate_source_value", group_vat_value],
     ]
-    recognized = [basis for basis in (price_basis, amount_basis, vat_basis) if basis != "unknown"]
+    recognized = [basis for basis in (price_basis, amount_basis, vat_basis, group_vat_basis) if basis != "unknown"]
     has_conflict = (
         price_basis != "unknown" and amount_basis != "unknown" and price_basis != amount_basis
     ) or any(basis != recognized[0] for basis in recognized[1:])
@@ -366,6 +373,11 @@ def classify_source_tax_basis(source_facts: dict[str, object]) -> dict[str, obje
         status, basis, reason = "conflict", "unknown", (
             "price_amount_header_conflict"
             if price_basis != "unknown" and amount_basis != "unknown" and price_basis != amount_basis
+            else "group_event_vat_status_conflict"
+            if group_vat_basis != "unknown" and any(
+                value != group_vat_basis for value in (price_basis, amount_basis, vat_basis)
+                if value != "unknown"
+            )
             else "price_header_vat_status_conflict"
         )
     else:
@@ -379,6 +391,8 @@ def classify_source_tax_basis(source_facts: dict[str, object]) -> dict[str, obje
         required = [value for value in required if value is not None]
         if vat_basis != "unknown":
             required.append(vat_basis)
+        if group_vat_basis != "unknown":
+            required.append(group_vat_basis)
         if required and all(value == required[0] for value in required) and all(value != "unknown" for value in required):
             status, basis = "confirmed", required[0]
             reason = "explicit_matching_source_tax_evidence"
@@ -389,6 +403,7 @@ def classify_source_tax_basis(source_facts: dict[str, object]) -> dict[str, obje
         "tax_basis": basis,
         "tax_basis_basis": reason,
         "tax_basis_evidence": evidence,
+        "group_vat_rate_source_value": group_vat_value,
     }
 
 

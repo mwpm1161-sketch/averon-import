@@ -1159,13 +1159,14 @@ class OneCHistoryRepository:
                                 isinstance(source_facts.get(key), (str, type(None)))
                                 for key in (
                                     "reported_unit_price_header", "amount_header", "vat_rate_header",
-                                    "vat_rate_source_value",
+                                    "vat_rate_source_value", "group_vat_rate",
                                 )
                             )
                             and source_facts.get("tax_basis_status") == expected_tax["tax_basis_status"]
                             and source_facts.get("tax_basis") == expected_tax["tax_basis"]
                             and source_facts.get("tax_basis_basis") == expected_tax["tax_basis_basis"]
                             and source_facts.get("tax_basis_evidence") == expected_tax["tax_basis_evidence"]
+                            and source_facts.get("group_vat_rate_source_value") == expected_tax["group_vat_rate_source_value"]
                         )
                         if tax_metadata_valid:
                             tax_classification = expected_tax

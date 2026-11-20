@@ -2043,6 +2043,65 @@ def test_tax_basis_provenance_survives_semantic_reimport(tmp_path):
     assert event.vat_rate_source_value == "20%"
 
 
+@pytest.mark.parametrize(
+    ("group_vat_rate", "price_header", "amount_header", "expected_status", "expected_basis"),
+    [
+        ("Без НДС", "Цена с НДС", "Сумма с НДС", "conflict", "unknown"),
+        ("С НДС", "Цена с НДС", "Сумма с НДС", "confirmed", "gross_including_vat"),
+        ("20%", "Цена", "Сумма", "unknown", "unknown"),
+    ],
+)
+def test_group_vat_status_is_compared_with_detail_tax_headers(
+    tmp_path, group_vat_rate, price_header, amount_header, expected_status, expected_basis,
+):
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    for row_number, values in (
+        (9, ["Номенклатура, ед. изм.", "Код номенклатуры", "Ед. изм.", None, None, None, None, None, "Ставка НДС", "Артикул", None]),
+        (10, [price_header, "Количество", amount_header, "Дата документа", "Документ прихода", "Контрагент", "Договор", "Тип документа", None, None, "Валюта"]),
+        (11, ["Клапан М-500", "OP-1", "шт", None, None, None, None, None, group_vat_rate, "ART-OP-1", None]),
+        (12, [10, 2, 20, datetime(2026, 8, 1), "Поступление товаров и услуг №1", "Поставщик", "Договор", "Поступление товаров и услуг", None, None, "RUB"]),
+    ):
+        for column, value in enumerate(values, start=1):
+            if value is not None:
+                sheet.cell(row=row_number, column=column, value=value)
+    path = tmp_path / f"group-vat-{expected_status}.xlsx"
+    workbook.save(path)
+    service = _make_service(tmp_path / f"service-{expected_status}")
+
+    _preview, result = asyncio.run(_import_preview(service, path.read_bytes()))
+
+    assert result["status"] == "succeeded"
+    event = service.repository.read_catalog_snapshot().items[0].events[0]
+    assert event.tax_basis_status == expected_status
+    assert event.tax_basis == expected_basis
+    assert event.tax_basis_basis == (
+        "group_event_vat_status_conflict" if expected_status == "conflict"
+        else "explicit_matching_source_tax_evidence" if expected_status == "confirmed"
+        else "tax_basis_not_explicit_or_incomplete"
+    )
+    tax_evidence = dict(event.tax_basis_evidence)
+    assert tax_evidence["group_vat_rate_source_value"] == group_vat_rate
+    assert (event.reported_unit_price_gross, event.amount_gross) == (Decimal("10"), Decimal("20"))
+
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    ledger = next(row for row in ledger_rows if row["source_row"] == event.source_row)
+    basis = json.loads(ledger["classification_basis_json"])
+    assert basis["tax_basis_status"] == expected_status
+    assert basis["group_vat_rate_source_value"] == group_vat_rate
+    assert ledger["status"] == ("interpreted" if expected_status == "confirmed" else "uncertain")
+
+    lookup = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    if expected_status != "confirmed":
+        assert lookup.outcome == HistoryMatchOutcome.REVIEW
+        assert lookup.selected_offer is None
+        assert lookup.candidates[0].price is None
+    else:
+        assert lookup.outcome == HistoryMatchOutcome.SAFE_MATCH
+        assert lookup.selected_offer.price == Decimal("10")
+
+
 def test_early_valid_section_is_not_hidden_by_later_complete_header(tmp_path):
     service = _make_service(tmp_path / "store")
     workbook = Workbook()
