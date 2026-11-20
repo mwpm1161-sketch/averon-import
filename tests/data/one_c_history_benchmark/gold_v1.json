@@ -1,0 +1,199 @@
+{
+  "benchmark_version": 1,
+  "base_parser_version": 13,
+  "description": "Small synthetic XLSX gold set for offline 1C history parser and sourcing safety checks.",
+  "cases": [
+    {
+      "id": "flat_receipt_rub_gross",
+      "tags": ["flat", "receipt", "currency_rub", "vat_gross", "safe_match", "no_match"],
+      "workbook": {"sheets": [{"name": "TDSheet", "grid": [
+        ["Код номенклатуры", "Наименование", "Артикул", "Ед. изм.", "Количество", "Цена с НДС", "Сумма с НДС", "Дата документа", "Тип документа", "Документ прихода", "Контрагент", "Валюта"],
+        ["ITEM-1", "Шайба М8", "SKU-M8", "шт", 2, 10, 20, "01.02.2026", "Поступление товаров и услуг", "Поступление товаров и услуг №1", "Поставщик A", "RUB"]
+      ]}]},
+      "queries": [
+        {"id": "flat", "name": "Шайба М8", "article": "SKU-M8", "unit": "шт", "attributes": {"currency": "RUB"}},
+        {"id": "absent", "name": "zzzxqvplm", "article": "NONEXISTENT-928472", "unit": "шт", "attributes": {"currency": "RUB"}}
+      ],
+      "expected": {
+        "import_status": "succeeded",
+        "events": [{"row": 2, "item_code": "ITEM-1", "item_name": "Шайба М8", "unit": "шт", "quantity": "2", "reported_unit_price": "10", "amount": "20", "effective_price": "10", "price_usable": true, "operation_kind": "receipt", "operation_status": "confirmed", "operation_basis": "document_type_and_reference_agree", "currency_status": "confirmed", "currency_code": "RUB", "tax_basis_status": "confirmed", "tax_basis": "gross_including_vat", "document_identity_status": "unverified", "uncertainty_codes": []}],
+        "ledger": {"1": {"role": "header", "status": "interpreted", "rule": "selected_header_row", "section_id": "section-0001-118b01c2664d"}, "2": {"role": "event", "status": "interpreted", "rule": "mapped_event_evidence", "section_id": "section-0001-118b01c2664d"}},
+        "lookup_outcomes": {"flat": "SAFE_MATCH", "absent": "NO_MATCH"}
+      }
+    },
+    {
+      "id": "grouped_two_detail_receipts",
+      "tags": ["grouped", "multiple_events", "safe_match"],
+      "workbook": {"sheets": [{"name": "TDSheet", "grid": [
+        ["Номенклатура, ед. изм.", "Код номенклатуры", "Ед. изм.", null, null, null, null, null, null, null, null, null, "Артикул"],
+        ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент", "Договор", "Валюта", "Тип документа"],
+        ["Шайба М10", "ITEM-2", "шт", null, null, null, null, null, null, null, null, null, "SKU-2"],
+        [10, 2, 20, "02.02.2026", "Поступление №2", "Поставщик B", "Договор B", "RUB", "Поступление товаров и услуг"],
+        [12, 1, 12, "03.02.2026", "Поступление №3", "Поставщик C", "Договор C", "RUB", "Поступление товаров и услуг"]
+      ]}]},
+      "queries": [{"id": "grouped", "name": "Шайба М10", "article": "SKU-2", "unit": "шт", "attributes": {"currency": "RUB"}}],
+      "expected": {
+        "import_status": "succeeded",
+        "events": [
+          {"row": 4, "item_code": "ITEM-2", "item_name": "Шайба М10", "unit": "шт", "quantity": "2", "reported_unit_price": "10", "amount": "20", "effective_price": "10", "price_usable": true, "operation_kind": "receipt", "operation_status": "confirmed", "operation_basis": "explicit_document_type", "currency_status": "confirmed", "currency_code": "RUB", "tax_basis_status": "confirmed", "tax_basis": "gross_including_vat", "document_identity_status": "unverified", "uncertainty_codes": [], "group_path": [{"source_row": 3, "label": "Шайба М10", "role": "nomenclature", "depth": 0}]},
+          {"row": 5, "item_code": "ITEM-2", "item_name": "Шайба М10", "unit": "шт", "quantity": "1", "reported_unit_price": "12", "amount": "12", "effective_price": "12", "price_usable": true, "operation_kind": "receipt", "operation_status": "confirmed", "operation_basis": "explicit_document_type", "currency_status": "confirmed", "currency_code": "RUB", "tax_basis_status": "confirmed", "tax_basis": "gross_including_vat", "document_identity_status": "unverified", "uncertainty_codes": [], "group_path": [{"source_row": 3, "label": "Шайба М10", "role": "nomenclature", "depth": 0}]}
+        ],
+        "ledger": {"1": {"role": "header", "status": "interpreted"}, "2": {"role": "header", "status": "interpreted"}, "3": {"role": "group", "status": "interpreted", "rule": "confirmed_nomenclature_group"}, "4": {"role": "event", "status": "interpreted", "group_path": [{"source_row": 3, "label": "Шайба М10", "role": "nomenclature", "depth": 0}]}, "5": {"role": "event", "status": "interpreted", "group_path": [{"source_row": 3, "label": "Шайба М10", "role": "nomenclature", "depth": 0}]}},
+        "lookup_outcomes": {"grouped": "SAFE_MATCH"}
+      }
+    },
+    {
+      "id": "multi_section_reordered_columns",
+      "tags": ["flat", "multi_section", "reordered_headers"],
+      "workbook": {"sheets": [{"name": "TDSheet", "grid": [
+        ["Код номенклатуры", "Наименование", "Артикул", "Ед. изм.", "Количество", "Цена с НДС", "Сумма с НДС", "Дата документа", "Тип документа", "Документ прихода", "Контрагент", "Валюта"],
+        ["ITEM-3A", "Кабель контрольный", "SKU-3A", "м", 5, 30, 150, "04.02.2026", "Поступление товаров и услуг", "Поступление №4", "Поставщик D", "RUB"],
+        [null, null, null, null, null, null, null, null, null, null, null, null],
+        ["Документ прихода", "Валюта", "Сумма с НДС", "Ед. изм.", "Артикул", "Наименование", "Код номенклатуры", "Тип документа", "Цена с НДС", "Количество", "Дата документа", "Контрагент"],
+        ["Поступление №5", "RUB", 40, "м", "SKU-3B", "Кабель силовой", "ITEM-3B", "Поступление товаров и услуг", 20, 2, "05.02.2026", "Поставщик E"]
+      ]}]},
+      "queries": [{"id": "section_b", "name": "Кабель силовой", "article": "SKU-3B", "unit": "м", "attributes": {"currency": "RUB"}}],
+      "expected": {
+        "import_status": "succeeded",
+        "events": [
+          {"row": 2, "item_code": "ITEM-3A", "item_name": "Кабель контрольный", "unit": "м", "quantity": "5", "reported_unit_price": "30", "amount": "150", "effective_price": "30", "price_usable": true, "operation_kind": "receipt", "currency_code": "RUB", "tax_basis": "gross_including_vat", "document_identity_status": "unverified"},
+          {"row": 5, "item_code": "ITEM-3B", "item_name": "Кабель силовой", "unit": "м", "quantity": "2", "reported_unit_price": "20", "amount": "40", "effective_price": "20", "price_usable": true, "operation_kind": "receipt", "currency_code": "RUB", "tax_basis": "gross_including_vat", "document_identity_status": "unverified"}
+        ],
+        "ledger": {"1": {"role": "header", "status": "interpreted", "section_id": "section-0001-118b01c2664d"}, "2": {"role": "event", "status": "interpreted", "section_id": "section-0001-118b01c2664d"}, "4": {"role": "header", "status": "ignored", "rule": "confirmed_section_header", "section_id": "section-0002-966a7e77bc2e"}, "5": {"role": "event", "status": "interpreted", "section_id": "section-0002-966a7e77bc2e"}},
+        "lookup_outcomes": {"section_b": "SAFE_MATCH"}
+      }
+    },
+    {
+      "id": "nested_groups_with_subtotal",
+      "tags": ["grouped", "nested_groups", "subtotal"],
+      "workbook": {"sheets": [{"name": "TDSheet", "grid": [
+        ["Номенклатура, ед. изм.", "Код номенклатуры", "Ед. изм.", null, null, null, null, null, null, null, null, null, "Артикул"],
+        ["Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент", "Договор", "Валюта", "Тип документа"],
+        ["Раздел: Электрика", null, null, null, null, null, null, null, null],
+        ["Подгруппа: Клапаны", null, null, null, null, null, null, null, null],
+        ["Клапан DN20", "ITEM-4", "шт", null, null, null, null, null, null, null, null, null, "SKU-4"],
+        [15, 2, 30, "06.02.2026", "Поступление №6", "Поставщик F", "Договор F", "RUB", "Поступление товаров и услуг"],
+        ["Итого по подгруппе", null, null, null, null, null, null, null, null]
+      ]}]},
+      "queries": [{"id": "nested", "name": "Клапан DN20", "article": "SKU-4", "unit": "шт", "attributes": {"currency": "RUB"}}],
+      "expected": {
+        "import_status": "succeeded",
+        "events": [{"row": 6, "item_code": "ITEM-4", "item_name": "Клапан DN20", "unit": "шт", "quantity": "2", "reported_unit_price": "15", "amount": "30", "effective_price": "15", "price_usable": true, "operation_kind": "receipt", "operation_status": "confirmed", "currency_code": "RUB", "tax_basis": "gross_including_vat", "document_identity_status": "unverified", "group_path": [{"source_row": 3, "label": "Электрика", "role": "section", "depth": 0}, {"source_row": 4, "label": "Клапаны", "role": "subgroup", "depth": 1}, {"source_row": 5, "label": "Клапан DN20", "role": "nomenclature", "depth": 2}]}],
+        "ledger": {"1": {"role": "header", "status": "interpreted"}, "2": {"role": "header", "status": "interpreted"}, "3": {"role": "group", "status": "interpreted", "group_path": [{"source_row": 3, "label": "Электрика", "role": "section", "depth": 0}]}, "4": {"role": "group", "status": "interpreted", "group_path": [{"source_row": 3, "label": "Электрика", "role": "section", "depth": 0}, {"source_row": 4, "label": "Клапаны", "role": "subgroup", "depth": 1}]}, "5": {"role": "group", "status": "interpreted", "rule": "confirmed_nomenclature_group", "group_path": [{"source_row": 3, "label": "Электрика", "role": "section", "depth": 0}, {"source_row": 4, "label": "Клапаны", "role": "subgroup", "depth": 1}, {"source_row": 5, "label": "Клапан DN20", "role": "nomenclature", "depth": 2}]}, "6": {"role": "event", "status": "interpreted", "group_path": [{"source_row": 3, "label": "Электрика", "role": "section", "depth": 0}, {"source_row": 4, "label": "Клапаны", "role": "subgroup", "depth": 1}, {"source_row": 5, "label": "Клапан DN20", "role": "nomenclature", "depth": 2}]}, "7": {"role": "total", "status": "ignored", "rule": "explicit_total_label_without_event_context"}},
+        "lookup_outcomes": {"nested": "SAFE_MATCH"}
+      }
+    },
+    {
+      "id": "unknown_unmapped_note_row",
+      "tags": ["flat", "unknown_row", "uncertain_ledger"],
+      "workbook": {"sheets": [{"name": "TDSheet", "grid": [
+        ["Код номенклатуры", "Наименование", "Артикул", "Ед. изм.", "Количество", "Цена с НДС", "Сумма с НДС", "Дата документа", "Тип документа", "Документ прихода", "Контрагент", "Валюта", "Примечание"],
+        ["ITEM-5", "Фильтр сетчатый", "SKU-5", "шт", 1, 25, 25, "07.02.2026", "Поступление товаров и услуг", "Поступление №7", "Поставщик G", "RUB", null],
+        [null, null, null, null, null, null, null, null, null, null, null, null, "Проверить комплектность по паспорту"]
+      ]}]},
+      "queries": [{"id": "unknown_row", "name": "Фильтр сетчатый", "article": "SKU-5", "unit": "шт", "attributes": {"currency": "RUB"}}],
+      "expected": {
+        "import_status": "succeeded",
+        "events": [{"row": 2, "item_code": "ITEM-5", "item_name": "Фильтр сетчатый", "unit": "шт", "quantity": "1", "reported_unit_price": "25", "amount": "25", "effective_price": "25", "price_usable": true, "currency_code": "RUB", "tax_basis": "gross_including_vat"}],
+        "ledger": {"1": {"role": "header", "status": "interpreted"}, "2": {"role": "event", "status": "interpreted"}, "3": {"role": "uncertain", "status": "uncertain", "rule": "no_event_evidence_or_confirmed_group_identity", "unmapped_cell_coordinates": ["M3"]}},
+        "lookup_outcomes": {"unknown_row": "SAFE_MATCH"}
+      }
+    },
+    {
+      "id": "document_line_conflicting_financials",
+      "tags": ["flat", "document_conflict", "damaged_document_facts", "same_stable_line"],
+      "workbook": {"sheets": [{"name": "TDSheet", "grid": [
+        ["Код номенклатуры", "Наименование", "Артикул", "Ед. изм.", "Количество", "Цена с НДС", "Сумма с НДС", "Дата документа", "Тип документа", "Документ прихода", "Контрагент", "Валюта", "Ссылка на документ", "Номер строки"],
+        ["ITEM-6", "Насос дозировочный", "SKU-6", "шт", 2, 10, 20, "08.02.2026", "Поступление товаров и услуг", "Поступление №8", "Поставщик H", "RUB", "DOC-8", 1],
+        ["ITEM-6", "Насос дозировочный", "SKU-6", "шт", 2, 11, 22, "08.02.2026", "Поступление товаров и услуг", "Поступление №8", "Поставщик H", "RUB", "DOC-8", 1]
+      ]}]},
+      "queries": [{"id": "document_conflict", "name": "Насос дозировочный", "article": "SKU-6", "unit": "шт", "attributes": {"currency": "RUB"}}],
+      "expected": {
+        "import_status": "succeeded",
+        "events": [
+          {"row": 2, "item_code": "ITEM-6", "item_name": "Насос дозировочный", "quantity": "2", "reported_unit_price": "10", "amount": "20", "effective_price": "10", "price_usable": false, "document_identity_status": "conflict", "document_identity_basis": "stable_document_line_conflicting_evidence", "document_identity_conflict_fields": ["amount_gross", "effective_unit_price_gross", "reported_unit_price_gross"], "document_stable_reference": "DOC-8", "document_line_number": "1", "uncertainty_codes": ["document_identity_conflict"]},
+          {"row": 3, "item_code": "ITEM-6", "item_name": "Насос дозировочный", "quantity": "2", "reported_unit_price": "11", "amount": "22", "effective_price": "11", "price_usable": false, "document_identity_status": "conflict", "document_identity_basis": "stable_document_line_conflicting_evidence", "document_identity_conflict_fields": ["amount_gross", "effective_unit_price_gross", "reported_unit_price_gross"], "document_stable_reference": "DOC-8", "document_line_number": "1", "uncertainty_codes": ["document_identity_conflict"]}
+        ],
+        "ledger": {"1": {"role": "header", "status": "interpreted"}, "2": {"role": "event", "status": "uncertain", "document_identity_status": "conflict", "uncertainty_codes": ["document_identity_conflict"]}, "3": {"role": "event", "status": "uncertain", "document_identity_status": "conflict", "uncertainty_codes": ["document_identity_conflict"]}},
+        "lookup_outcomes": {"document_conflict": "REVIEW"}
+      }
+    },
+    {
+      "id": "receipt_return_adjustment_cancellation",
+      "tags": ["flat", "receipt", "return", "adjustment", "cancellation", "latest_event_blocks_safe"],
+      "workbook": {"sheets": [{"name": "TDSheet", "grid": [
+        ["Код номенклатуры", "Наименование", "Артикул", "Ед. изм.", "Количество", "Цена с НДС", "Сумма с НДС", "Дата документа", "Тип документа", "Документ прихода", "Контрагент", "Валюта"],
+        ["ITEM-7", "Муфта соединительная", "SKU-7", "шт", 2, 10, 20, "09.02.2026", "Поступление товаров и услуг", "Поступление товаров и услуг №9", "Поставщик I", "RUB"],
+        ["ITEM-7", "Муфта соединительная", "SKU-7", "шт", -1, 10, -10, "10.02.2026", "Возврат товаров поставщику", "Возврат товаров поставщику №1", "Поставщик I", "RUB"],
+        ["ITEM-7", "Муфта соединительная", "SKU-7", "шт", 2, 10, -20, "11.02.2026", "Корректировка поступления", "Корректировка поступления №2", "Поставщик I", "RUB"],
+        ["ITEM-7", "Муфта соединительная", "SKU-7", "шт", 2, 10, 0, "12.02.2026", "Поступление товаров и услуг (сторно)", "Сторно поступления №9", "Поставщик I", "RUB"]
+      ]}]},
+      "queries": [{"id": "return", "name": "Муфта соединительная", "article": "SKU-7", "unit": "шт", "attributes": {"currency": "RUB"}}],
+      "expected": {
+        "import_status": "succeeded",
+        "events": [
+          {"row": 2, "item_code": "ITEM-7", "item_name": "Муфта соединительная", "quantity": "2", "reported_unit_price": "10", "amount": "20", "effective_price": "10", "price_usable": true, "operation_kind": "receipt", "operation_status": "confirmed"},
+          {"row": 3, "item_code": "ITEM-7", "item_name": "Муфта соединительная", "quantity": "-1", "reported_unit_price": "10", "amount": "-10", "effective_price": null, "price_usable": false, "operation_kind": "return", "operation_status": "confirmed", "operation_basis": "return_document_and_negative_source_value"},
+          {"row": 4, "item_code": "ITEM-7", "item_name": "Муфта соединительная", "quantity": "2", "reported_unit_price": "10", "amount": "-20", "effective_price": null, "price_usable": false, "operation_kind": "adjustment", "operation_status": "review_required", "uncertainty_codes": ["operation_price_impact_unresolved"]},
+          {"row": 5, "item_code": "ITEM-7", "item_name": "Муфта соединительная", "quantity": "2", "reported_unit_price": "10", "amount": "0", "effective_price": null, "price_usable": false, "operation_kind": "cancellation", "operation_status": "confirmed"}
+        ],
+        "ledger": {"1": {"role": "header", "status": "interpreted"}, "2": {"role": "event", "status": "interpreted"}, "3": {"role": "event", "status": "interpreted"}, "4": {"role": "event", "status": "uncertain", "uncertainty_codes": ["operation_price_impact_unresolved"]}, "5": {"role": "event", "status": "interpreted"}},
+        "lookup_outcomes": {"return": "REVIEW"}
+      }
+    },
+    {
+      "id": "foreign_and_missing_currency",
+      "tags": ["flat", "currency_foreign", "currency_missing"],
+      "workbook": {"sheets": [{"name": "TDSheet", "grid": [
+        ["Код номенклатуры", "Наименование", "Артикул", "Ед. изм.", "Количество", "Цена с НДС", "Сумма с НДС", "Дата документа", "Тип документа", "Документ прихода", "Контрагент", "Валюта"],
+        ["ITEM-8A", "Датчик давления", "SKU-8A", "шт", 1, 8, 8, "11.02.2026", "Поступление товаров и услуг", "Поступление №11", "Поставщик J", "USD"],
+        ["ITEM-8B", "Датчик температуры", "SKU-8B", "шт", 1, 9, 9, "12.02.2026", "Поступление товаров и услуг", "Поступление №12", "Поставщик K", null]
+      ]}]},
+      "queries": [
+        {"id": "foreign_mismatch", "name": "Датчик давления", "article": "SKU-8A", "unit": "шт", "attributes": {"currency": "RUB"}},
+        {"id": "missing_currency", "name": "Датчик температуры", "article": "SKU-8B", "unit": "шт", "attributes": {"currency": "RUB"}}
+      ],
+      "expected": {
+        "import_status": "succeeded",
+        "events": [
+          {"row": 2, "item_code": "ITEM-8A", "item_name": "Датчик давления", "quantity": "1", "amount": "8", "effective_price": "8", "price_usable": true, "currency_status": "confirmed", "currency_code": "USD"},
+          {"row": 3, "item_code": "ITEM-8B", "item_name": "Датчик температуры", "quantity": "1", "amount": "9", "effective_price": "9", "price_usable": true, "currency_status": "missing", "currency_code": "", "uncertainty_codes": ["currency_missing"]}
+        ],
+        "ledger": {"1": {"role": "header", "status": "interpreted"}, "2": {"role": "event", "status": "interpreted"}, "3": {"role": "event", "status": "uncertain", "uncertainty_codes": ["currency_missing"]}},
+        "lookup_outcomes": {"foreign_mismatch": "REVIEW", "missing_currency": "REVIEW"}
+      }
+    },
+    {
+      "id": "net_price_without_vat",
+      "tags": ["flat", "vat_net", "not_comparable_to_gross"],
+      "workbook": {"sheets": [{"name": "TDSheet", "grid": [
+        ["Код номенклатуры", "Наименование", "Артикул", "Ед. изм.", "Количество", "Цена без НДС", "Сумма без НДС", "Дата документа", "Тип документа", "Документ прихода", "Контрагент", "Валюта"],
+        ["ITEM-9", "Редуктор червячный", "SKU-9", "шт", 1, 100, 100, "13.02.2026", "Поступление товаров и услуг", "Поступление №13", "Поставщик L", "RUB"]
+      ]}]},
+      "queries": [{"id": "net", "name": "Редуктор червячный", "article": "SKU-9", "unit": "шт", "attributes": {"currency": "RUB"}}],
+      "expected": {
+        "import_status": "succeeded",
+        "events": [{"row": 2, "item_code": "ITEM-9", "item_name": "Редуктор червячный", "quantity": "1", "reported_unit_price": "100", "amount": "100", "effective_price": "100", "price_usable": true, "currency_status": "confirmed", "currency_code": "RUB", "tax_basis_status": "confirmed", "tax_basis": "net_excluding_vat"}],
+        "ledger": {"1": {"role": "header", "status": "interpreted"}, "2": {"role": "event", "status": "interpreted"}},
+        "lookup_outcomes": {"net": "REVIEW"}
+      }
+    },
+    {
+      "id": "group_event_unit_currency_tax_conflicts",
+      "tags": ["grouped", "unit_conflict", "currency_conflict", "tax_conflict", "unusable_price"],
+      "workbook": {"sheets": [{"name": "TDSheet", "grid": [
+        ["Код номенклатуры", "Наименование", "Артикул", "Ед. изм.", null, null, null, null, "Валюта", "Ставка НДС"],
+        ["Цена с НДС", "Ед. изм.", "Количество", "Сумма с НДС", "Дата документа", "Тип документа", "Документ прихода", "Контрагент", "Валюта", null],
+        ["ITEM-10", "Клапан групповой", "SKU-10", "шт", null, null, null, null, "RUB", "Без НДС"],
+        [10, "кг", 2, 20, "14.02.2026", "Поступление товаров и услуг", "Поступление №14", "Поставщик M", "USD", null]
+      ]}]},
+      "queries": [{"id": "unit_conflict", "name": "Клапан групповой", "article": "SKU-10", "unit": "шт", "attributes": {"currency": "RUB"}}],
+      "expected": {
+        "import_status": "succeeded",
+        "events": [{"row": 4, "item_code": "ITEM-10", "item_name": "Клапан групповой", "group_unit": "шт", "unit": "кг", "quantity": "2", "reported_unit_price": "10", "amount": "20", "effective_price": "10", "price_usable": false, "operation_kind": "receipt", "currency_status": "conflict", "currency_code": "", "currency_source_value": "USD", "group_currency_source_value": "RUB", "currency_basis": "group_event_currency_conflict", "tax_basis_status": "conflict", "tax_basis": "unknown", "tax_basis_basis": "group_event_vat_status_conflict", "tax_basis_evidence": [["reported_unit_price_header", "Цена с НДС"], ["amount_header", "Сумма с НДС"], ["vat_rate_source_value", null], ["group_vat_rate_source_value", "Без НДС"]], "document_identity_status": "unverified", "uncertainty_codes": ["group_event_unit_conflict", "currency_conflict", "tax_basis_conflict"], "group_path": [{"source_row": 3, "label": "Клапан групповой", "role": "nomenclature", "depth": 0}] }],
+        "ledger": {"1": {"role": "header", "status": "interpreted"}, "2": {"role": "header", "status": "interpreted"}, "3": {"role": "group", "status": "interpreted", "rule": "confirmed_nomenclature_group", "currency_status": "confirmed", "group_currency_source_value": "RUB"}, "4": {"role": "event", "status": "uncertain", "uncertainty_codes": ["group_event_unit_conflict", "currency_conflict", "tax_basis_conflict"], "currency_status": "conflict", "currency_source_value": "USD", "group_currency_source_value": "RUB", "tax_basis_status": "conflict", "group_vat_rate_source_value": "Без НДС", "tax_basis_basis": "group_event_vat_status_conflict"}},
+        "lookup_outcomes": {"unit_conflict": "REVIEW"}
+      }
+    }
+  ]
+}

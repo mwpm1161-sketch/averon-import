@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+import hashlib
+import json
+
+from scripts.one_c_history_benchmark import (
+    DEFAULT_MANIFEST,
+    DEFAULT_SUGGESTION_SCHEMA,
+    _case_metrics,
+    _workbook_bytes,
+    run_benchmark,
+    validate_qwen_suggestion,
+)
+
+
+def test_offline_gold_benchmark_matches_events_ledger_and_sourcing_outcomes():
+    report = run_benchmark()
+
+    assert report["benchmark_version"] == 1
+    assert report["base_parser_version"] == report["parser_version"] == 13
+    assert report["case_count"] == report["passed_case_count"] == 10
+    assert report["mismatch_count"] == 0
+    assert report["metrics"] == {
+        "false_positive_safe_matches": 0,
+        "lost_purchases": 0,
+        "wrong_prices": 0,
+        "unjustified_refusals": 0,
+    }
+
+    manifest = json.loads(DEFAULT_MANIFEST.read_text(encoding="utf-8"))
+    tags = {tag for case in manifest["cases"] for tag in case["tags"]}
+    assert {
+        "flat", "grouped", "multi_section", "nested_groups", "unknown_row", "document_conflict", "damaged_document_facts",
+        "receipt", "return", "adjustment", "cancellation", "currency_rub", "currency_foreign",
+        "currency_missing", "currency_conflict", "vat_gross", "vat_net", "tax_conflict", "unit_conflict",
+    } <= tags
+
+
+def test_generated_gold_xlsx_bytes_are_reproducible():
+    manifest = json.loads(DEFAULT_MANIFEST.read_text(encoding="utf-8"))
+    for case in manifest["cases"]:
+        first = _workbook_bytes(case)
+        second = _workbook_bytes(case)
+        assert hashlib.sha256(first).digest() == hashlib.sha256(second).digest(), case["id"]
+
+
+def test_benchmark_counts_false_safe_lost_price_and_unjustified_refusal_separately():
+    case = {"expected": {
+        "events": [
+            {"row": 2, "effective_price": "10"},
+            {"row": 3, "effective_price": "5"},
+        ],
+        "lookup_outcomes": {"safe_expected": "SAFE_MATCH", "no_match_expected": "NO_MATCH"},
+    }}
+    actual = {
+        "events": [{"row": 2, "effective_price": "11"}],
+        "lookup_outcomes": {"safe_expected": "REVIEW", "no_match_expected": "SAFE_MATCH"},
+    }
+
+    assert _case_metrics(case, actual) == {
+        "false_positive_safe_matches": 1,
+        "lost_purchases": 1,
+        "wrong_prices": 1,
+        "unjustified_refusals": 1,
+    }
+
+
+def test_qwen_suggestion_schema_is_review_only_and_rejects_financial_overrides():
+    schema = json.loads(DEFAULT_SUGGESTION_SCHEMA.read_text(encoding="utf-8"))
+    assert schema["additionalProperties"] is False
+    assert schema["properties"]["requires_human_review"] == {"const": True}
+    assert "price" not in schema["properties"]
+    assert "price_usable" not in schema["properties"]
+    assert "ledger_status" not in schema["properties"]
+
+    suggestion = {
+        "format_version": "one_c_qwen_suggestion_v1",
+        "source_sha256": "a" * 64,
+        "sheet_name": "TDSheet",
+        "source_row": 12,
+        "evidence_cell_refs": ["A12", "B12"],
+        "proposed_role": "event",
+        "proposed_field_mappings": [{"field": "item_name", "column_index": 2}],
+        "confidence": 0.8,
+        "rationale_code": "mapped_detail_row",
+        "requires_human_review": True,
+    }
+    assert validate_qwen_suggestion(suggestion)
+
+    assert not validate_qwen_suggestion({**suggestion, "price": "0.01"})
+    assert not validate_qwen_suggestion({**suggestion, "price_usable": True})
+    assert not validate_qwen_suggestion({**suggestion, "source_edit": {"A12": "new value"}})
+    assert not validate_qwen_suggestion({**suggestion, "ledger_status": "interpreted"})
+    assert not validate_qwen_suggestion({**suggestion, "requires_human_review": False})
+    assert not validate_qwen_suggestion({**suggestion, "proposed_field_mappings": [{"field": "price", "column_index": 6}]})
