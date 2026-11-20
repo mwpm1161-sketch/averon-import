@@ -530,8 +530,14 @@ class OneCHistoryProvider:
             return []
         if projection is None:
             return []
-        offers, _, _ = self._retrieve(projection, intent, bounded)
-        return [self._annotate_currency_query(intent, offer) for offer in offers]
+        offers, retrieved, _ = self._retrieve(projection, intent, bounded)
+        return [
+            self._annotate_currency_query(
+                intent,
+                self._annotate_unit_query(intent, intent, offer, candidate),
+            )
+            for offer, candidate in zip(offers, retrieved)
+        ]
 
     def manual_search(self, intent: ProductIntent, query: str, *, limit: int = 20) -> list[dict[str, object]]:
         """Search the cached local snapshot for one user-selected history item.
@@ -557,7 +563,10 @@ class OneCHistoryProvider:
             event = indexed.selected_price_event
             candidate_raw_unit = event.raw_unit if event is not None else indexed.item.raw_unit
             candidate_family = normalize_unit_family(candidate_raw_unit)
-            unit_compatible = bool(source_family and candidate_family and source_family == candidate_family)
+            unit_comparability = _unit_basis_comparability(
+                intent.unit, indexed.indexed_variants[0].variant.raw_unit, candidate_raw_unit,
+            )
+            unit_compatible = unit_comparability["status"] in {"exact", "equivalent"}
             if source_family and candidate_family and source_family != candidate_family:
                 continue
             best: tuple[float, OneCHistoryVariant] | None = None
@@ -596,10 +605,17 @@ class OneCHistoryProvider:
             if best is None or best[0] < 42.0:
                 continue
             score, variant = best
+            unit_comparability = _unit_basis_comparability(
+                intent.unit, variant.raw_unit, event.raw_unit if event is not None else variant.raw_unit,
+            )
+            unit_compatible = unit_comparability["status"] in {"exact", "equivalent"}
             retrieved = _RetrievedItem(
                 indexed, variant, score, HistoryRetrievalClassification.MANUAL_HISTORY_SEARCH,
             )
-            offer = self._annotate_currency_query(intent, self._to_offer(projection, retrieved))
+            offer = self._annotate_currency_query(
+                intent,
+                self._annotate_unit_query(intent, intent, self._to_offer(projection, retrieved), retrieved),
+            )
             match = self.matcher.match(intent, [offer])[0]
             integrity_valid = bool(
                 indexed.item.provenance_valid
@@ -608,6 +624,7 @@ class OneCHistoryProvider:
                 and event is not None
                 and event.item_id == indexed.item.item_id
                 and _history_price_source_eligible(event)
+                and _unit_basis_comparability(intent.unit, variant.raw_unit, event.raw_unit)["status"] in {"exact", "equivalent"}
                 and _currency_query_match(intent, event.currency_code) is not False
                 and not _later_event_requires_review(indexed.item.events, event)
             )
@@ -622,6 +639,8 @@ class OneCHistoryProvider:
                 "match": match,
                 "variant_id": variant.variant_id,
                 "unit_compatible": unit_compatible,
+                "unit_comparability": unit_comparability["status"],
+                "unit_comparability_basis": unit_comparability["basis"],
                 "integrity_valid": integrity_valid,
                 "display_score": score,
             }
@@ -656,9 +675,13 @@ class OneCHistoryProvider:
         retrieved = _RetrievedItem(
             indexed, variant, 0.0, HistoryRetrievalClassification.MANUAL_HISTORY_SEARCH,
         )
-        offer = self._annotate_currency_query(intent, self._to_offer(projection, retrieved))
-        match = self.matcher.match(intent, [offer])[0]
         event = indexed.selected_price_event
+        unit_comparability = _unit_basis_comparability(intent.unit, variant.raw_unit, event.raw_unit if event else variant.raw_unit)
+        offer = self._annotate_currency_query(
+            intent,
+            self._annotate_unit_query(intent, intent, self._to_offer(projection, retrieved), retrieved),
+        )
+        match = self.matcher.match(intent, [offer])[0]
         integrity_valid = bool(
             indexed.item.provenance_valid
             and not indexed.item.integrity_conflicts
@@ -666,6 +689,7 @@ class OneCHistoryProvider:
             and event is not None
             and event.item_id == indexed.item.item_id
             and _history_price_source_eligible(event)
+            and unit_comparability["status"] in {"exact", "equivalent"}
             and _currency_query_match(intent, event.currency_code) is not False
             and not _later_event_requires_review(indexed.item.events, event)
         )
@@ -675,13 +699,13 @@ class OneCHistoryProvider:
                 "manual_integrity_valid": integrity_valid,
             },
         })
-        source_family = normalize_unit_family(intent.unit)
-        offer_family = normalize_unit_family(offer.price_unit)
         return {
             "offer": offer,
             "match": match,
             "variant_id": variant.variant_id,
-            "unit_compatible": bool(source_family and offer_family and source_family == offer_family),
+            "unit_compatible": unit_comparability["status"] in {"exact", "equivalent"},
+            "unit_comparability": unit_comparability["status"],
+            "unit_comparability_basis": unit_comparability["basis"],
             "integrity_valid": integrity_valid,
         }
 
@@ -750,6 +774,10 @@ class OneCHistoryProvider:
             offers = [self._to_offer(projection, candidate) for candidate in retrieved]
         else:
             offers, retrieved, top_score_tie_count = self._retrieve(projection, intent, bounded)
+        offers = [
+            self._annotate_unit_query(source_intent, intent, offer, candidate)
+            for offer, candidate in zip(offers, retrieved)
+        ]
         offers = [
             self._annotate_currency_query(intent, offer, source_intent=source_intent)
             for offer in offers
@@ -1046,6 +1074,10 @@ class OneCHistoryProvider:
             "counterparty": counterparty,
             "warehouse": warehouse,
             "purchased_quantity": event.quantity if event is not None else None,
+            "historical_quantity": event.quantity if event is not None else None,
+            "raw_unit": raw_unit,
+            "historical_price_unit": raw_unit,
+            "historical_unit_price_basis": "per_one_raw_unit" if event is not None and raw_unit else "unknown",
             "price_basis": event.price_basis if event is not None else "",
             "tax_basis_status": event.tax_basis_status if event is not None else "unknown",
             "tax_basis": event.tax_basis if event is not None else "unknown",
@@ -1127,6 +1159,47 @@ class OneCHistoryProvider:
         })
 
     @staticmethod
+    def _annotate_unit_query(
+        source_intent: ProductIntent,
+        resolved_intent: ProductIntent,
+        offer: Offer,
+        candidate: _RetrievedItem,
+    ) -> Offer:
+        event = candidate.indexed.selected_price_event
+        event_unit = event.raw_unit if event is not None else candidate.variant.raw_unit
+        source_comparability = _unit_basis_comparability(
+            source_intent.unit, candidate.variant.raw_unit, event_unit,
+        )
+        resolved_comparability = _unit_basis_comparability(
+            resolved_intent.unit, candidate.variant.raw_unit, event_unit,
+        )
+        combined = _combine_unit_comparabilities(source_comparability, resolved_comparability)
+        provenance = {
+            **offer.data_provenance,
+            "source_unit": source_intent.unit or None,
+            "requested_unit": source_intent.unit or None,
+            "requested_quantity": source_intent.quantity or None,
+            "resolved_unit": resolved_intent.unit or None,
+            "historical_variant_unit": candidate.variant.raw_unit or None,
+            "historical_price_unit": event_unit or None,
+            "unit_comparability": combined["status"],
+            "unit_comparability_basis": combined["basis"],
+            "unit_comparability_evidence": combined["evidence"],
+            "source_unit_comparability": source_comparability["status"],
+            "resolved_unit_comparability": resolved_comparability["status"],
+        }
+        safe_unit_status = combined["status"] in {"exact", "equivalent"}
+        unit_price_suppressed = offer.price is not None and not safe_unit_status
+        provenance["offer_price_suppressed"] = bool(
+            provenance.get("offer_price_suppressed") or unit_price_suppressed
+        )
+        provenance["unit_price_suppressed"] = unit_price_suppressed
+        return offer.model_copy(update={
+            "price": offer.price if safe_unit_status else None,
+            "data_provenance": provenance,
+        })
+
+    @staticmethod
     def _safe_match(
         intent: ProductIntent,
         match: MatchResult,
@@ -1167,19 +1240,16 @@ class OneCHistoryProvider:
             return False
         if not _history_price_source_eligible(event) or offer.price is None:
             return False
+        if provenance.get("unit_comparability") not in {"exact", "equivalent"}:
+            return False
         if _currency_query_match(intent, event.currency_code) is False:
             return False
         if _valid_purchase_date(event.document_date) is None:
             return False
-        intent_family = normalize_unit_family(intent.unit)
-        variant_family = normalize_unit_family(retrieved.variant.raw_unit)
-        history_family = normalize_unit_family(event.raw_unit)
-        if (
-            intent_family is None
-            or variant_family is None
-            or history_family is None
-            or len({intent_family, variant_family, history_family}) != 1
-        ):
+        unit_comparability = _unit_basis_comparability(
+            intent.unit, retrieved.variant.raw_unit, event.raw_unit,
+        )
+        if unit_comparability["status"] not in {"exact", "equivalent"}:
             return False
         intent_article = normalize_product_search_text(intent.article)
         offer_article = normalize_product_search_text(offer.article)
@@ -1248,14 +1318,13 @@ class OneCHistoryProvider:
         }
         if any(resolved_match.offer.data_provenance.get(key) != value for key, value in expected_provenance.items()):
             return False
-        source_family = normalize_unit_family(source_intent.unit)
-        variant_family = normalize_unit_family(variant.raw_unit)
-        event_family = normalize_unit_family(event.raw_unit)
+        unit_comparability = _combine_unit_comparabilities(
+            _unit_basis_comparability(source_intent.unit, variant.raw_unit, event.raw_unit),
+            _unit_basis_comparability(resolved_intent.unit, variant.raw_unit, event.raw_unit),
+        )
         if (
-            source_family is None
-            or variant_family is None
-            or event_family is None
-            or len({source_family, variant_family, event_family}) != 1
+            unit_comparability["status"] not in {"exact", "equivalent"}
+            or resolved_match.offer.data_provenance.get("unit_comparability") != unit_comparability["status"]
         ):
             return False
 
@@ -1321,3 +1390,85 @@ def _trusted_identity_unit_family(raw_unit: object) -> str | None:
     if basis.get("trusted") is not True or basis.get("dimension") in {"package", "set"}:
         return None
     return normalize_unit_family(raw_unit)
+
+
+def _unit_basis_relation(left_unit: object, right_unit: object) -> dict[str, str]:
+    def unit_key(value: object) -> str:
+        text = unicodedata.normalize("NFKC", str(value or "")).casefold().replace("ё", "е")
+        return " ".join(text.split()).rstrip(".")
+
+    left_key = unit_key(left_unit)
+    right_key = unit_key(right_unit)
+    if not left_key or not right_key:
+        return {"status": "unknown", "basis": "unit_value_missing"}
+
+    # Use the existing strict unit grammar as a read-only evidence source.
+    # This does not convert the historical price or alter other consumers.
+    from averon_import.services.manual_tenders.parser import parse_unit_basis
+
+    left_basis = parse_unit_basis(left_unit)
+    right_basis = parse_unit_basis(right_unit)
+    if left_basis.get("trusted") is not True or right_basis.get("trusted") is not True:
+        return {"status": "unknown", "basis": "unit_scale_not_confirmed"}
+    if left_key == right_key:
+        return {"status": "exact", "basis": "identical_supported_unit_label"}
+    left_dimension = left_basis.get("dimension")
+    right_dimension = right_basis.get("dimension")
+    if left_dimension != right_dimension:
+        return {"status": "incompatible", "basis": "different_unit_dimensions"}
+    if left_dimension in {"package", "set"}:
+        return {"status": "unknown", "basis": "package_or_set_size_not_confirmed"}
+    if (
+        left_basis.get("basis") == right_basis.get("basis")
+        and left_basis.get("scale") == right_basis.get("scale")
+    ):
+        return {"status": "equivalent", "basis": "same_dimension_and_unit_scale"}
+    return {"status": "incompatible", "basis": "unit_price_scale_differs"}
+
+
+def _unit_basis_comparability(
+    requested_unit: object, variant_unit: object, event_unit: object,
+) -> dict[str, object]:
+    pairs = (
+        ("requested_to_variant", requested_unit, variant_unit),
+        ("requested_to_event", requested_unit, event_unit),
+        ("variant_to_event", variant_unit, event_unit),
+    )
+    evidence = []
+    relations = []
+    for label, left, right in pairs:
+        relation = _unit_basis_relation(left, right)
+        relations.append(relation)
+        evidence.append({
+            "comparison": label,
+            "left_unit": str(left or ""),
+            "right_unit": str(right or ""),
+            **relation,
+        })
+    statuses = {relation["status"] for relation in relations}
+    if "incompatible" in statuses:
+        status, basis = "incompatible", "unit_dimensions_or_price_scales_differ"
+    elif "unknown" in statuses:
+        status, basis = "unknown", "unit_equivalence_not_proven"
+    elif statuses == {"exact"}:
+        status, basis = "exact", "all_unit_labels_match"
+    else:
+        status, basis = "equivalent", "recognized_same_dimension_and_scale"
+    return {"status": status, "basis": basis, "evidence": evidence}
+
+
+def _combine_unit_comparabilities(*comparisons: dict[str, object]) -> dict[str, object]:
+    statuses = {str(comparison.get("status") or "unknown") for comparison in comparisons}
+    if "incompatible" in statuses:
+        status, basis = "incompatible", "source_or_resolved_unit_has_different_price_scale"
+    elif "unknown" in statuses or not statuses.issubset({"exact", "equivalent"}):
+        status, basis = "unknown", "source_or_resolved_unit_equivalence_not_proven"
+    elif statuses == {"exact"}:
+        status, basis = "exact", "source_and_resolved_units_match_historical_basis"
+    else:
+        status, basis = "equivalent", "source_and_resolved_units_have_same_proven_scale"
+    return {
+        "status": status,
+        "basis": basis,
+        "evidence": [comparison.get("evidence", []) for comparison in comparisons],
+    }

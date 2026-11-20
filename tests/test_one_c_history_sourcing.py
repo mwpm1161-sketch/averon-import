@@ -722,6 +722,103 @@ def test_same_family_unit_aliases_across_intent_variant_and_event_can_be_safe(tm
 
 
 @pytest.mark.parametrize(
+    ("history_unit", "requested_unit", "expected_outcome", "expected_comparability"),
+    [
+        ("шт", "шт", HistoryMatchOutcome.SAFE_MATCH, "exact"),
+        ("штука", "шт", HistoryMatchOutcome.SAFE_MATCH, "equivalent"),
+        ("кг", "килограмм", HistoryMatchOutcome.SAFE_MATCH, "equivalent"),
+        ("упак", "уп", HistoryMatchOutcome.REVIEW, "unknown"),
+        ("компл", "шт", HistoryMatchOutcome.REVIEW, "incompatible"),
+        ("т", "кг", HistoryMatchOutcome.REVIEW, "incompatible"),
+        ("ящик", "ящик", HistoryMatchOutcome.REVIEW, "unknown"),
+    ],
+)
+def test_historical_price_unit_basis_requires_exact_or_proven_equivalence(
+    tmp_path, history_unit, requested_unit, expected_outcome, expected_comparability,
+):
+    repository, provider = _provider(tmp_path, [_event(unit=history_unit)])
+
+    result = provider.lookup(_intent(unit=requested_unit).model_copy(update={"quantity": "4"}))
+
+    assert result.outcome == expected_outcome, [
+        offer.data_provenance.get("unit_comparability") for offer in result.candidates
+    ]
+    event = repository.read_catalog_snapshot().items[0].events[0]
+    assert event.raw_unit == history_unit
+    assert event.quantity == Decimal("2")
+    candidate = result.selected_offer if result.selected_offer is not None else result.candidates[0]
+    provenance = candidate.data_provenance
+    assert provenance["unit_comparability"] == expected_comparability
+    assert provenance["requested_unit"] == requested_unit
+    assert provenance["requested_quantity"] == "4"
+    assert provenance["historical_price_unit"] == history_unit
+    assert provenance["historical_quantity"] == Decimal("2")
+    assert provenance["historical_unit_price_basis"] == "per_one_raw_unit"
+    assert provenance["effective_unit_price_gross"] == Decimal("12.50")
+    if expected_outcome == HistoryMatchOutcome.REVIEW:
+        assert result.selected_offer is None
+        assert candidate.price is None
+    else:
+        assert candidate.price == Decimal("12.50")
+
+
+def test_pre_p34_snapshot_unit_alias_does_not_assume_same_package_size(tmp_path):
+    repository, provider = _provider(tmp_path, [_event(unit="упак")])
+    snapshot = repository.read_catalog_snapshot()
+    assert snapshot is not None
+    event = snapshot.items[0].events[0]
+    assert event.raw_unit == "упак"
+
+    result = provider.lookup(_intent(unit="уп"))
+
+    assert result.outcome == HistoryMatchOutcome.REVIEW
+    assert result.selected_offer is None
+    assert result.candidates[0].price is None
+    assert result.candidates[0].data_provenance["effective_unit_price_gross"] == Decimal("12.50")
+
+
+@pytest.mark.parametrize("route", ["lookup", "search", "manual_search", "materialize_manual_ref"])
+def test_unproven_package_price_basis_is_suppressed_on_all_provider_routes(tmp_path, route):
+    repository, provider = _provider(tmp_path, [_event(unit="упак")])
+    intent = _intent(unit="уп").model_copy(update={"quantity": "3"})
+    snapshot = repository.read_catalog_snapshot()
+    assert snapshot is not None
+    item = snapshot.items[0]
+    variant = item.variants[0]
+
+    if route == "lookup":
+        result = provider.lookup(intent)
+        assert result.outcome == HistoryMatchOutcome.REVIEW
+        offer = result.candidates[0]
+    elif route == "search":
+        offer = provider.search(intent)[0]
+    elif route == "manual_search":
+        result = provider.manual_search(intent, "Насос тестовый")[0]
+        offer = result["offer"]
+        assert result["integrity_valid"] is False
+        assert result["unit_compatible"] is False
+    else:
+        result = provider.materialize_manual_ref(
+            intent, history_item_id=item.item_id, variant_id=variant.variant_id,
+        )
+        assert result is not None
+        offer = result["offer"]
+        assert result["integrity_valid"] is False
+        assert result["unit_compatible"] is False
+
+    assert offer.price is None
+    assert offer.price_unit == "упак"
+    assert offer.data_provenance["unit_comparability"] == "unknown"
+    assert offer.data_provenance["source_unit"] == "уп"
+    assert offer.data_provenance["requested_quantity"] == "3"
+    assert offer.data_provenance["historical_price_unit"] == "упак"
+    assert offer.data_provenance["historical_quantity"] == Decimal("2")
+    assert offer.data_provenance["historical_unit_price_basis"] == "per_one_raw_unit"
+    assert offer.data_provenance["effective_unit_price_gross"] == Decimal("12.50")
+    assert offer.data_provenance["unit_price_suppressed"] is True
+
+
+@pytest.mark.parametrize(
     ("field", "first_value", "second_value", "conflict_code"),
     [
         ("article", "ART-001", "ART-002", "article_conflict"),
