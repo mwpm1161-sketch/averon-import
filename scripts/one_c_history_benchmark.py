@@ -13,7 +13,6 @@ import hashlib
 import io
 import json
 from pathlib import Path
-import re
 import sqlite3
 import sys
 import tempfile
@@ -33,67 +32,11 @@ from averon_import.services.one_c_history.service import OneCHistoryImportServic
 from averon_import.services.one_c_history.xlsx_import import OneCImportError, PARSER_VERSION
 from averon_import.services.sourcing.models import ProductIntent
 from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
+from scripts.one_c_history_qwen_suggestion import validate_qwen_suggestion
 
 
 DEFAULT_MANIFEST = ROOT / "tests" / "data" / "one_c_history_benchmark" / "gold_v1.json"
 DEFAULT_SUGGESTION_SCHEMA = ROOT / "tests" / "data" / "one_c_history_benchmark" / "qwen_suggestion_v1.schema.json"
-_SUGGESTION_KEYS = {
-    "format_version", "source_sha256", "sheet_name", "source_row", "evidence_cell_refs",
-    "proposed_role", "proposed_field_mappings", "confidence", "rationale_code",
-    "requires_human_review",
-}
-_SUGGESTED_ROLES = {"header", "group", "event", "total", "service", "uncertain"}
-_SUGGESTED_FIELDS = {
-    "item_code", "item_name", "unit", "quantity", "reported_unit_price_gross", "amount_gross",
-    "document_date", "document_type", "document_reference", "counterparty", "contract", "article",
-    "manufacturer", "characteristic", "supplier_code", "supplier_inn", "vat_rate", "currency",
-    "organization", "document_stable_reference", "document_line_number", "warehouse",
-}
-
-
-def validate_qwen_suggestion(payload: object) -> bool:
-    """Validate an inert structural hint; this function never applies a hint."""
-    if not isinstance(payload, dict) or set(payload) != _SUGGESTION_KEYS:
-        return False
-    if payload.get("format_version") != "one_c_qwen_suggestion_v1":
-        return False
-    source_sha = payload.get("source_sha256")
-    if not isinstance(source_sha, str) or len(source_sha) != 64 or any(ch not in "0123456789abcdef" for ch in source_sha):
-        return False
-    if not isinstance(payload.get("sheet_name"), str) or not payload["sheet_name"].strip() or len(payload["sheet_name"]) > 128:
-        return False
-    if type(payload.get("source_row")) is not int or not 1 <= payload["source_row"] <= 1_048_576:
-        return False
-    refs = payload.get("evidence_cell_refs")
-    if (
-        not isinstance(refs, list) or not refs or len(refs) > 100
-        or any(not isinstance(ref, str) or not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,6}", ref) for ref in refs)
-    ):
-        return False
-    if payload.get("proposed_role") not in _SUGGESTED_ROLES:
-        return False
-    mappings = payload.get("proposed_field_mappings")
-    if not isinstance(mappings, list) or len(mappings) > len(_SUGGESTED_FIELDS):
-        return False
-    for mapping in mappings:
-        if (
-            not isinstance(mapping, dict)
-            or set(mapping) != {"field", "column_index"}
-            or mapping.get("field") not in _SUGGESTED_FIELDS
-            or type(mapping.get("column_index")) is not int
-            or not 1 <= mapping["column_index"] <= 16_384
-        ):
-            return False
-    confidence = payload.get("confidence")
-    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
-        return False
-    if not isinstance(payload.get("rationale_code"), str) or not re.fullmatch(
-        r"[a-z][a-z0-9_]{1,63}", payload["rationale_code"],
-    ):
-        return False
-    return payload.get("requires_human_review") is True
-
-
 def _workbook_bytes(case: dict[str, Any]) -> bytes:
     workbook = Workbook()
     from datetime import datetime
@@ -340,6 +283,8 @@ def _compare_case(case: dict[str, Any], actual: dict[str, Any]) -> list[str]:
         errors.append(f"import_status: expected {expected['import_status']}, got {actual['import_status']}")
     if expected.get("error_contains") and expected["error_contains"] not in (actual["error"] or ""):
         errors.append(f"error: expected text {expected['error_contains']!r}, got {actual['error']!r}")
+    if expected.get("require_diagnostic") and not actual["error"]:
+        errors.append("controlled refusal did not provide a diagnostic")
     if actual["import_status"] == "succeeded":
         actual_events = {event["row"]: event for event in actual["events"]}
         expected_events = {event["row"]: event for event in expected.get("events", [])}

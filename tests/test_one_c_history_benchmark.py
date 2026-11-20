@@ -21,7 +21,7 @@ def test_offline_gold_benchmark_matches_events_ledger_and_sourcing_outcomes():
 
     assert report["benchmark_version"] == 1
     assert report["base_parser_version"] == report["parser_version"] == 13
-    assert report["case_count"] == report["passed_case_count"] == 10
+    assert report["case_count"] == report["passed_case_count"] == 12
     assert report["mismatch_count"] == 0
     assert report["metrics"] == {
         "false_positive_safe_matches": 0,
@@ -36,7 +36,14 @@ def test_offline_gold_benchmark_matches_events_ledger_and_sourcing_outcomes():
         "flat", "grouped", "multi_section", "nested_groups", "unknown_row", "document_conflict", "damaged_document_facts",
         "receipt", "return", "adjustment", "cancellation", "currency_rub", "currency_foreign",
         "currency_missing", "currency_conflict", "vat_gross", "vat_net", "tax_conflict", "unit_conflict",
+        "unknown_structure", "manual_mapping_required", "controlled_refusal",
     } <= tags
+    assert {
+        "flat_receipt_rub_gross", "grouped_two_detail_receipts", "multi_section_reordered_columns",
+        "nested_groups_with_subtotal", "unknown_unmapped_note_row",
+        "document_line_conflicting_financials", "receipt_return_adjustment_cancellation", "foreign_and_missing_currency",
+        "net_price_without_vat", "group_event_unit_currency_tax_conflicts",
+    } <= {case["id"] for case in manifest["cases"]}
 
 
 def test_generated_gold_xlsx_bytes_are_reproducible():

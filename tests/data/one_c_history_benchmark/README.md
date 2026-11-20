@@ -12,10 +12,29 @@ python scripts/one_c_history_benchmark.py
 ```
 
 The runner uses only local parser/import/sourcing code and temporary SQLite
-databases. It does not contact Qwen or any other service. The Qwen suggestion
-schema is intentionally inert: it permits proposed structural roles and column
-references only, requires human review, and rejects additional fields. No code
-applies these suggestions.
+databases. It does not contact Qwen or any other service. The `qwen_suggestion_v1`
+schema is intentionally inert: it permits proposed structural roles and
+field-to-column references only, requires human review, and rejects additional
+fields. It carries no source values or financial overrides. The offline
+validator resolves every evidence coordinate and mapped header against the
+exact XLSX bytes after checking the source SHA-256. Unknown headers and
+non-header roles remain in human review.
+
+To inspect a saved suggestion against its original XLSX:
+
+```powershell
+python scripts/one_c_history_qwen_suggestion.py report.xlsx suggestion.json
+```
+
+After a person has reviewed and confirmed a single-header flat mapping, the
+optional `--confirm` mode re-runs it through the deterministic parser and
+returns its row-ledger result. This is parse-only: it creates no snapshot and
+cannot activate anything. Grouped, multi-section, and non-header proposals stay
+in manual review in this substage. No Qwen API or other network call is used.
+
+The gold set retains the original ten P4.1 cases and adds two unfamiliar report
+structures. The runner expects both unfamiliar imports to fail with a
+diagnostic instead of publishing a partial snapshot.
 
 For each lookup the report includes the selected offer and candidates with
 their price, currency, and the source event row resolved from the offer's event

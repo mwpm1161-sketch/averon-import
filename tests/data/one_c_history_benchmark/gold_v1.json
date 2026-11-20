@@ -212,6 +212,25 @@
         "lookup_offers": {"unit_conflict": null},
         "lookup_candidate_constraints": {"unit_conflict": {"count": 1, "price": [null], "currency": [""], "selected_event_row": [null], "latest_event_source_row": [4]}}
       }
+    },
+    {
+      "id": "unknown_headers_require_manual_mapping",
+      "tags": ["unknown_structure", "manual_mapping_required", "controlled_refusal"],
+      "workbook": {"sheets": [{"name": "TDSheet", "grid": [
+        ["Legacy material id", "Part description", "Measure label", "Received count", "Purchase tariff", "Extended total", "Posted movement", "External document", "Posting date", "Supplier title", "Currency title"],
+        ["ITEM-U1", "Неизвестная номенклатура", "шт", 2, 10, 20, "Поступление товаров и услуг", "Поступление №U1", "20.02.2026", "Поставщик U", "RUB"]
+      ]}]},
+      "expected": {"import_status": "refused", "require_diagnostic": true}
+    },
+    {
+      "id": "unstructured_report_refused",
+      "tags": ["unknown_structure", "unstructured", "controlled_refusal"],
+      "workbook": {"sheets": [{"name": "TDSheet", "grid": [
+        ["Отчёт по движениям без табличной шапки"],
+        ["Выгрузка подготовлена локально"],
+        ["Сформировано: 20.02.2026"]
+      ]}]},
+      "expected": {"import_status": "refused", "require_diagnostic": true}
     }
   ]
 }
