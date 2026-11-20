@@ -123,6 +123,16 @@ def _event(
         "currency_evidence": [list(item) for item in currency_classification["evidence"]],
     })
     source_facts.update(classify_source_tax_basis(source_facts))
+    source_facts.update({
+        "document_stable_reference": None,
+        "document_line_number": None,
+        "document_identity_status": "unverified",
+        "document_identity_basis": "stable_document_reference_or_line_missing_or_invalid",
+        "document_identity_key_sha256": None,
+        "document_identity_conflict_fields": [],
+        "document_identity_related_source_rows": [],
+        "document_identity_related_source_count": 0,
+    })
     return ParsedEvent(
         item_key=item_id,
         item_code=item_code,
@@ -196,7 +206,15 @@ def _parsed(events, *, source_sha=None, fingerprint=None):
             source_row=event.source_row,
             role="event",
             status="interpreted",
-            classification_basis={"fixture": "synthetic sourcing event"},
+            classification_basis={
+                "fixture": "synthetic sourcing event",
+                "document_identity_status": "unverified",
+                "document_identity_basis": "stable_document_reference_or_line_missing_or_invalid",
+                "document_identity_key_sha256": None,
+                "document_identity_conflict_fields": [],
+                "document_identity_related_source_rows": [],
+                "document_identity_related_source_count": 0,
+            },
             group_number=event.group_number,
             group_id=source_group_id(sha, "Synthetic", event.group_number),
             event_id=event_id,

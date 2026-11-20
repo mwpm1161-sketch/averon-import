@@ -61,6 +61,14 @@ class OneCHistoryEvent:
     vat_rate_source_value: str | None = None
     vat_rate_header: str | None = None
     tax_basis_evidence: tuple[tuple[str, str | None], ...] = ()
+    document_stable_reference: str = ""
+    document_line_number: str = ""
+    document_identity_status: str = "legacy_unverified"
+    document_identity_basis: str = ""
+    document_identity_key_sha256: str = ""
+    document_identity_conflict_fields: tuple[str, ...] = ()
+    document_identity_related_source_rows: tuple[int, ...] = ()
+    document_identity_related_source_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)

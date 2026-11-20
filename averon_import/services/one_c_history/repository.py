@@ -29,6 +29,8 @@ from averon_import.services.one_c_history.read_model import (
 )
 from averon_import.services.one_c_history.xlsx_import import (
     CURRENCY_CLASSIFICATION_PARSER_VERSION,
+    DOCUMENT_IDENTITY_CLASSIFICATION_PARSER_VERSION,
+    MAX_WARNING_EXAMPLES,
     TAX_BASIS_CLASSIFICATION_PARSER_VERSION,
     MAX_UPLOAD_BYTES,
     MAX_EXCEL_ROWS,
@@ -667,7 +669,7 @@ class OneCHistoryRepository:
                 raise OneCHistoryReadError("Контрольная сумма реестра строк не совпадает.")
 
             events = connection.execute(
-                "SELECT event_id,item_id,source_sheet,source_row FROM purchase_events"
+                "SELECT event_id,item_id,source_sheet,source_row,price_usable,source_facts_json FROM purchase_events"
             ).fetchall()
             if len(events) != event_count:
                 raise OneCHistoryReadError("Реестр строк не совпадает с числом событий snapshot.")
@@ -707,6 +709,21 @@ class OneCHistoryRepository:
                     or (group["item_id"] is not None and group["item_id"] != event["item_id"])
                 ):
                     raise OneCHistoryReadError("Ссылка события или группы в реестре строк повреждена.")
+                if parser_version >= DOCUMENT_IDENTITY_CLASSIFICATION_PARSER_VERSION:
+                    event_facts = json.loads(event["source_facts_json"])
+                    basis = ledger_row.classification_basis
+                    identity_keys = (
+                        "document_identity_status", "document_identity_basis", "document_identity_key_sha256",
+                        "document_identity_conflict_fields", "document_identity_related_source_rows",
+                        "document_identity_related_source_count",
+                    )
+                    if (
+                        not isinstance(event_facts, dict)
+                        or any(event_facts.get(key) != basis.get(key) for key in identity_keys)
+                        or (event_facts.get("document_identity_status") == "conflict"
+                            and (event["price_usable"] != 0 or ledger_row.status != "uncertain"))
+                    ):
+                        raise OneCHistoryReadError("Документная идентичность не совпадает с реестром строк.")
             if any(
                 selected_row not in rows_by_source or rows_by_source[selected_row].role != "header"
                 for selected_row in descriptor.get("selected_header_rows", [])
@@ -1260,10 +1277,119 @@ class OneCHistoryRepository:
                     if (event_family or declared_event_family) and declared_event_family != (event_family or ""):
                         payload["integrity_conflicts"].add("unit_family_provenance_invalid")
                     source_row, source_row_valid = self._source_row(row["source_row"])
+                    stable_reference_value = source_facts.get("document_stable_reference")
+                    line_number_value = source_facts.get("document_line_number")
+                    document_stable_reference, stable_reference_valid = self._source_text(stable_reference_value)
+                    document_line_number, line_number_valid = self._source_text(line_number_value)
+                    document_identity_status = "legacy_unverified"
+                    document_identity_basis = "legacy_document_identity_unverified"
+                    document_identity_key_sha256 = ""
+                    document_identity_conflict_fields: tuple[str, ...] = ()
+                    document_identity_related_source_rows: tuple[int, ...] = ()
+                    document_identity_related_source_count = 0
+                    document_identity_metadata_valid = (
+                        stable_reference_valid and line_number_valid
+                        and len(document_stable_reference) <= 32_767
+                        and len(document_line_number) <= 32_767
+                    )
+                    if event_parser_version >= DOCUMENT_IDENTITY_CLASSIFICATION_PARSER_VERSION:
+                        allowed_document_identity = {
+                            "unverified": "stable_document_reference_or_line_missing_or_invalid",
+                            "unique": "stable_document_line_unique",
+                            "duplicate_proven": "repeated_stable_document_line_exact_match",
+                            "conflict": "stable_document_line_conflicting_evidence",
+                        }
+                        status_value = source_facts.get("document_identity_status")
+                        basis_value = source_facts.get("document_identity_basis")
+                        key_value = source_facts.get("document_identity_key_sha256")
+                        conflict_fields_value = source_facts.get("document_identity_conflict_fields")
+                        related_rows_value = source_facts.get("document_identity_related_source_rows")
+                        related_count_value = source_facts.get("document_identity_related_source_count")
+                        conflict_fields_valid = (
+                            isinstance(conflict_fields_value, list)
+                            and all(isinstance(field, str) and field for field in conflict_fields_value)
+                            and len(set(conflict_fields_value)) == len(conflict_fields_value)
+                        )
+                        related_rows_valid = (
+                            isinstance(related_rows_value, list)
+                            and len(related_rows_value) <= MAX_WARNING_EXAMPLES
+                            and all(type(value) is int and value > 0 for value in related_rows_value)
+                            and related_rows_value == sorted(set(related_rows_value))
+                        )
+                        document_identity_metadata_valid = bool(
+                            source_facts_valid
+                            and document_identity_metadata_valid
+                            and status_value in allowed_document_identity
+                            and basis_value == allowed_document_identity.get(status_value)
+                            and (key_value is None or isinstance(key_value, str) and _SHA256_RE.fullmatch(key_value))
+                            and type(related_count_value) is int and 0 <= related_count_value <= MAX_ROWS
+                            and conflict_fields_valid and related_rows_valid
+                        )
+                        if document_identity_metadata_valid:
+                            document_identity_status = status_value
+                            document_identity_basis = basis_value
+                            document_identity_key_sha256 = key_value or ""
+                            document_identity_conflict_fields = tuple(conflict_fields_value)
+                            document_identity_related_source_rows = tuple(related_rows_value)
+                            document_identity_related_source_count = related_count_value
+                            if document_identity_status == "unverified":
+                                document_identity_metadata_valid = (
+                                    not document_identity_key_sha256
+                                    and not document_identity_conflict_fields
+                                    and not document_identity_related_source_rows
+                                    and document_identity_related_source_count == 0
+                                )
+                            else:
+                                document_identity_metadata_valid = bool(
+                                    document_identity_key_sha256
+                                    and len(document_stable_reference.strip()) <= 512
+                                    and re.fullmatch(r"[0-9]{1,12}", document_line_number.strip())
+                                    and int(document_line_number.strip()) >= 1
+                                    and document_stable_reference.strip()
+                                    and document_identity_key_sha256 == hashlib.sha256(
+                                        f"{document_stable_reference.strip()}\x1f{int(document_line_number.strip())}".encode("utf-8")
+                                    ).hexdigest()
+                                    and document_identity_related_source_count >= 1
+                                    and len(document_identity_related_source_rows)
+                                    == min(document_identity_related_source_count, MAX_WARNING_EXAMPLES)
+                                    and (
+                                        document_identity_related_source_count > MAX_WARNING_EXAMPLES
+                                        or source_row in document_identity_related_source_rows
+                                    )
+                                )
+                                if document_identity_status == "unique":
+                                    document_identity_metadata_valid = (
+                                        document_identity_metadata_valid
+                                        and document_identity_related_source_count == 1
+                                        and document_identity_related_source_rows == (source_row,)
+                                        and not document_identity_conflict_fields
+                                    )
+                                elif document_identity_status == "duplicate_proven":
+                                    document_identity_metadata_valid = (
+                                        document_identity_metadata_valid
+                                        and document_identity_related_source_count >= 2
+                                        and not document_identity_conflict_fields
+                                    )
+                                else:
+                                    document_identity_metadata_valid = (
+                                        document_identity_metadata_valid
+                                        and document_identity_related_source_count >= 2
+                                        and bool(document_identity_conflict_fields)
+                                    )
+                        if not document_identity_metadata_valid:
+                            document_identity_status = "conflict"
+                            document_identity_basis = "malformed_document_identity_provenance"
+                            document_identity_key_sha256 = ""
+                            document_identity_conflict_fields = ("document_identity_metadata",)
+                            document_identity_related_source_rows = ()
+                            document_identity_related_source_count = 0
+                    elif document_stable_reference.strip() or document_line_number.strip():
+                        document_identity_status = "legacy_document_identity_unverified"
+                        document_identity_basis = "legacy_document_identity_requires_reimport"
                     event_valid = (
                         item_valid and event_code_valid and event_name_valid and bool(event_name)
                         and code_consistent and source_row_valid and optional_valid and currency_valid
-                        and event_facts_valid and operation_metadata_valid
+                        and event_facts_valid and operation_metadata_valid and document_identity_metadata_valid
                         and all(pair[1] for pair in text_pairs.values())
                     )
                     event_id = text_pairs["event_id"][0]
@@ -1276,7 +1402,10 @@ class OneCHistoryRepository:
                     except ValueError:
                         event_valid = False
                     numeric_values_valid = all(pair[1] for pair in numeric_pairs) and source_numeric_values_valid
-                    price_usable = row["price_usable"] == 1 and numeric_values_valid
+                    price_usable = (
+                        row["price_usable"] == 1 and numeric_values_valid
+                        and document_identity_status not in {"conflict", "legacy_document_identity_unverified"}
+                    )
                     if price_usable and numeric_pairs[2][0] is None:
                         price_usable = False
                     item_payload[item_id]["events"].append(OneCHistoryEvent(
@@ -1331,6 +1460,14 @@ class OneCHistoryRepository:
                             tuple(item) for item in tax_classification["tax_basis_evidence"]
                             if isinstance(item, list) and len(item) == 2
                         ),
+                        document_stable_reference=document_stable_reference,
+                        document_line_number=document_line_number,
+                        document_identity_status=document_identity_status,
+                        document_identity_basis=document_identity_basis,
+                        document_identity_key_sha256=document_identity_key_sha256,
+                        document_identity_conflict_fields=document_identity_conflict_fields,
+                        document_identity_related_source_rows=document_identity_related_source_rows,
+                        document_identity_related_source_count=document_identity_related_source_count,
                     ))
 
                 expected_items = metadata.get("item_count")

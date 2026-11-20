@@ -3451,10 +3451,48 @@ def _activate_d4c_history(
         ParsedEvent,
         ParsedSourceRow,
         ParsedWorkbook,
+        classify_source_currency,
+        classify_source_tax_basis,
         compute_interpretation_sha256,
         compute_row_ledger_sha256,
         source_group_id,
     )
+
+    source_facts = {
+        "document_date": "2025-04-16",
+        "document_type": "Поступление товаров и услуг",
+        "document_reference": "synthetic-d4c-event",
+        "currency": "RUB",
+        "currency_source_value": "RUB",
+        "reported_unit_price_gross": "123.45",
+        "amount_gross": "1234.50",
+        "reported_unit_price_header": "Цена с НДС",
+        "amount_header": "Сумма с НДС",
+        "vat_rate_header": None,
+        "vat_rate_source_value": None,
+        "operation_kind": "receipt",
+        "operation_status": "confirmed",
+        "operation_basis": "explicit_document_type",
+        "document_stable_reference": None,
+        "document_line_number": None,
+        "document_identity_status": "unverified",
+        "document_identity_basis": "stable_document_reference_or_line_missing_or_invalid",
+        "document_identity_key_sha256": None,
+        "document_identity_conflict_fields": [],
+        "document_identity_related_source_rows": [],
+        "document_identity_related_source_count": 0,
+    }
+    currency = classify_source_currency(source_facts, {"currency": "RUB"})
+    source_facts.update({
+        "currency_status": currency["status"],
+        "currency_code": currency["code"],
+        "currency_basis": currency["basis"],
+        "currency_source_value": currency["source_value"],
+        "group_currency_source_value": currency["group_source_value"],
+        "currency_evidence": [list(value) for value in currency["evidence"]],
+    })
+    source_facts.update(classify_source_tax_basis(source_facts))
+    source_facts["warehouse"] = warehouse
 
     event = ParsedEvent(
         item_key="d4c-history-item", item_code="D4C-CM17", item_name=item_name,
@@ -3465,7 +3503,7 @@ def _activate_d4c_history(
         contract="synthetic", quantity="10", reported_unit_price_gross="123.45",
         effective_unit_price_gross="123.45", amount_gross="1234.50", price_usable=True,
         optional_facts={"article":article, "manufacturer":manufacturer, "characteristic":characteristic, "currency":"RUB", "warehouse":warehouse},
-        source_facts={"warehouse":warehouse} if warehouse else {},
+        source_facts=source_facts,
     )
     semantic = hashlib.sha256(b"d4c synthetic history").hexdigest()
     source_sha = hashlib.sha256(b"d4c synthetic xlsx").hexdigest()
@@ -3479,7 +3517,15 @@ def _activate_d4c_history(
         ),
         ParsedSourceRow(
             source_row=4, role="event", status="interpreted",
-            classification_basis={"fixture": "synthetic sourcing event"},
+            classification_basis={
+                "fixture": "synthetic sourcing event",
+                "document_identity_status": "unverified",
+                "document_identity_basis": "stable_document_reference_or_line_missing_or_invalid",
+                "document_identity_key_sha256": None,
+                "document_identity_conflict_fields": [],
+                "document_identity_related_source_rows": [],
+                "document_identity_related_source_count": 0,
+            },
             group_number=1, group_id=source_group_id(source_sha, "Synthetic", 1),
             event_id=f"{source_sha}:Synthetic:4",
             evidence_sha256=hashlib.sha256(b"d4c synthetic event row 4").hexdigest(),

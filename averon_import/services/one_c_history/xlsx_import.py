@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Context, Decimal, DecimalException, InvalidOperation, ROUND_HALF_EVEN, localcontext
 import hashlib
@@ -26,7 +26,8 @@ from averon_import.services.one_c_history.models import FIELD_NAMES
 OPERATION_CLASSIFICATION_PARSER_VERSION = 10
 CURRENCY_CLASSIFICATION_PARSER_VERSION = 11
 TAX_BASIS_CLASSIFICATION_PARSER_VERSION = 12
-PARSER_VERSION = TAX_BASIS_CLASSIFICATION_PARSER_VERSION
+DOCUMENT_IDENTITY_CLASSIFICATION_PARSER_VERSION = 13
+PARSER_VERSION = DOCUMENT_IDENTITY_CLASSIFICATION_PARSER_VERSION
 SUPPORTED_PROFILE_PARSER_VERSIONS = frozenset(range(1, PARSER_VERSION + 1))
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_ZIP_MEMBERS = 1500
@@ -138,6 +139,133 @@ class ParsedEvent:
     operation_kind: str = ""
     operation_status: str = ""
     operation_basis: str = ""
+
+
+def _document_line_identity_key(event: ParsedEvent) -> str | None:
+    stable_reference = event.source_facts.get("document_stable_reference")
+    line_number = event.source_facts.get("document_line_number")
+    stable_reference = stable_reference.strip() if isinstance(stable_reference, str) else ""
+    line_number = line_number.strip() if isinstance(line_number, str) else ""
+    if not stable_reference or len(stable_reference) > 512 or not re.fullmatch(r"[0-9]{1,12}", line_number):
+        return None
+    if int(line_number) < 1:
+        return None
+    identity = f"{stable_reference}\x1f{int(line_number)}"
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def _document_text_evidence(value: object) -> str | None:
+    if value is None:
+        return None
+    text = unicodedata.normalize("NFKC", str(value)).casefold().replace("ё", "е")
+    return " ".join(text.split()) or None
+
+
+def _document_event_identity_evidence(event: ParsedEvent) -> dict[str, object]:
+    facts = event.source_facts
+    evidence: dict[str, object] = {
+        "item_code": _document_text_evidence(event.item_code),
+        "item_name": _document_text_evidence(event.item_name),
+        "raw_unit": _document_text_evidence(event.raw_unit),
+        "source_item_code": _document_text_evidence(facts.get("item_code")),
+        "source_item_name": _document_text_evidence(facts.get("item_name")),
+        "source_unit": _document_text_evidence(facts.get("unit")),
+        "document_date": _document_text_evidence(event.document_date),
+        "document_type": _document_text_evidence(event.document_type),
+        "document_reference": _document_text_evidence(event.document_reference),
+        "counterparty": _document_text_evidence(event.counterparty),
+        "contract": _document_text_evidence(event.contract),
+        "operation_kind": event.operation_kind,
+        "operation_status": event.operation_status,
+        "operation_basis": event.operation_basis,
+        "currency_status": facts.get("currency_status"),
+        "currency_code": facts.get("currency_code"),
+        "currency_basis": facts.get("currency_basis"),
+        "currency_source_value": _document_text_evidence(facts.get("currency_source_value")),
+        "group_currency_source_value": _document_text_evidence(facts.get("group_currency_source_value")),
+        "tax_basis_status": facts.get("tax_basis_status"),
+        "tax_basis": facts.get("tax_basis"),
+        "tax_basis_basis": facts.get("tax_basis_basis"),
+        "vat_rate_source_value": _document_text_evidence(facts.get("vat_rate_source_value")),
+        "reported_unit_price_header": _document_text_evidence(facts.get("reported_unit_price_header")),
+        "amount_header": _document_text_evidence(facts.get("amount_header")),
+        "tax_basis_evidence": facts.get("tax_basis_evidence"),
+    }
+    for field, parsed_value in (
+        ("quantity", event.quantity),
+        ("reported_unit_price_gross", event.reported_unit_price_gross),
+        ("amount_gross", event.amount_gross),
+        ("effective_unit_price_gross", event.effective_unit_price_gross),
+    ):
+        if field == "effective_unit_price_gross":
+            status = "valid" if parsed_value is not None else "missing"
+            raw_value = None
+        else:
+            status = facts.get(f"{field}_parse_status") or ("valid" if parsed_value is not None else "missing")
+            raw_value = facts.get(field)
+        if status == "valid" and parsed_value is not None:
+            normalized_value: object = _document_text_evidence(parsed_value)
+        else:
+            normalized_value = _document_text_evidence(raw_value)
+        evidence[field] = {"status": status, "value": normalized_value}
+    for field in (
+        "article", "manufacturer", "characteristic", "supplier_code", "supplier_inn",
+        "vat_rate", "currency", "organization", "warehouse",
+    ):
+        evidence[field] = _document_text_evidence(facts.get(field))
+    return evidence
+
+
+def _classify_document_line_identities(events: list[ParsedEvent]) -> dict[int, dict[str, object]]:
+    """Link only exact repeated stable document-line identities; never collapse source rows."""
+    keyed: dict[str, list[ParsedEvent]] = {}
+    unverified: list[ParsedEvent] = []
+    for event in events:
+        key = _document_line_identity_key(event)
+        if key is not None:
+            keyed.setdefault(key, []).append(event)
+        else:
+            unverified.append(event)
+
+    result: dict[int, dict[str, object]] = {}
+    for event in unverified:
+        result[event.source_row] = {
+            "status": "unverified",
+            "basis": "stable_document_reference_or_line_missing_or_invalid",
+            "key_sha256": None,
+            "conflict_fields": [],
+            "related_source_rows": [],
+            "related_source_count": 0,
+        }
+    for key, same_line in keyed.items():
+        if len(same_line) == 1:
+            status = "unique"
+            basis = "stable_document_line_unique"
+            conflict_fields: list[str] = []
+        else:
+            baseline = _document_event_identity_evidence(same_line[0])
+            conflicting_fields: set[str] = set()
+            for candidate in same_line[1:]:
+                candidate_evidence = _document_event_identity_evidence(candidate)
+                conflicting_fields.update(
+                    field for field, baseline_value in baseline.items()
+                    if json.dumps(candidate_evidence.get(field), ensure_ascii=False, sort_keys=True)
+                    != json.dumps(baseline_value, ensure_ascii=False, sort_keys=True)
+                )
+            conflict_fields = sorted(conflicting_fields)
+            status = "conflict" if conflict_fields else "duplicate_proven"
+            basis = "stable_document_line_conflicting_evidence" if conflict_fields else "repeated_stable_document_line_exact_match"
+        related_source_rows = [candidate.source_row for candidate in same_line]
+        classification = {
+            "status": status,
+            "basis": basis,
+            "key_sha256": key,
+            "conflict_fields": conflict_fields,
+            "related_source_rows": related_source_rows[:MAX_WARNING_EXAMPLES],
+            "related_source_count": len(related_source_rows),
+        }
+        result.update({candidate.source_row: classification for candidate in same_line})
+    return result
 
 
 @dataclass(frozen=True)
@@ -2718,7 +2846,11 @@ def parse_workbook(
                 }
                 row_optional["warehouse"] = _warehouse_value(row, event_mapping)
                 optional = {
-                    field: row_optional.get(field) or current_item.optional_facts.get(field)
+                    field: (
+                        row_optional.get(field)
+                        if field in {"document_stable_reference", "document_line_number"}
+                        else row_optional.get(field) or current_item.optional_facts.get(field)
+                    )
                     for field in row_optional
                 }
                 source_facts = dict(current_item.source_facts)
@@ -2726,6 +2858,8 @@ def parse_workbook(
                     field: _cell_value(_mapped(row, event_mapping, field))
                     for field in FIELD_NAMES if event_mapping.get(field) is not None
                 })
+                for field in ("document_stable_reference", "document_line_number"):
+                    source_facts[field] = _cell_value(_mapped(row, event_mapping, field))
                 source_facts["group_unit"] = current_item.raw_unit or None
                 source_facts["unit"] = event_unit or None
                 if unit_conflict:
@@ -2831,7 +2965,11 @@ def parse_workbook(
                     }
                     row_optional["warehouse"] = _warehouse_value(row, event_mapping)
                     optional = {
-                        field: row_optional.get(field) or current_item.optional_facts.get(field)
+                        field: (
+                            row_optional.get(field)
+                            if field in {"document_stable_reference", "document_line_number"}
+                            else row_optional.get(field) or current_item.optional_facts.get(field)
+                        )
                         for field in row_optional
                     }
                     source_facts = dict(current_item.source_facts)
@@ -2839,6 +2977,8 @@ def parse_workbook(
                         field: _cell_value(_mapped(row, event_mapping, field))
                         for field in FIELD_NAMES if event_mapping.get(field) is not None
                     })
+                    for field in ("document_stable_reference", "document_line_number"):
+                        source_facts[field] = _cell_value(_mapped(row, event_mapping, field))
                     source_facts["group_unit"] = current_item.raw_unit or None
                     source_facts["unit"] = event_unit or None
                     if unit_conflict:
@@ -3097,6 +3237,57 @@ def parse_workbook(
                 event_id=event_id,
             ))
 
+        document_identity = _classify_document_line_identities(events)
+        document_identity_review_rows: list[int] = []
+        event_identity_by_id: dict[str, dict[str, object]] = {}
+        for index, event in enumerate(events):
+            classification = document_identity[event.source_row]
+            source_facts = dict(event.source_facts)
+            source_facts.update({
+                "document_identity_status": classification["status"],
+                "document_identity_basis": classification["basis"],
+                "document_identity_key_sha256": classification["key_sha256"],
+                "document_identity_conflict_fields": classification["conflict_fields"],
+                "document_identity_related_source_rows": classification["related_source_rows"],
+                "document_identity_related_source_count": classification["related_source_count"],
+            })
+            event = replace(
+                event,
+                price_usable=event.price_usable and classification["status"] != "conflict",
+                source_facts=source_facts,
+            )
+            events[index] = event
+            event_id = f"{file_sha256}:{sheet_name}:{event.source_row}"
+            event_identity_by_id[event_id] = classification
+            if classification["status"] == "conflict":
+                document_identity_review_rows.append(event.source_row)
+
+        if event_identity_by_id:
+            updated_ledger: list[ParsedSourceRow] = []
+            for entry in row_ledger:
+                classification = event_identity_by_id.get(entry.event_id or "")
+                if classification is None:
+                    updated_ledger.append(entry)
+                    continue
+                basis = dict(entry.classification_basis)
+                basis.update({
+                    "document_identity_status": classification["status"],
+                    "document_identity_basis": classification["basis"],
+                    "document_identity_key_sha256": classification["key_sha256"],
+                    "document_identity_conflict_fields": classification["conflict_fields"],
+                    "document_identity_related_source_rows": classification["related_source_rows"],
+                    "document_identity_related_source_count": classification["related_source_count"],
+                })
+                status = entry.status
+                if classification["status"] == "conflict":
+                    uncertainty_codes = list(basis.get("uncertainty_codes", []))
+                    if "document_identity_conflict" not in uncertainty_codes:
+                        uncertainty_codes.append("document_identity_conflict")
+                    basis["uncertainty_codes"] = uncertainty_codes
+                    status = "uncertain"
+                updated_ledger.append(replace(entry, status=status, classification_basis=basis))
+            row_ledger = updated_ledger
+
         workbook.close()
         repeated_display_labels = sum(1 for count in labels_by_group.values() if count > 1)
         normalized_display_collisions = sum(1 for count in normalized_labels_by_group.values() if count > 1)
@@ -3125,6 +3316,13 @@ def parse_workbook(
                 "count": operation_review_count,
                 "source_rows": operation_review_rows,
                 "message": "Тип операции не подтверждён или её влияние на историческую цену не установлено. Исходные значения сохранены; безопасное сопоставление запрещено.",
+            })
+        if document_identity_review_rows:
+            warnings.append({
+                "code": "document_identity_conflicts",
+                "count": len(document_identity_review_rows),
+                "source_rows": document_identity_review_rows[:MAX_WARNING_EXAMPLES],
+                "message": "Один устойчивый идентификатор строки документа связан с различающимися товарами или финансовыми реквизитами. Исходные события сохранены раздельно; спорная цена исключена из безопасного совпадения.",
             })
         if currency_review_count:
             warnings.append({
@@ -3298,7 +3496,7 @@ def summarize_rows(parsed: ParsedWorkbook) -> list[dict]:
 
 
 __all__ = [
-    "CURRENCY_CLASSIFICATION_PARSER_VERSION", "FIELD_ALIASES", "MAX_PREVIEW_ROWS", "PARSER_VERSION", "ROW_EVIDENCE_FORMAT", "ROW_LEDGER_VERSION",
+    "CURRENCY_CLASSIFICATION_PARSER_VERSION", "DOCUMENT_IDENTITY_CLASSIFICATION_PARSER_VERSION", "FIELD_ALIASES", "MAX_PREVIEW_ROWS", "PARSER_VERSION", "ROW_EVIDENCE_FORMAT", "ROW_LEDGER_VERSION",
     "TAX_BASIS_CLASSIFICATION_PARSER_VERSION", "classify_source_tax_basis",
     "SUPPORTED_PROFILE_PARSER_VERSIONS", "ParsedSourceRow", "ParsedWorkbook",
     "OneCImportError", "classify_source_currency", "detect_workbook", "header_signature", "inspect_sheet", "normalize_currency_code", "parse_workbook",

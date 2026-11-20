@@ -280,6 +280,7 @@ def _history_price_source_eligible(event: OneCHistoryEvent) -> bool:
         and currency_valid
         and bool(currency_code)
         and event.price_usable
+        and event.document_identity_status not in {"conflict", "legacy_document_identity_unverified"}
         and quantity is not None
         and quantity.is_finite()
         and quantity > 0
@@ -1068,6 +1069,17 @@ class OneCHistoryProvider:
             "selected_event_id": event.event_id if event is not None else None,
             "purchase_date": event.document_date if event is not None else None,
             "document_type": event.document_type if event is not None else "",
+            "document_reference": event.document_reference if event is not None else "",
+            "latest_document_reference": latest_event.document_reference if latest_event is not None else "",
+            "document_stable_reference": latest_event.document_stable_reference if latest_event is not None else "",
+            "document_line_number": latest_event.document_line_number if latest_event is not None else "",
+            "document_identity_status": latest_event.document_identity_status if latest_event is not None else "legacy_unverified",
+            "document_identity_basis": latest_event.document_identity_basis if latest_event is not None else "",
+            "document_identity_key_sha256": latest_event.document_identity_key_sha256 if latest_event is not None else "",
+            "document_identity_conflict_fields": latest_event.document_identity_conflict_fields if latest_event is not None else (),
+            "document_identity_related_source_rows": latest_event.document_identity_related_source_rows if latest_event is not None else (),
+            "document_identity_related_source_count": latest_event.document_identity_related_source_count if latest_event is not None else 0,
+            "selected_document_identity_status": event.document_identity_status if event is not None else "unselected",
             "operation_kind": event.operation_kind if event is not None else "",
             "operation_status": event.operation_status if event is not None else "",
             "operation_basis": event.operation_basis if event is not None else "",

@@ -990,7 +990,7 @@ def test_manual_duplicate_header_mapping_is_saved_and_reused_only_as_parser_v5_p
         assert imported["status"] == "succeeded"
         profile_id = imported["profile_id"]
         profile = service.repository.profile(profile_id)
-        assert profile is not None and profile.parser_version == 12
+        assert profile is not None and profile.parser_version == xlsx_import.PARSER_VERSION
 
         reused = await service.create_preview(_upload(payload), profile_id=profile_id)
         assert reused["mapping_required"] is False
@@ -1046,7 +1046,7 @@ def test_grouped_single_header_duplicate_event_price_needs_no_group_price_mappin
         ))
         assert imported["status"] == "succeeded"
         profile = service.repository.profile(imported["profile_id"])
-        assert profile is not None and profile.parser_version == 12
+        assert profile is not None and profile.parser_version == xlsx_import.PARSER_VERSION
 
         reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
         assert reused["mapping_required"] is False
@@ -1106,7 +1106,7 @@ def test_two_level_tdsheet_duplicate_price_headers_map_only_active_role(tmp_path
         ))
         assert imported["status"] == "succeeded"
         profile = service.repository.profile(imported["profile_id"])
-        assert profile is not None and profile.parser_version == 12
+        assert profile is not None and profile.parser_version == xlsx_import.PARSER_VERSION
 
         reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
         assert reused["mapping_required"] is False
@@ -2848,9 +2848,9 @@ def test_decimal_parser_preserves_numeric_cell_and_decimal_inputs():
     assert _parse_decimal(True) is None
 
 
-def test_tax_basis_parser_version_keeps_existing_mapping_profiles_supported():
-    assert xlsx_import.PARSER_VERSION == 12
-    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset(range(1, 13))
+def test_document_identity_parser_version_keeps_existing_mapping_profiles_supported():
+    assert xlsx_import.PARSER_VERSION == 13
+    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset(range(1, 14))
 
 
 def test_import_preserves_negative_correction_facts_without_a_purchase_price(tmp_path):
@@ -3400,6 +3400,237 @@ def test_repeated_source_operation_rows_are_preserved_and_reimport_is_idempotent
     assert service.repository.catalog_version() == initial_version
     assert snapshot_after_repeat is not None
     assert len(snapshot_after_repeat.items[0].events) == 2
+
+
+def _document_identity_headers():
+    return [*_operation_import_headers(), "Валюта", "Идентификатор документа", "Номер позиции"]
+
+
+def _document_identity_row(
+    *, amount="20", stable_reference="DOC-STABLE-1", line_number="1",
+    document_reference="Поступление товаров и услуг №1",
+):
+    quantity = 2
+    price = Decimal(str(amount)) / quantity
+    return [
+        "OP-1", "Клапан М-500", "шт", quantity, float(price), float(amount),
+        datetime(2026, 8, 1), "Поступление товаров и услуг",
+        document_reference, "Поставщик", "ART-OP-1", "RUB",
+        stable_reference, line_number,
+    ]
+
+
+def test_proven_repeated_document_line_is_audited_but_rows_are_preserved_and_reimport_is_idempotent(tmp_path):
+    service = _make_service(tmp_path / "service")
+    payload = _xlsx_bytes(
+        tmp_path / "proven-document-repeat.xlsx",
+        headers=_document_identity_headers(),
+        rows=[_document_identity_row(), _document_identity_row()],
+    )
+
+    _preview, first = asyncio.run(_import_preview(service, payload))
+    snapshot = service.repository.read_catalog_snapshot()
+
+    assert first["status"] == "succeeded"
+    assert snapshot is not None
+    assert len(snapshot.items[0].events) == 2
+    result = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert result.outcome == HistoryMatchOutcome.SAFE_MATCH
+    with sqlite3.connect(service.repository.database_path) as connection:
+        source_facts = [json.loads(row[0]) for row in connection.execute(
+            "SELECT source_facts_json FROM purchase_events ORDER BY source_row"
+        )]
+    assert [facts["document_identity_status"] for facts in source_facts] == [
+        "duplicate_proven", "duplicate_proven",
+    ]
+    assert all(facts["document_stable_reference"] == "DOC-STABLE-1" for facts in source_facts)
+    assert all(facts["document_line_number"] == "1" for facts in source_facts)
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    event_rows = [row for row in ledger_rows if row["role"] == "event"]
+    assert len(event_rows) == 2
+    assert all(
+        json.loads(row["classification_basis_json"])["document_identity_status"] == "duplicate_proven"
+        for row in event_rows
+    )
+    assert all(
+        json.loads(row["classification_basis_json"])["document_identity_related_source_rows"] == [2, 3]
+        for row in event_rows
+    )
+
+    _preview_repeat, repeated = asyncio.run(_import_preview(service, payload))
+    assert repeated["idempotent"] is True
+    assert len(service.repository.read_catalog_snapshot().items[0].events) == 2
+
+
+@pytest.mark.parametrize(
+    ("document_keys", "expected_identity_status"),
+    [
+        ([("", ""), ("", "")], "unverified"),
+        ([("DOC-STABLE-1", "1"), ("DOC-STABLE-2", "1")], "unique"),
+    ],
+)
+def test_similar_purchases_without_same_stable_document_line_are_not_merged(
+    tmp_path, document_keys, expected_identity_status,
+):
+    service = _make_service(tmp_path / "service")
+    rows = [
+        _document_identity_row(stable_reference=stable_reference, line_number=line_number)
+        for stable_reference, line_number in document_keys
+    ]
+    payload = _xlsx_bytes(
+        tmp_path / "independent-document-events.xlsx",
+        headers=_document_identity_headers(), rows=rows,
+    )
+
+    _preview, result = asyncio.run(_import_preview(service, payload))
+    snapshot = service.repository.read_catalog_snapshot()
+
+    assert result["status"] == "succeeded"
+    assert snapshot is not None
+    assert len(snapshot.items[0].events) == 2
+    assert len({event.event_id for event in snapshot.items[0].events}) == 2
+    with sqlite3.connect(service.repository.database_path) as connection:
+        source_facts = [json.loads(row[0]) for row in connection.execute(
+            "SELECT source_facts_json FROM purchase_events ORDER BY source_row"
+        )]
+    assert [facts["document_identity_status"] for facts in source_facts] == [
+        expected_identity_status, expected_identity_status,
+    ]
+
+
+def test_conflicting_financial_values_for_same_stable_document_line_block_safe_match(tmp_path):
+    service = _make_service(tmp_path / "service")
+    payload = _xlsx_bytes(
+        tmp_path / "conflicting-document-line.xlsx",
+        headers=_document_identity_headers(),
+        rows=[
+            _document_identity_row(amount="20"),
+            _document_identity_row(amount="30"),
+        ],
+    )
+
+    _preview, result = asyncio.run(_import_preview(service, payload))
+    snapshot = service.repository.read_catalog_snapshot()
+
+    assert result["status"] == "succeeded"
+    assert snapshot is not None
+    assert len(snapshot.items[0].events) == 2
+    assert {event.amount_gross for event in snapshot.items[0].events} == {Decimal("20"), Decimal("30")}
+    assert {event.effective_unit_price_gross for event in snapshot.items[0].events} == {
+        Decimal("10"), Decimal("15"),
+    }
+    lookup = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert lookup.outcome == HistoryMatchOutcome.REVIEW
+    assert lookup.selected_offer is None
+    assert lookup.candidates[0].price is None
+    assert lookup.candidates[0].data_provenance["document_identity_status"] == "conflict"
+    assert lookup.candidates[0].data_provenance["document_stable_reference"] == "DOC-STABLE-1"
+    assert lookup.candidates[0].data_provenance["document_line_number"] == "1"
+    with sqlite3.connect(service.repository.database_path) as connection:
+        source_facts = [json.loads(row[0]) for row in connection.execute(
+            "SELECT source_facts_json FROM purchase_events ORDER BY source_row"
+        )]
+    assert [facts["document_identity_status"] for facts in source_facts] == ["conflict", "conflict"]
+    assert all("amount_gross" in facts["document_identity_conflict_fields"] for facts in source_facts)
+    ledger_rows, _groups = _read_row_ledger(service.repository)
+    event_rows = [row for row in ledger_rows if row["role"] == "event"]
+    assert all(row["status"] == "uncertain" for row in event_rows)
+    assert all(
+        json.loads(row["classification_basis_json"])["document_identity_status"] == "conflict"
+        for row in event_rows
+    )
+
+
+def test_conflicting_document_references_for_same_stable_line_block_safe_match(tmp_path):
+    service = _make_service(tmp_path / "service")
+    payload = _xlsx_bytes(
+        tmp_path / "conflicting-document-reference.xlsx",
+        headers=_document_identity_headers(),
+        rows=[
+            _document_identity_row(),
+            _document_identity_row(document_reference="Поступление товаров и услуг №2"),
+        ],
+    )
+
+    _preview, result = asyncio.run(_import_preview(service, payload))
+
+    assert result["status"] == "succeeded"
+    lookup = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert lookup.outcome == HistoryMatchOutcome.REVIEW
+    assert lookup.selected_offer is None
+    assert lookup.candidates[0].price is None
+    assert lookup.candidates[0].data_provenance["document_identity_conflict_fields"] == (
+        "document_reference",
+    )
+
+
+def test_legacy_event_with_document_identity_evidence_requires_reimport_before_safe_match(tmp_path):
+    service = _make_service(tmp_path / "service")
+    payload = _xlsx_bytes(
+        tmp_path / "legacy-document-identity.xlsx",
+        headers=_document_identity_headers(),
+        rows=[_document_identity_row()],
+    )
+    _preview, imported = asyncio.run(_import_preview(service, payload))
+    assert imported["status"] == "succeeded"
+
+    with sqlite3.connect(service.repository.database_path) as connection:
+        connection.execute("UPDATE purchase_events SET parser_version=12 WHERE source_row=2")
+        connection.commit()
+
+    snapshot = service.repository.read_catalog_snapshot()
+    assert snapshot is not None
+    event = snapshot.items[0].events[0]
+    assert event.document_identity_status == "legacy_document_identity_unverified"
+    assert event.document_stable_reference == "DOC-STABLE-1"
+    assert event.document_line_number == "1"
+    assert event.price_usable is False
+    assert event.amount_gross == Decimal("20")
+    assert event.effective_unit_price_gross == Decimal("10")
+
+    lookup = OneCHistoryProvider(service.repository).lookup(_operation_intent())
+    assert lookup.outcome == HistoryMatchOutcome.REVIEW
+    assert lookup.selected_offer is None
+    assert lookup.candidates[0].price is None
+    assert lookup.candidates[0].data_provenance["document_identity_status"] == (
+        "legacy_document_identity_unverified"
+    )
+
+
+def test_group_document_reference_is_not_inherited_by_detail_events(tmp_path):
+    path = tmp_path / "group-document-reference.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "TDSheet"
+    rows = (
+        (9, ["Код номенклатуры", "Наименование", "Ед. изм.", None, None, None, None, None, None, None,
+             "Идентификатор документа", "Номер позиции"]),
+        (10, [None, None, "Ед. изм.", "Цена с НДС", "Количество", "Сумма с НДС", "Дата документа",
+              "Тип документа", "Документ прихода", "Контрагент", "Валюта", None]),
+        (11, ["GROUP-1", "Клапан М-500", "шт", None, None, None, None, None, None, None, "DOC-GROUP", "1"]),
+        (12, [None, None, "шт", 10, 2, 20, datetime(2026, 8, 1), "Поступление товаров и услуг",
+              "Поступление товаров и услуг №1", "Поставщик", "RUB", None]),
+    )
+    for row_number, values in rows:
+        for column, value in enumerate(values, start=1):
+            if value is not None:
+                sheet.cell(row=row_number, column=column, value=value)
+    workbook.save(path)
+
+    detected, parsed = _parse_detected_workbook(path)
+
+    assert detected["layout_type"] == "hierarchical_grouped"
+    assert (detected["group_header_row"], detected["event_header_row"]) == (9, 10)
+    event = parsed.events[0]
+    assert event.source_facts["document_stable_reference"] is None
+    assert event.source_facts["document_line_number"] is None
+    assert event.optional_facts["document_stable_reference"] is None
+    assert event.optional_facts["document_line_number"] is None
+    assert event.source_facts["document_identity_status"] == "unverified"
+    event_row = next(row for row in parsed.row_ledger if row.role == "event")
+    assert event_row.source_row == 12
+    assert event_row.classification_basis["document_identity_status"] == "unverified"
+
 
 
 @pytest.mark.parametrize(
