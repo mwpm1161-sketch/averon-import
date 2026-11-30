@@ -388,8 +388,9 @@ class OneCHistoryImportService:
             "item_name_parse_strategy": detected["item_name_parse_strategy"],
             "ambiguous_header_fields": detected.get("ambiguous_header_fields", {}),
             "warehouse_header_ambiguous": bool(detected.get("warehouse_header_ambiguous")),
-            "structure_plan_sha256": detected.get("structure_plan_sha256"),
         }
+        if detected.get("structure_plan_sha256") is not None:
+            payload["structure_plan_sha256"] = detected["structure_plan_sha256"]
         return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
     @staticmethod
@@ -430,9 +431,10 @@ class OneCHistoryImportService:
             "group_header_signature": detected.get("group_header_signature") if layout_type == "hierarchical_grouped" else None,
             "event_header_signature": detected.get("event_header_signature") or detected.get("header_signature"),
             "parser_version": PARSER_VERSION,
-            "structure_plan_sha256": detected.get("structure_plan_sha256"),
-            "structure_scope": detected.get("structure_scope"),
         }
+        if detected.get("structure_plan_sha256") is not None:
+            payload["structure_plan_sha256"] = detected["structure_plan_sha256"]
+            payload["structure_scope"] = detected.get("structure_scope")
         if events is not None:
             warehouse_rows = [
                 [int(event.source_row), event.source_facts.get("warehouse")]

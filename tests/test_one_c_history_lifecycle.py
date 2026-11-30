@@ -12,7 +12,7 @@ from fastapi import HTTPException, UploadFile
 from openpyxl import Workbook
 
 from averon_import.services.auth import CurrentUser, Role
-from averon_import.services.one_c_history.activity import OneCHistoryActivityRegistry
+from averon_import.services.one_c_history.activity import OneCHistoryActivityConflict, OneCHistoryActivityRegistry
 from averon_import.services.one_c_history.repository import OneCHistoryRepository
 from averon_import.services.one_c_history.service import OneCHistoryImportService
 from averon_import.services.one_c_history.models import (
@@ -30,7 +30,7 @@ from averon_import.services.one_c_history.structure_plan import (
     PLAN_ROLE_RULES,
     PLAN_SCHEMA_VERSION,
 )
-from averon_import.services.one_c_history.xlsx_import import PARSER_VERSION
+from averon_import.services.one_c_history.xlsx_import import OneCImportError, PARSER_VERSION
 
 
 ACTOR = {"user_id": "p44-user-1", "username": "reviewer", "role": "user"}
@@ -469,6 +469,84 @@ def test_candidate_review_requires_import_capability(api, tmp_path):
         asyncio.run(attempt_without_capability())
     assert pending.structure_confirmation is None
     assert service.repository.active_metadata() is None
+
+
+def test_structure_confirmation_rejects_foreign_forged_revoked_and_failed_staging_paths(api, tmp_path, monkeypatch):
+    main, service, current = api
+    main._p44_test_user = current["user"]
+    baseline = _known_flat_workbook(tmp_path / "baseline.xlsx")
+    baseline_preview = _upload(main, baseline)
+    assert asyncio.run(main.confirm_one_c_history_import(
+        request=ImportMappingRequest(
+            preview_id=baseline_preview["preview_id"], sheet_name=baseline_preview["sheet_name"],
+            header_row=baseline_preview["header_row"], layout_type=baseline_preview["layout_type"],
+            field_mapping=baseline_preview["field_mapping"],
+            item_name_parse_strategy=baseline_preview["item_name_parse_strategy"],
+        ), user=current["user"],
+    ))["status"] == "succeeded"
+    previous = service.repository.active_metadata()
+    previous_version = service.repository.catalog_version()
+
+    source = _workbook(tmp_path / "authorization.xlsx")
+    preview = _upload(main, source)
+    candidate = _inspect(main, preview, source)
+    pending = service._pending[preview["preview_id"]]
+    plan = _plan(source)
+    replacement = json.loads(json.dumps(plan))
+    replacement["regions"][0]["region_id"] = "replacement-section"
+    assert pending.analysis_lock.acquire(blocking=False)
+    try:
+        with pytest.raises(OneCHistoryActivityConflict) as busy:
+            asyncio.run(service.inspect_structure_plan_candidate(
+                preview["preview_id"], StructurePlanCandidateRequest(candidate=replacement),
+                owner_key=OWNER_KEY, actor=ACTOR, can_import_history=True,
+            ))
+        assert busy.value.code == "ONE_C_HISTORY_UPDATE_IN_PROGRESS"
+        assert pending.structure_plan_sha256 == candidate["plan_sha256"]
+    finally:
+        pending.analysis_lock.release()
+
+    with pytest.raises(HTTPException) as foreign:
+        asyncio.run(main.confirm_one_c_history_structure_plan(
+            preview_id=preview["preview_id"],
+            request=StructurePlanConfirmationRequest(
+                source_sha256=preview["sha256"], plan_sha256=candidate["plan_sha256"], confirmed=True,
+            ),
+            user=CurrentUser(username="other", role=Role.USER, user_id="other-user"),
+        ))
+    assert foreign.value.status_code == 400
+    forged = ImportMappingRequest(
+        preview_id=preview["preview_id"], layout_type="flat",
+        structure_source_sha256=preview["sha256"],
+        structure_plan_sha256=candidate["plan_sha256"],
+    )
+    with pytest.raises(HTTPException) as unconfirmed:
+        asyncio.run(main.confirm_one_c_history_import(request=forged, user=current["user"]))
+    assert unconfirmed.value.status_code == 400
+    assert service.repository.active_metadata()["sha256"] == previous["sha256"]
+    assert service.repository.catalog_version() == previous_version
+
+    revoked_preview = _upload(main, source)
+    confirmed = _confirm_plan(main, revoked_preview, source)
+    with pytest.raises(OneCImportError):
+        asyncio.run(service.import_confirmed(
+            ImportMappingRequest.model_validate(confirmed["import_request"]),
+            owner_key=OWNER_KEY, actor=ACTOR, can_import_history=False,
+        ))
+    assert service.repository.active_metadata()["sha256"] == previous["sha256"]
+    assert service.repository.catalog_version() == previous_version
+
+    failed_preview = _upload(main, source)
+    failed_confirmation = _confirm_plan(main, failed_preview, source)
+    monkeypatch.setattr(
+        service.repository, "build_staging_snapshot",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("injected structure staging failure")),
+    )
+    with pytest.raises(HTTPException) as staging_error:
+        _activate(main, failed_confirmation)
+    assert staging_error.value.status_code == 400
+    assert service.repository.active_metadata()["sha256"] == previous["sha256"]
+    assert service.repository.catalog_version() == previous_version
 
 
 def test_replacing_confirmed_candidate_invalidates_previous_confirmation(api, tmp_path):

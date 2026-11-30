@@ -18,6 +18,7 @@ import uvicorn
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
+from fastapi.routing import APIRoute
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -86,6 +87,7 @@ from averon_import.services.one_c_history.models import (
     StructurePlanCandidateRequest,
     StructurePlanConfirmationRequest,
 )
+from averon_import.services.one_c_history.structure_plan import PLAN_MAX_BYTES
 from averon_import.services.one_c_history.xlsx_import import OneCImportError
 from averon_import.services.manual_tenders import (
     TenderActivityConflict,
@@ -192,6 +194,44 @@ from averon_import.services.workspace import WorkspaceService, validate_document
 PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = PACKAGE_DIR.parent
 logger = logging.getLogger(__name__)
+
+ONE_C_STRUCTURE_PLAN_REQUEST_MAX_BYTES = PLAN_MAX_BYTES + 1024
+
+
+class OneCStructurePlanBodyLimitRoute(APIRoute):
+    """Limit structure-plan HTTP bodies before FastAPI parses their JSON models."""
+
+    def get_route_handler(self):
+        original_handler = super().get_route_handler()
+
+        async def bounded_handler(request: Request):
+            content_length = request.headers.get("content-length")
+            if content_length is not None:
+                try:
+                    declared_size = int(content_length)
+                except ValueError as exc:
+                    raise HTTPException(400, detail="Некорректный размер запроса.") from exc
+                if declared_size < 0:
+                    raise HTTPException(400, detail="Некорректный размер запроса.")
+                if declared_size > ONE_C_STRUCTURE_PLAN_REQUEST_MAX_BYTES:
+                    raise HTTPException(413, detail="Размер плана интерпретации превышает допустимый предел.")
+
+            original_receive = request._receive
+            received_size = 0
+
+            async def bounded_receive():
+                nonlocal received_size
+                message = await original_receive()
+                if message.get("type") == "http.request":
+                    received_size += len(message.get("body", b""))
+                    if received_size > ONE_C_STRUCTURE_PLAN_REQUEST_MAX_BYTES:
+                        raise HTTPException(413, detail="Размер плана интерпретации превышает допустимый предел.")
+                return message
+
+            request._receive = bounded_receive
+            return await original_handler(request)
+
+        return bounded_handler
 
 # This server-side switch is deliberately independent from credentials and the
 # persisted `tstn.enabled` setting. It remains closed unless an operator sets
@@ -773,8 +813,6 @@ async def inspect_one_c_history_sheet(
         raise _one_c_history_http_error(exc) from exc
 
 
-@app.post("/api/admin/one-c-history/previews/{preview_id}/structure-plan", dependencies=[Depends(require_admin)])
-@app.post("/api/one-c-history/previews/{preview_id}/structure-plan")
 async def inspect_one_c_history_structure_plan(
     preview_id: str,
     request: StructurePlanCandidateRequest,
@@ -792,8 +830,6 @@ async def inspect_one_c_history_structure_plan(
         raise _one_c_history_http_error(exc) from exc
 
 
-@app.post("/api/admin/one-c-history/previews/{preview_id}/structure-plan/confirm", dependencies=[Depends(require_admin)])
-@app.post("/api/one-c-history/previews/{preview_id}/structure-plan/confirm")
 async def confirm_one_c_history_structure_plan(
     preview_id: str,
     request: StructurePlanConfirmationRequest,
@@ -809,6 +845,34 @@ async def confirm_one_c_history_structure_plan(
         )
     except Exception as exc:
         raise _one_c_history_http_error(exc) from exc
+
+
+app.router.add_api_route(
+    "/api/one-c-history/previews/{preview_id}/structure-plan",
+    inspect_one_c_history_structure_plan,
+    methods=["POST"],
+    route_class_override=OneCStructurePlanBodyLimitRoute,
+)
+app.router.add_api_route(
+    "/api/admin/one-c-history/previews/{preview_id}/structure-plan",
+    inspect_one_c_history_structure_plan,
+    methods=["POST"],
+    dependencies=[Depends(require_admin)],
+    route_class_override=OneCStructurePlanBodyLimitRoute,
+)
+app.router.add_api_route(
+    "/api/one-c-history/previews/{preview_id}/structure-plan/confirm",
+    confirm_one_c_history_structure_plan,
+    methods=["POST"],
+    route_class_override=OneCStructurePlanBodyLimitRoute,
+)
+app.router.add_api_route(
+    "/api/admin/one-c-history/previews/{preview_id}/structure-plan/confirm",
+    confirm_one_c_history_structure_plan,
+    methods=["POST"],
+    dependencies=[Depends(require_admin)],
+    route_class_override=OneCStructurePlanBodyLimitRoute,
+)
 
 
 @app.post("/api/admin/one-c-history/imports", dependencies=[Depends(require_admin)])

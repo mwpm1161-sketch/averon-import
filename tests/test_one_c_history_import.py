@@ -1255,6 +1255,41 @@ def _make_service(tmp_path: Path) -> OneCHistoryImportService:
     return service
 
 
+def _p43_semantic_import_fingerprint(detected: dict, events: list) -> str:
+    """Compute the accepted P4.3 fingerprint shape for a legacy snapshot."""
+    layout_type = detected["layout_type"]
+    event_mapping = OneCHistoryImportService._normalized_mapping(
+        detected.get("event_field_mapping", detected.get("field_mapping"))
+    )
+    group_mapping = (
+        OneCHistoryImportService._normalized_mapping(detected.get("group_field_mapping"))
+        if layout_type == "hierarchical_grouped" else None
+    )
+    payload = {
+        "sheet_name": detected["sheet_name"],
+        "layout_type": layout_type,
+        "group_header_row": detected.get("group_header_row") if layout_type == "hierarchical_grouped" else None,
+        "event_header_row": detected.get("event_header_row") or detected.get("header_row"),
+        "group_field_mapping": group_mapping,
+        "event_field_mapping": event_mapping,
+        "flat_field_mapping": event_mapping if layout_type == "flat" else None,
+        "item_name_parse_strategy": detected["item_name_parse_strategy"],
+        "group_header_signature": detected.get("group_header_signature") if layout_type == "hierarchical_grouped" else None,
+        "event_header_signature": detected.get("event_header_signature") or detected.get("header_signature"),
+        "parser_version": xlsx_import.PARSER_VERSION,
+    }
+    warehouse_rows = [
+        [int(event.source_row), event.source_facts.get("warehouse")]
+        for event in sorted(events, key=lambda item: int(item.source_row))
+        if isinstance(getattr(event, "source_facts", None), dict)
+    ]
+    payload["event_warehouse_evidence_sha256"] = hashlib.sha256(json.dumps(
+        warehouse_rows, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")).hexdigest()
+    canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 async def _import_preview(service: OneCHistoryImportService, payload: bytes, filename="history.xlsx", *, save_profile=False, profile_name=None):
     preview = await service.create_preview(_upload(payload, filename))
     request = ImportMappingRequest(
@@ -4524,6 +4559,64 @@ def test_expired_preview_is_removed_on_next_capacity_check(tmp_path):
         assert not path.exists()
 
     asyncio.run(exercise())
+
+
+def test_p43_legacy_fingerprint_remains_idempotent_after_p44_reimport(tmp_path):
+    service = _make_service(tmp_path / "legacy-fingerprint")
+    payload = _flat_xlsx_bytes(tmp_path / "legacy.xlsx")
+
+    async def exercise():
+        preview = await service.create_preview(_upload(payload))
+        pending = service._pending[preview["preview_id"]]
+        detected = pending.detected
+        parsed = parse_workbook(
+            pending.path,
+            filename=pending.filename,
+            file_sha256=pending.file_sha256,
+            sheet_name=detected["sheet_name"],
+            header_row=detected["header_row"],
+            headers=detected["headers"],
+            layout_type=detected["layout_type"],
+            field_mapping=detected["field_mapping"],
+            item_name_parse_strategy=detected["item_name_parse_strategy"],
+            group_header_row=detected.get("group_header_row"),
+            event_header_row=detected.get("event_header_row"),
+            group_headers=detected.get("group_headers"),
+            group_field_mapping=detected.get("group_field_mapping"),
+            event_field_mapping=detected.get("event_field_mapping"),
+            group_header_signature=detected.get("group_header_signature"),
+            event_header_signature=detected.get("event_header_signature"),
+        )
+        p43_fingerprint = _p43_semantic_import_fingerprint(detected, parsed.events)
+        request = ImportMappingRequest(
+            preview_id=preview["preview_id"], sheet_name=preview["sheet_name"],
+            header_row=preview["header_row"], layout_type=preview["layout_type"],
+            field_mapping=preview["field_mapping"],
+            item_name_parse_strategy=preview["item_name_parse_strategy"],
+        )
+        first = await service.import_confirmed(request)
+        assert first["status"] == "succeeded"
+        assert first["active_import"]["semantic_import_fingerprint"] == p43_fingerprint
+
+        # Seed the exact metadata representation written by the accepted P4.3 importer.
+        with sqlite3.connect(service.repository.database_path) as connection:
+            connection.execute(
+                "UPDATE import_metadata SET value=? WHERE key='semantic_import_fingerprint'",
+                (json.dumps(p43_fingerprint),),
+            )
+        legacy_version = service.repository.catalog_version()
+        legacy_imported_at = service.repository.active_metadata()["imported_at"]
+
+        repeated_preview = await service.create_preview(_upload(payload))
+        repeated_request = request.model_copy(update={"preview_id": repeated_preview["preview_id"]})
+        repeated = await service.import_confirmed(repeated_request)
+        return first, repeated, legacy_version, legacy_imported_at
+
+    first, repeated, legacy_version, legacy_imported_at = asyncio.run(exercise())
+    assert repeated["status"] == "already_active"
+    assert repeated["idempotent"] is True
+    assert service.repository.catalog_version() == legacy_version
+    assert service.repository.active_metadata()["imported_at"] == legacy_imported_at
 
 
 def test_same_sha_is_idempotent_and_profiles_survive_snapshot_replacement(tmp_path):

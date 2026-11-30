@@ -641,6 +641,54 @@ def test_capability_one_c_history_routes_are_available_to_users_without_system_s
     assert all(has_capability_dependency(route.dependant) for route in routes)
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        f"/api/one-c-history/previews/{'a' * 32}/structure-plan",
+        f"/api/one-c-history/previews/{'a' * 32}/structure-plan/confirm",
+    ],
+)
+def test_structure_plan_http_endpoints_reject_oversized_bodies(auth_client, path):
+    from averon_import import main
+
+    body = b" " * (main.ONE_C_STRUCTURE_PLAN_REQUEST_MAX_BYTES + 1)
+    response = _asgi_request(auth_client.app, "POST", path, headers=_headers("colleague"), raw_body=body)
+    assert response.status_code == 413
+
+
+def test_structure_plan_http_endpoint_rejects_oversized_declared_length(auth_client):
+    from averon_import import main
+
+    response = _asgi_request(
+        auth_client.app,
+        "POST",
+        f"/api/one-c-history/previews/{'a' * 32}/structure-plan",
+        headers={
+            **_headers("colleague"),
+            "Content-Type": "application/json",
+            "Content-Length": str(main.ONE_C_STRUCTURE_PLAN_REQUEST_MAX_BYTES + 1),
+        },
+        raw_body=b"{}",
+    )
+    assert response.status_code == 413
+
+
+def test_structure_plan_http_endpoint_enforces_auth_and_capability(auth_client, monkeypatch):
+    from fastapi import HTTPException
+    from averon_import import main
+    from averon_import.services.auth import require_one_c_history_import
+
+    path = f"/api/one-c-history/previews/{'a' * 32}/structure-plan"
+    assert auth_client.post(path, json={"candidate": {}}).status_code == 401
+
+    def deny_capability():
+        raise HTTPException(status_code=403, detail="revoked")
+
+    monkeypatch.setitem(main.app.dependency_overrides, require_one_c_history_import, deny_capability)
+    response = auth_client.post(path, headers=_headers("colleague"), json={"candidate": {}})
+    assert response.status_code == 403
+
+
 def test_user_can_create_and_use_only_owned_capability_scoped_preview(auth_client, monkeypatch):
     from averon_import import main
 
