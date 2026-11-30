@@ -3,9 +3,13 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import datetime
 import hashlib
+import io
+import json
 from pathlib import Path
+import zipfile
 
 from openpyxl import Workbook
+import pytest
 
 from averon_import.services.one_c_history.xlsx_import import PARSER_VERSION
 from averon_import.services.one_c_history.structure_plan import (
@@ -326,6 +330,268 @@ def test_unknown_headers_require_bound_confirmation_but_never_create_offer_or_sn
     assert result["snapshot_activation_allowed"] is False
 
 
+def test_plan_rejects_purchase_rows_absorbed_into_flat_header_bands(tmp_path):
+    headers = [
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество", "Цена с НДС",
+        "Сумма с НДС", "Дата документа", "Тип документа", "Документ прихода", "Контрагент", "Валюта",
+    ]
+    hidden_purchase = [
+        "HIDDEN-1", "Потерянная закупка", "шт", 2, 10, 20, datetime(2026, 2, 1),
+        "Поступление товаров и услуг", "Поступление H1", "Поставщик", "RUB",
+    ]
+    visible_purchase = [
+        "VISIBLE-1", "Видимая закупка", "шт", 1, 5, 5, datetime(2026, 2, 2),
+        "Поступление товаров и услуг", "Поступление V1", "Поставщик", "RUB",
+    ]
+    path = tmp_path / "purchase-in-header-band.xlsx"
+    source = _save_workbook(path, [headers, hidden_purchase, visible_purchase])
+    region = _flat_region(headers, region_id="flat-header-band", start=1, end=3, header_rows=[1, 2])
+    for mapping in region["event_field_mappings"]:
+        mapping["evidence_cell_refs"] = [f"{_column_name(mapping['column_index'])}1"]
+    result = inspect_workbook_interpretation_plan(path, _candidate(source, [region]))
+
+    assert result["status"] == "rejected"
+    assert any("row_2" in reason for reason in result["reasons"])
+
+
+def test_plan_rejects_event_disguised_as_next_section_header(tmp_path):
+    headers = [
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество", "Цена с НДС",
+        "Сумма с НДС", "Дата документа", "Тип документа", "Документ прихода", "Контрагент", "Валюта",
+    ]
+    first = ["A-1", "Товар A", "шт", 2, 10, 20, datetime(2026, 2, 1), "Поступление товаров и услуг", "A", "П", "RUB"]
+    hidden = ["B-1", "Товар B", "шт", 3, 12, 36, datetime(2026, 2, 2), "Поступление товаров и услуг", "B", "П", "RUB"]
+    visible = ["C-1", "Товар C", "шт", 4, 15, 60, datetime(2026, 2, 3), "Поступление товаров и услуг", "C", "П", "RUB"]
+    path = tmp_path / "event-as-section-header.xlsx"
+    source = _save_workbook(path, [headers, first, hidden, visible])
+    first_region = _flat_region(headers, region_id="section-a", start=1, end=2, header_rows=[1])
+    second_region = _flat_region(headers, region_id="section-b", start=3, end=4, header_rows=[3])
+    for mapping in second_region["event_field_mappings"]:
+        mapping["evidence_cell_refs"] = [f"{_column_name(mapping['column_index'])}3"]
+    result = inspect_workbook_interpretation_plan(
+        path, _candidate(source, [first_region, second_region]),
+    )
+
+    assert result["status"] == "rejected"
+    assert any("row_3" in reason for reason in result["reasons"])
+
+
+def test_plan_rejects_group_identity_row_absorbed_into_group_header_band(tmp_path):
+    path = tmp_path / "group-in-header-band.xlsx"
+    rows = [
+        ["Код номенклатуры", "Номенклатура, ед. изм.", "Ед. изм.", None, None, None],
+        ["ITEM-X", "Номенклатура: Клапан X", "шт", None, None, None],
+        [None, "Цена с НДС", "Количество", "Сумма с НДС", "Тип документа", "Документ прихода"],
+        [None, 10, 2, 20, "Поступление товаров и услуг", "Документ X"],
+    ]
+    source = _save_workbook(path, rows)
+    region = {
+        "region_id": "group-header-band", "start_row": 1, "end_row": 4,
+        "start_column": 1, "end_column": 6, "layout_type": "hierarchical_grouped",
+        "group_header_rows": [1, 2], "event_header_rows": [3],
+        "group_field_mappings": [
+            _mapping("item_code", 1, 1), _mapping("item_name", 2, 1), _mapping("unit", 3, 1),
+        ],
+        "event_field_mappings": [
+            _mapping("reported_unit_price_gross", 2, 3), _mapping("quantity", 3, 3),
+            _mapping("amount_gross", 4, 3), _mapping("document_type", 5, 3),
+            _mapping("document_reference", 6, 3),
+        ],
+    }
+    result = inspect_workbook_interpretation_plan(path, _candidate(source, [region]))
+
+    assert result["status"] == "rejected"
+    assert any("row_2" in reason for reason in result["reasons"])
+
+
+def test_merged_parent_semantics_cannot_be_overridden_by_a_matching_child(tmp_path):
+    cases = [
+        ("Количество", "D1:F1", "Цена с НДС"),
+        ("Сумма", "D1:F1", "Цена с НДС"),
+        ("Цена с НДС", "E1:F1", "Цена без НДС"),
+    ]
+    for index, (parent, merge, price_child) in enumerate(cases):
+        path = tmp_path / f"merged-parent-conflict-{index}.xlsx"
+        rows = [
+            ["Код номенклатуры", "Наименование", "Ед. изм.", parent, None, None,
+             "Документ", None, None, "Контрагент", "Валюта"],
+            ["Код номенклатуры", "Наименование", "Ед. изм.", "Количество", price_child,
+             "Сумма с НДС", "Дата документа", "Тип документа", "Документ прихода", "Контрагент", "Валюта"],
+            ["ITEM-1", "Клапан", "шт", 2, 10, 20, datetime(2026, 2, 1),
+             "Поступление товаров и услуг", "Документ 1", "Поставщик", "RUB"],
+        ]
+        source = _save_workbook(path, rows, merges=(merge,))
+        region = _flat_region(rows[1], region_id="merged-conflict", start=1, end=3, header_rows=[1, 2])
+        for mapping in region["event_field_mappings"]:
+            mapping["evidence_cell_refs"] = [f"{_column_name(mapping['column_index'])}2"]
+        result = inspect_workbook_interpretation_plan(path, _candidate(source, [region]))
+        assert result["status"] == "rejected", (parent, price_child, result)
+
+
+def test_merged_parent_resolution_does_not_erase_field_or_tax_conflicts():
+    from averon_import.services.one_c_history.structure_plan import _merged_parent_is_resolved
+
+    cases = [
+        ("Количество", "Цена с НДС", "reported_unit_price_gross"),
+        ("Сумма", "Количество", "quantity"),
+        ("Цена с НДС", "Цена без НДС", "reported_unit_price_gross"),
+    ]
+    anchors = {(1, column): (1, 4) for column in range(4, 7)}
+    for parent, child, target_field in cases:
+        cells = {(1, 4): parent, (2, 5): child}
+        assert not _merged_parent_is_resolved(cells, anchors, [1, 2], 1, 5, target_field)
+
+
+def test_v2_plan_inspector_survives_bounded_merge_expansion_errors(tmp_path, monkeypatch):
+    import averon_import.services.one_c_history.structure_plan as structure_plan
+
+    path = tmp_path / "merge-expansion.xlsx"
+    rows = [
+        ["Код номенклатуры", "Наименование", "Ед. изм.", "Количество", "Цена с НДС", "Сумма с НДС"],
+        ["Код номенклатуры", "Наименование", "Ед. изм.", "Количество", "Цена с НДС", "Сумма с НДС"],
+        ["ITEM-1", "Клапан", "шт", 1, 10, 10],
+    ]
+    source = _save_workbook(path, rows, merges=("A1:F2",))
+    region = _flat_region(rows[0], region_id="merge-expansion", start=1, end=3, header_rows=[1, 2])
+    for mapping in region["event_field_mappings"]:
+        mapping["evidence_cell_refs"] = [f"{_column_name(mapping['column_index'])}2"]
+    plan = _candidate(source, [region])
+    monkeypatch.setattr(structure_plan, "PLAN_MAX_MERGED_HEADER_CELLS", 1)
+
+    result = inspect_workbook_interpretation_plan(path, plan)
+
+    assert result["status"] == "rejected"
+    assert any("merged_header_expansion_limit_exceeded" in reason for reason in result["reasons"])
+
+
+def test_plan_sheet_scan_uses_one_error_result_shape_for_overlapping_merges():
+    from averon_import.services.one_c_history.structure_plan import _scan_plan_sheet_once
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["Header", "Second", "Third"])
+    region = {
+        "start_row": 1, "end_row": 1, "group_header_rows": [], "event_header_rows": [1],
+        "group_field_mappings": [], "event_field_mappings": [], "layout_type": "flat",
+    }
+
+    result = _scan_plan_sheet_once(
+        sheet, [region], [(1, 1, 2, 1), (2, 1, 3, 1)],
+    )
+    workbook.close()
+
+    assert len(result) == 4
+    assert "overlapping_merged_header_ranges" in result[2]
+
+
+def test_grouped_event_cannot_stand_in_for_a_missing_group_ledger_row(tmp_path, monkeypatch):
+    import averon_import.services.one_c_history.xlsx_import as xlsx_import
+
+    path = tmp_path / "missing-group-ledger.xlsx"
+    rows = [
+        ["Код номенклатуры", "Номенклатура, ед. изм.", "Ед. изм."],
+        [None, "Цена с НДС", "Количество", "Сумма с НДС", "Тип документа"],
+        ["ITEM-X", "Номенклатура: Клапан X", "шт", None, None],
+        [None, 10, 2, 20, "Поступление товаров и услуг"],
+    ]
+    source = _save_workbook(path, rows)
+    region = {
+        "region_id": "grouped", "start_row": 1, "end_row": 4,
+        "start_column": 1, "end_column": 5, "layout_type": "hierarchical_grouped",
+        "group_header_rows": [1], "event_header_rows": [2],
+        "group_field_mappings": [
+            _mapping("item_code", 1, 1), _mapping("item_name", 2, 1), _mapping("unit", 3, 1),
+        ],
+        "event_field_mappings": [
+            _mapping("reported_unit_price_gross", 2, 2), _mapping("quantity", 3, 2),
+            _mapping("amount_gross", 4, 2), _mapping("document_type", 5, 2),
+        ],
+    }
+    plan = _candidate(source, [region])
+    original = xlsx_import._source_row_ledger_entry
+
+    def drop_group_ledger_row(*args, **kwargs):
+        if kwargs.get("role") == "group":
+            kwargs = {**kwargs, "role": "skipped", "status": "ignored"}
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(xlsx_import, "_source_row_ledger_entry", drop_group_ledger_row)
+    result = _confirmed(path, plan)
+    assert result["status"] == "rejected"
+    assert any("подтверждённой группой" in reason for reason in result["reasons"])
+
+
+def test_v2_cli_returns_success_for_a_verified_human_confirmation_candidate(tmp_path, capsys):
+    from scripts.one_c_history_qwen_suggestion import main
+
+    workbook_path = tmp_path / "cli.xlsx"
+    source, plan = _known_flat(workbook_path)
+    assert plan["source_sha256"] == hashlib.sha256(source).hexdigest()
+    suggestion_path = tmp_path / "plan.json"
+    suggestion_path.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+
+    exit_code = main([str(workbook_path), str(suggestion_path)])
+
+    result = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert result["status"] == "candidate_verified_for_human_confirmation"
+    assert result["plan_validator_revision"] >= 2
+
+
+def test_v2_cli_rejects_oversized_non_object_and_deep_json_without_traceback(tmp_path, capsys):
+    from scripts.one_c_history_qwen_suggestion import main
+    from averon_import.services.one_c_history.structure_plan import PLAN_MAX_BYTES
+
+    workbook_path = tmp_path / "unused.xlsx"
+    workbook_path.write_bytes(b"not opened for invalid suggestions")
+    suggestion_path = tmp_path / "invalid.json"
+    for content in (b"[]", b"[" * 3000 + b"]" * 3000, b" " * (PLAN_MAX_BYTES + 1)):
+        suggestion_path.write_bytes(content)
+        assert main([str(workbook_path), str(suggestion_path)]) == 2
+        diagnostic = json.loads(capsys.readouterr().out)
+        assert diagnostic["status"] == "rejected"
+        assert "reasons" in diagnostic
+
+
+def test_interpretation_plan_digest_and_validator_reject_deep_or_malformed_values(tmp_path):
+    from averon_import.services.one_c_history.structure_plan import interpretation_plan_sha256
+
+    path = tmp_path / "malformed-plan.xlsx"
+    _source, plan = _known_flat(path)
+    malformed = deepcopy(plan)
+    malformed["regions"][0]["layout_type"] = ["flat"]
+
+    assert inspect_workbook_interpretation_plan(path, malformed)["status"] == "rejected"
+    deeply_nested = []
+    for _ in range(3000):
+        deeply_nested = [deeply_nested]
+    assert interpretation_plan_sha256(deeply_nested) is None
+
+
+@pytest.mark.parametrize("merge_reference", ["A1", "A1:B"])
+def test_xlsx_preflight_rejects_incomplete_or_single_cell_merge_references(tmp_path, merge_reference):
+    from averon_import.services.one_c_history.xlsx_import import OneCImportError, inspect_sheet_mapping
+
+    path = tmp_path / "malformed-merge.xlsx"
+    _save_workbook(path, [["Header", "Other"], [1, 2]], merges=("A1:B2",))
+    with zipfile.ZipFile(path, "r") as archive:
+        members = {item.filename: archive.read(item.filename) for item in archive.infolist()}
+    worksheet_name = "xl/worksheets/sheet1.xml"
+    members[worksheet_name] = members[worksheet_name].replace(
+        b'<mergeCell ref="A1:B2" />',
+        f'<mergeCell ref="{merge_reference}" />'.encode("ascii"),
+    )
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, content in members.items():
+            archive.writestr(name, content)
+    path.write_bytes(output.getvalue())
+
+    with pytest.raises(OneCImportError) as error:
+        inspect_sheet_mapping(path, "TDSheet")
+    assert "некорректный диапазон объединения" in str(error.value)
+
+
 def test_unclassified_single_cell_preamble_remains_visible_as_uncertain(tmp_path):
     path = tmp_path / "preamble.xlsx"
     headers = [
@@ -405,6 +671,30 @@ def test_plan_binding_and_adversarial_fields_fail_closed(tmp_path):
     changed_source = deepcopy(plan)
     changed_source["source_sha256"] = "0" * 64
     assert inspect_workbook_interpretation_plan(path, changed_source)["status"] == "rejected"
+
+
+def test_plan_digest_binds_structural_validator_revision_without_bumping_legacy_parser(tmp_path, monkeypatch):
+    import averon_import.services.one_c_history.structure_plan as structure_plan
+    from scripts.one_c_history_qwen_suggestion import recheck_confirmed_interpretation_plan
+
+    path = tmp_path / "validator-revision.xlsx"
+    _source, plan = _known_flat(path)
+    current_digest = interpretation_plan_sha256(plan)
+    assert current_digest is not None
+    current_revision = structure_plan.PLAN_VALIDATOR_REVISION
+    assert current_revision == 2
+    monkeypatch.setattr(structure_plan, "PLAN_VALIDATOR_REVISION", current_revision - 1)
+    old_digest = interpretation_plan_sha256(plan)
+    monkeypatch.setattr(structure_plan, "PLAN_VALIDATOR_REVISION", current_revision)
+
+    result = recheck_confirmed_interpretation_plan(
+        path, plan, confirmed_source_sha256=plan["source_sha256"],
+        confirmed_plan_sha256=old_digest or "",
+    )
+
+    assert old_digest != current_digest
+    assert result["status"] == "rejected"
+    assert PARSER_VERSION == 13
 
 
 def test_known_header_semantic_conflicts_and_overlapping_regions_are_rejected(tmp_path):

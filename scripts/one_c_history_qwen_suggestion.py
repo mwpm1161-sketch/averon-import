@@ -24,6 +24,8 @@ if str(ROOT) not in sys.path:
 from averon_import.services.one_c_history.models import FIELD_NAMES
 from averon_import.services.one_c_history.structure_plan import (
     PLAN_FORMAT_VERSION,
+    PLAN_MAX_BYTES,
+    PLAN_VALIDATOR_REVISION,
     inspect_interpretation_plan,
     interpretation_plan_sha256,
     validate_interpretation_plan_candidate,
@@ -516,14 +518,24 @@ def recheck_confirmed_interpretation_plan(
                 source_cells = {
                     field: f"{_excel_column_name(index + 1)}{event.source_row}"
                     for field, index in region["event_field_mapping"].items()
-                    if index is not None
+                    if index is not None and event.source_facts.get(field) not in (None, "")
                 }
                 group_source_row = ledger_by_group.get(event.group_number or -1)
                 group_cells = {
                     field: f"{_excel_column_name(index + 1)}{group_source_row}"
                     for field, index in region["group_field_mapping"].items()
-                    if index is not None and group_source_row is not None
+                    if (
+                        index is not None and group_source_row is not None
+                        and event.source_facts.get(f"group_{field}") not in (None, "")
+                    )
                 }
+                financial_price_usable = bool(
+                    event.price_usable
+                    and event.source_facts.get("tax_basis_status") == "confirmed"
+                    and event.source_facts.get("currency_status") == "confirmed"
+                    and event.operation_status == "confirmed"
+                    and event.source_facts.get("unit_conflict") != "true"
+                )
                 event_results.append({
                     "source_row": event.source_row,
                     "region_id": region["region_id"],
@@ -536,6 +548,8 @@ def recheck_confirmed_interpretation_plan(
                     "effective_unit_price": event.effective_unit_price_gross,
                     "amount": event.amount_gross,
                     "price_usable": event.price_usable,
+                    "financial_price_usable": financial_price_usable,
+                    "currency_code": event.source_facts.get("currency_code"),
                     "operation_kind": event.operation_kind,
                     "operation_status": event.operation_status,
                     "source_facts": event.source_facts,
@@ -551,6 +565,7 @@ def recheck_confirmed_interpretation_plan(
                 "source_sha256": parsed.file_sha256,
                 "plan_sha256": plan_digest,
                 "schema_version": payload["schema_version"],
+                "plan_validator_revision": PLAN_VALIDATOR_REVISION,
                 "parser_version": PARSER_VERSION,
                 "scope": "selected_sheet_only",
                 "sheet_name": parsed.sheet_name,
@@ -586,9 +601,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--confirm-plan-sha", help="Explicitly confirm the full canonical v2 plan SHA-256")
     args = parser.parse_args(argv)
     try:
-        suggestion = json.loads(args.suggestion.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+        with args.suggestion.open("rb") as source_file:
+            suggestion_bytes = source_file.read(PLAN_MAX_BYTES + 1)
+        if len(suggestion_bytes) > PLAN_MAX_BYTES:
+            raise ValueError(f"suggestion exceeds {PLAN_MAX_BYTES} bytes")
+        suggestion = json.loads(suggestion_bytes.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
         print(json.dumps({"status": "rejected", "reasons": [f"invalid_suggestion_file:{exc}"]}, ensure_ascii=False))
+        return 2
+    if not isinstance(suggestion, dict):
+        print(json.dumps({"status": "rejected", "reasons": ["suggestion_root_must_be_object"]}, ensure_ascii=False))
         return 2
     if suggestion.get("format_version") == PLAN_FORMAT_VERSION:
         if args.confirm:
@@ -613,7 +635,10 @@ def main(argv: list[str] | None = None) -> int:
             else inspect_qwen_suggestion(args.workbook, suggestion)
         )
     print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
-    return 0 if result.get("status") in {"candidate_verified_for_human_review", "verified_for_human_review", "human_review_required"} else 2
+    return 0 if result.get("status") in {
+        "candidate_verified_for_human_confirmation", "candidate_verified_for_human_review",
+        "verified_for_human_review", "human_review_required",
+    } else 2
 
 
 if __name__ == "__main__":

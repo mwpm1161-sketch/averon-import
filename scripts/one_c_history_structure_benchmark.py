@@ -81,6 +81,20 @@ def _candidate(case: dict[str, Any], source_bytes: bytes) -> dict[str, Any]:
     }
 
 
+def _expected_cell_refs(case: dict[str, Any], row_number: int, mapping_name: str) -> dict[str, str]:
+    region = next(
+        region for region in case["regions"]
+        if region["start_row"] <= row_number <= region["end_row"]
+    )
+    row = case["workbook"]["sheets"][0]["grid"][row_number - 1]
+    mapping = region["event_fields"] if mapping_name == "event_fields" else region["group_fields"]
+    return {
+        field: f"{_column_name(column)}{row_number}"
+        for field, column in mapping.items()
+        if column <= len(row) and row[column - 1] is not None and str(row[column - 1]).strip()
+    }
+
+
 def _run_case(case: dict[str, Any]) -> dict[str, Any]:
     case = copy.deepcopy(case)
     mutation = case.get("mutation")
@@ -172,18 +186,36 @@ def _run_case(case: dict[str, Any]) -> dict[str, Any]:
         expected = case["expected"]
         actual_events = actual.get("events", [])
         expected_events = expected.get("events", [])
-        actual_by_row = {event["source_row"]: event for event in actual_events}
+        actual_rows = [event.get("source_row") for event in actual_events]
+        expected_rows = [wanted["row"] for wanted in expected_events]
+        if (actual_rows or expected_rows) and actual_rows != expected_rows:
+            errors.append(f"event rows expected exactly {expected_rows}, got {actual_rows}")
+        if (actual_rows or expected_rows) and actual.get("event_source_rows") != expected_rows:
+            errors.append(
+                f"event source-row lineage expected exactly {expected_rows}, got {actual.get('event_source_rows')}"
+            )
+        actual_by_row: dict[int, list[dict[str, Any]]] = {}
+        for event in actual_events:
+            actual_by_row.setdefault(event.get("source_row"), []).append(event)
         for wanted in expected_events:
-            found = actual_by_row.get(wanted["row"])
-            if found is None:
+            found_rows = actual_by_row.get(wanted["row"], [])
+            if not found_rows:
                 errors.append(f"event row {wanted['row']} missing")
                 continue
+            found = found_rows[0]
             checks = {
                 "item_name": "item_name",
                 "quantity": "quantity",
                 "reported_unit_price": "reported_unit_price",
                 "effective_unit_price": "effective_unit_price",
                 "price_usable": "price_usable",
+                "financial_price_usable": "financial_price_usable",
+                "item_code": "item_code",
+                "raw_unit": "raw_unit",
+                "amount": "amount",
+                "currency_code": "currency_code",
+                "operation_kind": "operation_kind",
+                "operation_status": "operation_status",
             }
             for expected_key, actual_key in checks.items():
                 if expected_key in wanted and found.get(actual_key) != wanted[expected_key]:
@@ -198,10 +230,38 @@ def _run_case(case: dict[str, Any]) -> dict[str, Any]:
                     errors.append(f"event row {wanted['row']} price source cell mismatch")
             if wanted.get("group_row") is not None and found.get("group_source_row") != wanted["group_row"]:
                 errors.append(f"event row {wanted['row']} group source row mismatch")
-        for row_number, role in expected.get("ledger_roles", {}).items():
-            found = next((entry for entry in actual.get("row_ledger", []) if entry["source_row"] == int(row_number)), None)
-            if found is None or found["role"] != role:
-                errors.append(f"ledger row {row_number} role mismatch")
+            expected_region = next(
+                region["region_id"] for region in case["regions"]
+                if region["start_row"] <= wanted["row"] <= region["end_row"]
+            )
+            if found.get("region_id") != expected.get("region_id", expected_region):
+                errors.append(f"event row {wanted['row']} section identity mismatch")
+            expected_event_cells = _expected_cell_refs(case, wanted["row"], "event_fields")
+            if found.get("event_source_cells") != expected.get("event_source_cells", {}).get(
+                str(wanted["row"]), expected_event_cells,
+            ):
+                errors.append(f"event row {wanted['row']} event source-cell lineage mismatch")
+            group_row = wanted.get("group_row")
+            expected_group_cells = (
+                _expected_cell_refs(case, group_row, "group_fields") if group_row is not None else {}
+            )
+            if found.get("group_source_cells") != expected.get("group_source_cells", {}).get(
+                str(wanted["row"]), expected_group_cells,
+            ):
+                errors.append(f"event row {wanted['row']} group source-cell lineage mismatch")
+        if expected_status == "verified_for_human_review" and actual.get("status") == "verified_for_human_review":
+            expected_roles = {int(row): role for row, role in expected.get("ledger_roles", {}).items()}
+            actual_ledger = actual.get("row_ledger", [])
+            actual_role_map = {entry["source_row"]: entry["role"] for entry in actual_ledger}
+            actual_ledger_rows = [entry["source_row"] for entry in actual_ledger]
+            significant_rows = [
+                index for index, row in enumerate(case["workbook"]["sheets"][0]["grid"], start=1)
+                if any(value is not None and str(value).strip() for value in row)
+            ]
+            if actual_ledger_rows != significant_rows:
+                errors.append(f"row ledger coverage expected {significant_rows}, got {actual_ledger_rows}")
+            if expected_roles and actual_role_map != expected_roles:
+                errors.append(f"ledger roles expected exactly {expected_roles}, got {actual_role_map}")
         if expected_status == "verified_for_human_review":
             if actual.get("activation_performed") is not False or actual.get("snapshot_created") is not False:
                 errors.append("parse-only workflow created or activated a snapshot")
@@ -209,6 +269,19 @@ def _run_case(case: dict[str, Any]) -> dict[str, Any]:
                 errors.append("parse-only workflow created an Offer")
         elif actual.get("activation_performed") is True or actual.get("snapshot_created") is True or actual.get("offer_created") is True:
             errors.append("rejected plan created or activated a sourcing object")
+        if expected_status == "verified_for_human_review" and actual.get("status") == "verified_for_human_review":
+            repeated = recheck_confirmed_interpretation_plan(
+                workbook_path,
+                plan,
+                confirmed_source_sha256=plan["source_sha256"],
+                confirmed_plan_sha256=confirmed_plan_digest or interpretation_plan_sha256(plan),
+            )
+            stable_keys = (
+                "events", "event_source_rows", "row_ledger", "row_ledger_sha256",
+                "interpretation_sha256", "plan_sha256",
+            )
+            if any(actual.get(key) != repeated.get(key) for key in stable_keys):
+                errors.append("deterministic recheck did not reproduce events, lineage, and ledger hashes")
         return {
             "case_id": case["id"],
             "tags": case.get("tags", []),
@@ -240,6 +313,8 @@ def run_structure_plan_benchmark(manifest_path: Path = DEFAULT_STRUCTURE_MANIFES
     metrics = {
         "false_plan_acceptances": 0,
         "lost_purchases": 0,
+        "unexpected_purchases": 0,
+        "duplicate_purchases": 0,
         "wrong_prices_or_lineage": 0,
         "unjustified_refusals": 0,
         "snapshot_or_offer_leaks": 0,
@@ -251,22 +326,36 @@ def run_structure_plan_benchmark(manifest_path: Path = DEFAULT_STRUCTURE_MANIFES
         if expected["status"] != "verified_for_human_review" and actual.get("status") == "verified_for_human_review":
             metrics["false_plan_acceptances"] += 1
         if expected["status"] == "verified_for_human_review":
-            actual_rows = {event.get("source_row") for event in actual.get("events", [])}
-            expected_rows = {event["row"] for event in expected.get("events", [])}
-            metrics["lost_purchases"] += len(expected_rows - actual_rows)
+            actual_rows = [event.get("source_row") for event in actual.get("events", [])]
+            expected_rows = [event["row"] for event in expected.get("events", [])]
+            actual_counts = {row: actual_rows.count(row) for row in set(actual_rows)}
+            expected_counts = {row: expected_rows.count(row) for row in set(expected_rows)}
+            metrics["lost_purchases"] += sum(
+                max(0, count - actual_counts.get(row, 0)) for row, count in expected_counts.items()
+            )
+            metrics["unexpected_purchases"] += sum(
+                count for row, count in actual_counts.items() if row not in expected_counts
+            )
+            metrics["duplicate_purchases"] += sum(max(0, count - 1) for count in actual_counts.values())
             if actual.get("status") != "verified_for_human_review":
                 metrics["unjustified_refusals"] += 1
+            price_or_lineage_mismatch = any(
+                "price" in mismatch or "lineage" in mismatch or "section identity" in mismatch
+                for mismatch in by_id[case["id"]]["mismatches"]
+            )
             for wanted in expected.get("events", []):
                 found = next((event for event in actual.get("events", []) if event.get("source_row") == wanted["row"]), None)
                 if found is not None and (
                     found.get("effective_unit_price") != wanted.get("effective_unit_price", found.get("effective_unit_price"))
                     or found.get("price_usable") != wanted.get("price_usable", found.get("price_usable"))
+                    or found.get("financial_price_usable") != wanted.get("financial_price_usable", found.get("financial_price_usable"))
                     or found.get("source_facts", {}).get("tax_basis_status") != wanted.get(
                         "tax_basis_status", found.get("source_facts", {}).get("tax_basis_status")
                     )
                     or wanted.get("price_cell") and found.get("event_source_cells", {}).get("reported_unit_price_gross") != wanted["price_cell"]
                 ):
-                    metrics["wrong_prices_or_lineage"] += 1
+                    price_or_lineage_mismatch = True
+            metrics["wrong_prices_or_lineage"] += int(price_or_lineage_mismatch)
         if actual.get("activation_performed") is True or actual.get("snapshot_created") is True or actual.get("offer_created") is True:
             metrics["snapshot_or_offer_leaks"] += 1
     mismatch_count = sum(len(result["mismatches"]) for result in results)

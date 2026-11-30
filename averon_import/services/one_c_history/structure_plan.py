@@ -15,6 +15,7 @@ from typing import Any
 
 from openpyxl.utils.cell import coordinate_to_tuple
 
+from averon_import.core.unit_normalization import normalize_unit_family
 from averon_import.services.one_c_history.models import FIELD_NAMES
 from averon_import.services.one_c_history.xlsx_import import (
     MAX_COLUMNS,
@@ -26,17 +27,22 @@ from averon_import.services.one_c_history.xlsx_import import (
     _explicit_total_label,
     _has_event_context,
     _has_numeric_purchase_value,
+    _nested_group_label,
     _parse_decimal,
     _row_has_event_evidence,
     _cell_value,
     _header_key,
     _open_workbook,
     _section_header_kind,
+    _tax_header_basis,
 )
 
 
 PLAN_FORMAT_VERSION = "workbook_interpretation_plan_v2"
 PLAN_SCHEMA_VERSION = 2
+# Bump independently of the legacy XLSX parser so previously confirmed plan
+# digests cannot silently survive changed structural validation semantics.
+PLAN_VALIDATOR_REVISION = 2
 PLAN_MAX_BYTES = 256 * 1024
 PLAN_MAX_REGIONS = 16
 PLAN_MAX_HEADER_ROWS_PER_BAND = 8
@@ -67,13 +73,16 @@ def _json_bytes(payload: object) -> bytes | None:
             payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
             allow_nan=False,
         ).encode("utf-8")
-    except (TypeError, ValueError, OverflowError):
+    except (TypeError, ValueError, OverflowError, RecursionError):
         return None
 
 
 def interpretation_plan_sha256(payload: object) -> str | None:
-    encoded = _json_bytes(payload)
-    if encoded is None or len(encoded) > PLAN_MAX_BYTES:
+    plan_encoded = _json_bytes(payload)
+    if plan_encoded is None or len(plan_encoded) > PLAN_MAX_BYTES:
+        return None
+    encoded = _json_bytes({"validator_revision": PLAN_VALIDATOR_REVISION, "plan": payload})
+    if encoded is None:
         return None
     return hashlib.sha256(encoded).hexdigest()
 
@@ -150,7 +159,7 @@ def validate_interpretation_plan_candidate(payload: object) -> bool:
             return False
         previous_end_row = end_row
         current_layout = region.get("layout_type")
-        if current_layout not in {"flat", "hierarchical_grouped"}:
+        if not isinstance(current_layout, str) or current_layout not in {"flat", "hierarchical_grouped"}:
             return False
 
         group_rows = region.get("group_header_rows")
@@ -249,17 +258,51 @@ def _merged_parent_is_resolved(
     column_number: int,
     field: str,
 ) -> bool:
-    """Treat a merged multi-column header as a label when its child is explicit."""
+    """Allow only structural or semantically compatible merged parent labels."""
     if (row_number, column_number) not in merged_header_anchors:
         return False
-    return any(
-        child_row > row_number
-        and field in _HEADER_ALIAS_FIELDS.get(
-            _header_key(_header_cell_value(header_cells, merged_header_anchors, child_row, column_number)),
-            (),
-        )
-        for child_row in band_rows
-    )
+    parent = _header_cell_value(header_cells, merged_header_anchors, row_number, column_number)
+    parent_key = _header_key(parent)
+    if parent_key in {
+        "документ", "данныедокумента", "реквизитыдокумента", "основныереквизиты",
+        "закупка", "показатели", "финансовыепоказатели", "товар", "товарныереквизиты",
+        "номенклатура", "основныеданные", "movement", "purchasing", "document",
+    }:
+        return True
+    parent_fields = _HEADER_ALIAS_FIELDS.get(parent_key, ())
+    if field not in parent_fields:
+        return False
+    parent_tax_basis = _tax_header_basis(parent)
+    for child_row in band_rows:
+        if child_row <= row_number:
+            continue
+        child = _header_cell_value(header_cells, merged_header_anchors, child_row, column_number)
+        if field not in _HEADER_ALIAS_FIELDS.get(_header_key(child), ()):
+            continue
+        child_tax_basis = _tax_header_basis(child)
+        if parent_tax_basis != "unknown" and child_tax_basis != "unknown" and parent_tax_basis != child_tax_basis:
+            return False
+        return True
+    return False
+
+
+def _header_row_contains_group_data(
+    row: tuple[object, ...], group_mapping: dict[str, int | None],
+) -> bool:
+    def value(field: str) -> object:
+        index = group_mapping.get(field)
+        return row[index] if index is not None and index < len(row) else None
+
+    raw_name = _cell_value(value("item_name")) or ""
+    raw_code = _cell_value(value("item_code")) or ""
+    raw_unit = _cell_value(value("unit")) or ""
+    marked = _nested_group_label(raw_name)
+    if marked is not None:
+        return True
+    unit_is_value = normalize_unit_family(raw_unit) is not None
+    code_is_header = bool(_HEADER_ALIAS_FIELDS.get(_header_key(raw_code)))
+    name_is_header = bool(_HEADER_ALIAS_FIELDS.get(_header_key(raw_name)))
+    return unit_is_value and (bool(raw_code) and not code_is_header or bool(raw_name) and not name_is_header)
 
 
 def _scan_plan_sheet_once(sheet, regions: list[dict[str, Any]], merged_ranges: list[tuple[int, int, int, int]]):
@@ -280,12 +323,12 @@ def _scan_plan_sheet_once(sheet, regions: list[dict[str, Any]], merged_ranges: l
                 for column_number in range(min_column, min(max_column_for_merge, max_column) + 1):
                     expanded_merged_cells += 1
                     if expanded_merged_cells > PLAN_MAX_MERGED_HEADER_CELLS:
-                        return {}, {}, ["merged_header_expansion_limit_exceeded"]
+                        return {}, {}, ["merged_header_expansion_limit_exceeded"], []
                     coordinate = (row_number, column_number)
                     anchor = (min_row, min_column)
                     previous = merged_header_anchors.get(coordinate)
                     if previous is not None and previous != anchor:
-                        return {}, {}, ["overlapping_merged_header_ranges"]
+                        return {}, {}, ["overlapping_merged_header_ranges"], []
                     merged_header_anchors[coordinate] = anchor
     header_cells: dict[tuple[int, int], object] = {}
     reasons: list[str] = []
@@ -357,6 +400,22 @@ def _scan_plan_sheet_once(sheet, regions: list[dict[str, Any]], merged_ranges: l
                 if column not in mapped_columns and _cell_value(value) is not None:
                     unassigned_counts[column] = unassigned_counts.get(column, 0) + 1
         elif row_number in header_rows:
+            event_mapping = _normalized_mapping(region["event_field_mappings"])
+            group_mapping = _normalized_mapping(region["group_field_mappings"])
+            for field in _CORE_FIELDS:
+                column = event_mapping.get(field)
+                if column is not None and column < len(values) and _parse_decimal(values[column]) is not None:
+                    reasons.append(
+                        f"purchase_numeric_value_inside_planned_header_band_at_row_{row_number}_field_{field}"
+                    )
+            roles = {
+                role for role, rows in (
+                    ("group", region["group_header_rows"]),
+                    ("event", region["event_header_rows"]),
+                ) if row_number in rows
+            }
+            if region["layout_type"] == "hierarchical_grouped" and "group" in roles and _header_row_contains_group_data(values, group_mapping):
+                reasons.append(f"group_identity_data_inside_planned_header_band_at_row_{row_number}")
             for column, value in enumerate(values, start=1):
                 if column not in mapped_columns and _cell_value(value) is not None:
                     reasons.append(f"unmapped source header cell at {column}:{row_number}")
@@ -482,6 +541,25 @@ def inspect_interpretation_plan(workbook_path, payload: object) -> dict[str, Any
                             errors.append(
                                 f"mapping conflict at column {column}, row {header_row}: source header contradicts field {field}"
                             )
+                        if (
+                            (header_row, column) in merged_header_anchors
+                            and field in recognized_fields
+                            and _tax_header_basis(header_value) != "unknown"
+                        ):
+                            for child_row in band_rows:
+                                if child_row <= header_row:
+                                    continue
+                                child_value = _header_cell_value(
+                                    header_cells, merged_header_anchors, child_row, column,
+                                )
+                                if (
+                                    field in _HEADER_ALIAS_FIELDS.get(_header_key(child_value), ())
+                                    and _tax_header_basis(child_value) != "unknown"
+                                    and _tax_header_basis(child_value) != _tax_header_basis(header_value)
+                                ):
+                                    errors.append(
+                                        f"merged tax qualifier conflict at column {column}, rows {header_row}/{child_row}"
+                                    )
                     if not any(
                         _HEADER_ALIAS_FIELDS.get(
                             _header_key(_header_cell_value(header_cells, merged_header_anchors, row, column))
@@ -538,6 +616,7 @@ def inspect_interpretation_plan(workbook_path, payload: object) -> dict[str, Any
             "source_sha256": payload["source_sha256"],
             "plan_sha256": interpretation_plan_sha256(payload),
             "schema_version": PLAN_SCHEMA_VERSION,
+            "plan_validator_revision": PLAN_VALIDATOR_REVISION,
             "parser_version": PARSER_VERSION,
             "scope": "selected_sheet_only",
             "sheet_name": sheet_name,

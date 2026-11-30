@@ -733,7 +733,14 @@ def _scan_worksheet_bounds(
                             parsed_dimension = range_boundaries(reference) if reference else None
                         except (TypeError, ValueError):
                             parsed_dimension = None
-                        if parsed_dimension is None:
+                        if (
+                            parsed_dimension is None
+                            or len(parsed_dimension) != 4
+                            or any(type(value) is not int for value in parsed_dimension)
+                            or parsed_dimension[0] < 1 or parsed_dimension[1] < 1
+                            or parsed_dimension[2] > MAX_EXCEL_COLUMNS
+                            or parsed_dimension[3] > MAX_EXCEL_ROWS
+                        ):
                             raise OneCImportError(
                                 f"Лист «{sheet_name}»: атрибут dimension повреждён; полноту чтения подтвердить нельзя."
                             )
@@ -751,9 +758,12 @@ def _scan_worksheet_bounds(
                             merge_bounds = None
                         if (
                             merge_bounds is None
+                            or len(merge_bounds) != 4
+                            or any(type(value) is not int for value in merge_bounds)
                             or merge_bounds[0] < 1 or merge_bounds[1] < 1
                             or merge_bounds[2] > MAX_EXCEL_COLUMNS or merge_bounds[3] > MAX_EXCEL_ROWS
                             or merge_bounds[2] < merge_bounds[0] or merge_bounds[3] < merge_bounds[1]
+                            or merge_bounds[0] == merge_bounds[2] and merge_bounds[1] == merge_bounds[3]
                         ):
                             raise OneCImportError(f"Лист «{sheet_name}» содержит некорректный диапазон объединения.")
                         if len(merged_ranges) <= MAX_MERGED_RANGES_FOR_EVIDENCE:
@@ -2414,7 +2424,7 @@ def parse_workbook(
                 ):
                     raise OneCImportError("План содержит несовместимые или повторяющиеся секции.")
                 section_two_level = bool(
-                    layout_type == "hierarchical_grouped"
+                    planned.get("layout_type") == "hierarchical_grouped"
                     and planned_group_rows
                     and planned_group_rows[-1] != planned_event_rows[-1]
                 )
@@ -3535,12 +3545,33 @@ def parse_workbook(
         if set(event_ledger) != expected_event_ids:
             raise OneCImportError("Реестр строк не совпадает с обработанными событиями закупки.")
         group_ledger = {
-            row.group_number: row.group_id
-            for row in row_ledger if row.role == "group"
+            row.group_number: row
+            for row in row_ledger if row.role == "group" and row.group_number is not None
         }
+        section_layout_by_id = {section.section_id: section.layout_type for section in section_history}
         for row in row_ledger:
             if row.role == "event":
-                group_ledger.setdefault(row.group_number, row.group_id)
+                section_id = row.classification_basis.get("section_id")
+                section_layout = section_layout_by_id.get(section_id)
+                if section_layout == "flat":
+                    # A flat purchase row is its own pseudo group; only flat
+                    # sections may use this fallback in the ledger check.
+                    group_ledger.setdefault(row.group_number, row)
+                elif section_layout == "hierarchical_grouped":
+                    group_entry = group_ledger.get(row.group_number)
+                    if (
+                        group_entry is None
+                        or group_entry.group_id != row.group_id
+                        or group_entry.classification_basis.get("section_id") != section_id
+                        or group_entry.source_row >= row.source_row
+                    ):
+                        raise OneCImportError(
+                            f"Строка {row.source_row}: запись события не связана с подтверждённой группой этой секции."
+                        )
+                else:
+                    raise OneCImportError(
+                        f"Строка {row.source_row}: в реестре события отсутствует подтверждённая секция."
+                    )
         if len(group_ledger) != group_count:
             raise OneCImportError("Реестр строк не совпадает с числом групп snapshot.")
         for event in events:

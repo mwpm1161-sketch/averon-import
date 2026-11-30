@@ -13,7 +13,7 @@ from scripts.one_c_history_benchmark import (
     run_benchmark,
     validate_qwen_suggestion,
 )
-from scripts.one_c_history_structure_benchmark import run_structure_plan_benchmark
+from scripts.one_c_history_structure_benchmark import DEFAULT_STRUCTURE_MANIFEST, run_structure_plan_benchmark
 from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
 
 
@@ -57,6 +57,8 @@ def test_structure_plan_gold_covers_complex_success_and_adversarial_refusal():
     assert report["metrics"] == {
         "false_plan_acceptances": 0,
         "lost_purchases": 0,
+        "unexpected_purchases": 0,
+        "duplicate_purchases": 0,
         "wrong_prices_or_lineage": 0,
         "unjustified_refusals": 0,
         "snapshot_or_offer_leaks": 0,
@@ -67,6 +69,7 @@ def test_structure_plan_gold_covers_complex_success_and_adversarial_refusal():
     assert cases["nested_groups_and_subtotal"]["actual"]["row_roles"]["total"] == 1
     assert cases["payload_fakes_human_confirmation"]["actual"]["status"] == "rejected"
     assert cases["group_event_vat_basis_conflict"]["actual"]["events"][0]["source_facts"]["tax_basis_status"] == "conflict"
+    assert cases["group_event_vat_basis_conflict"]["actual"]["events"][0]["financial_price_usable"] is False
     assert cases["plan_mapping_changed_after_confirmation"]["actual"]["status"] == "rejected"
     assert cases["context_not_inherited_across_sections"]["actual"]["status"] == "rejected"
     assert cases["mixed_flat_grouped_sections"]["actual"]["layout_type"] == "mixed"
@@ -78,6 +81,64 @@ def test_generated_gold_xlsx_bytes_are_reproducible():
         first = _workbook_bytes(case)
         second = _workbook_bytes(case)
         assert hashlib.sha256(first).digest() == hashlib.sha256(second).digest(), case["id"]
+
+
+def test_structure_benchmark_detects_extra_missing_and_duplicate_events(tmp_path, monkeypatch):
+    import scripts.one_c_history_structure_benchmark as structure_benchmark
+
+    manifest = json.loads(structure_benchmark.DEFAULT_STRUCTURE_MANIFEST.read_text(encoding="utf-8"))
+    manifest["cases"] = [manifest["cases"][0]]
+    manifest["adversarial_cases"] = []
+    manifest_path = tmp_path / "one-case-structure-benchmark.json"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+    original = structure_benchmark.recheck_confirmed_interpretation_plan
+
+    for mutation, expected_metric in (
+        ("extra", "unexpected_purchases"),
+        ("missing", "lost_purchases"),
+        ("duplicate", "duplicate_purchases"),
+    ):
+        def tampered_recheck(*args, _mutation=mutation, **kwargs):
+            result = original(*args, **kwargs)
+            events = list(result.get("events", []))
+            if not events:
+                return result
+            if _mutation == "extra":
+                events.append({**events[0], "source_row": 99})
+                result["event_source_rows"] = [*result["event_source_rows"], 99]
+            elif _mutation == "missing":
+                events.clear()
+                result["event_source_rows"] = []
+            else:
+                events.append(dict(events[0]))
+                result["event_source_rows"] = [*result["event_source_rows"], events[0]["source_row"]]
+            result["events"] = events
+            return result
+
+        monkeypatch.setattr(structure_benchmark, "recheck_confirmed_interpretation_plan", tampered_recheck)
+        report = structure_benchmark.run_structure_plan_benchmark(manifest_path)
+        assert report["mismatch_count"] > 0, mutation
+        assert report["metrics"][expected_metric] == 1, mutation
+
+
+def test_confirmed_plan_recheck_never_calls_import_or_repository_activation_apis(tmp_path, monkeypatch):
+    from averon_import.services.one_c_history.repository import OneCHistoryRepository
+    from averon_import.services.one_c_history.service import OneCHistoryImportService
+    from scripts.one_c_history_structure_benchmark import _run_case
+
+    manifest = json.loads(DEFAULT_STRUCTURE_MANIFEST.read_text(encoding="utf-8"))
+    case = manifest["cases"][1]
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("parse-only recheck invoked a persistence or activation API")
+
+    monkeypatch.setattr(OneCHistoryRepository, "_connect", forbidden)
+    monkeypatch.setattr(OneCHistoryImportService, "import_confirmed", forbidden)
+    result = _run_case(case)["actual"]
+
+    assert result["status"] == "verified_for_human_review"
+    assert result["snapshot_created"] is False
+    assert result["offer_created"] is False
 
 
 def test_benchmark_counts_false_safe_lost_price_and_unjustified_refusal_separately():

@@ -57,6 +57,11 @@ headers, and human-confirmed unknown labels. Adversarial cases cover source and
 plan tampering, fake row roles, finance overrides, tax conflicts, uncovered
 purchases, overlaps, context inheritance, side tables, and complexity limits.
 Every structural-plan case uses temporary XLSX bytes and stays parse-only.
+The runner checks exact event-row sequences, full significant-row ledger
+coverage, row roles, section identity, group lineage, mapped source-cell
+references, financial values, and repeatability. It reports unexpected and
+duplicate purchases separately from lost purchases. A VAT conflict gold case
+requires the financial price to remain unusable.
 
 ## Workbook interpretation plan v2
 
@@ -81,7 +86,10 @@ python scripts/one_c_history_qwen_suggestion.py report.xlsx plan.json `
 ```
 
 The confirmation hashes bind approval to the original bytes, full canonical
-plan, schema/parser versions, and selected-sheet scope. The local offline
+plan, schema/parser versions, the structural validator revision, and
+selected-sheet scope. Structural validation revisions are independent of the
+legacy parser version, so P0–P3 profiles and ledger identities do not change
+when only this offline plan validator is corrected. The local offline
 command does not authenticate a user identity; it cannot authorize import. It
 creates no Offer, staging database, snapshot, sourcing projection, or
 activation record. Future application integration must enforce its own user

@@ -113,7 +113,7 @@
     {"id": "plan_excludes_sheet_tail", "template_case": "unknown_flat_manual_mapping", "mutation": "tail_gap", "expected": {"status": "rejected"}},
     {"id": "purchase_outside_proposed_table", "template_case": "unknown_flat_manual_mapping", "mutation": "uncovered_purchase", "expected": {"status": "rejected"}},
     {"id": "recognized_price_quantity_conflict", "template_case": "merged_multilevel_headers", "mutation": "field_conflict", "expected": {"status": "rejected"}},
-    {"id": "group_event_vat_basis_conflict", "template_case": "nested_groups_and_subtotal", "mutation": "group_tax_conflict", "expected": {"status": "verified_for_human_review", "events": [{"row": 6, "item_name": "Клапан A", "reported_unit_price": "10", "tax_basis_status": "conflict", "group_row": 5, "price_cell": "B6"}]}},
+    {"id": "group_event_vat_basis_conflict", "template_case": "nested_groups_and_subtotal", "mutation": "group_tax_conflict", "expected": {"status": "verified_for_human_review", "events": [{"row": 6, "item_name": "Клапан A", "reported_unit_price": "10", "tax_basis_status": "conflict", "financial_price_usable": false, "group_row": 5, "price_cell": "B6"}]}},
     {"id": "overlapping_sections_double_count", "template_case": "unknown_flat_manual_mapping", "mutation": "overlapping_regions", "expected": {"status": "rejected"}},
     {"id": "plan_complexity_limit", "template_case": "unknown_flat_manual_mapping", "mutation": "too_many_regions", "expected": {"status": "rejected"}},
     {"id": "hidden_purchase_as_service_role", "template_case": "unknown_flat_manual_mapping", "mutation": "hidden_purchase_as_service", "expected": {"status": "rejected"}},
