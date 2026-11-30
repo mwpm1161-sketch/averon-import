@@ -41,8 +41,12 @@ from averon_import.services.one_c_history.xlsx_import import (
 from averon_import.services.one_c_history.structure_plan import (
     PLAN_SCHEMA_VERSION,
     PLAN_VALIDATOR_REVISION,
+    PLAN_MAX_BYTES,
+    QWEN_STRUCTURE_SYSTEM_PROMPT,
+    build_qwen_structure_context,
     inspect_interpretation_plan_source,
     interpretation_plan_sha256,
+    plan_review_summary,
     reparse_confirmed_interpretation_plan,
 )
 
@@ -119,7 +123,14 @@ class _TrustedStructureConfirmation:
 class OneCHistoryImportService:
     """Coordinates bounded previews and atomic activation of 1C history snapshots."""
 
-    def __init__(self, repository: OneCHistoryRepository, activity_registry: OneCHistoryActivityRegistry | None = None):
+    def __init__(
+        self,
+        repository: OneCHistoryRepository,
+        activity_registry: OneCHistoryActivityRegistry | None = None,
+        *,
+        structure_ai_provider_factory=None,
+        structure_ai_enabled=False,
+    ):
         self.repository = repository
         self.temp_root = repository.root / ".pending"
         self.temp_root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -128,6 +139,8 @@ class OneCHistoryImportService:
         except OSError:
             pass
         self._pending: dict[str, _PendingPreview] = {}
+        self.structure_ai_provider_factory = structure_ai_provider_factory
+        self.structure_ai_enabled = structure_ai_enabled
         self._lock = threading.RLock()
         self._import_lock = threading.Lock()
         self.activity_registry = activity_registry or OneCHistoryActivityRegistry()
@@ -501,6 +514,7 @@ class OneCHistoryImportService:
                 "warehouse_header_ambiguous": bool(detected.get("warehouse_header_ambiguous")),
                 "structure_plan_required": record.structure_plan_required,
                 "structure_plan_confirmed": record.structure_confirmation is not None,
+                "structure_ai": self.structure_ai_status(),
                 "item_name_parse_strategy": detected["item_name_parse_strategy"],
                 "mapping_profile_id": record.profile_id,
                 "profile_mapping_required": record.mapping_required,
@@ -509,6 +523,25 @@ class OneCHistoryImportService:
                 "summary": ({**parsed.summary(), "warnings": warnings[:5], "warning_count": len(warnings)} if parsed is not None else {"warnings": warnings[:5], "warning_count": len(warnings)}),
                 "sample": parsed.sample()[:MAX_PREVIEW_ROWS] if parsed is not None else [],
             }
+
+    def structure_ai_status(self) -> dict[str, object]:
+        try:
+            enabled = self.structure_ai_enabled() if callable(self.structure_ai_enabled) else self.structure_ai_enabled
+            if enabled is not True:
+                return {"enabled": False, "available": False, "status": "disabled"}
+            if self.structure_ai_provider_factory is None:
+                return {"enabled": True, "available": False, "status": "not_configured"}
+            provider = self.structure_ai_provider_factory()
+            configured = bool(getattr(provider, "configured", False))
+            return {
+                "enabled": True,
+                "available": configured,
+                "status": "available" if configured else "not_configured",
+                "provider": str(getattr(provider, "key", "yandex")),
+                "model": str(getattr(provider, "model", "")) if configured else "",
+            }
+        except Exception:
+            return {"enabled": bool(self.structure_ai_enabled), "available": False, "status": "not_configured"}
 
     async def inspect_preview_sheet(
         self,
@@ -622,45 +655,159 @@ class OneCHistoryImportService:
         self._authorized_actor(owner_key, actor, can_import_history)
         pending = self._get_preview(preview_id, owner_key)
         try:
-            # Any replacement candidate invalidates a previous confirmation before validation.
-            pending.structure_plan_candidate = None
-            pending.structure_plan_sha256 = None
-            pending.structure_confirmation = None
-            pending.structure_plan_required = True
-            pending.detected = deepcopy(pending.base_detected)
-            pending.mapping_required = pending.base_mapping_required
-            pending.analysis_key = None
-            candidate = request.candidate
-            result = await asyncio.to_thread(
-                inspect_interpretation_plan_source,
-                pending.path,
-                candidate,
-                expected_source_sha256=pending.file_sha256,
+            return await self._inspect_structure_plan_candidate_locked(
+                preview_id, pending, request.candidate,
             )
-            result.pop("_parser_sections", None)
-            if result.get("status") != "candidate_verified_for_human_confirmation":
-                return result
-            plan_digest = interpretation_plan_sha256(candidate)
-            if plan_digest is None:
-                return {
-                    "status": "rejected", "reasons": ["invalid_or_overcomplex_interpretation_plan"],
-                    "snapshot_activation_allowed": False,
-                }
-            pending.structure_plan_candidate = deepcopy(candidate)
-            pending.structure_plan_sha256 = plan_digest
-            self._extend_preview_ttl(preview_id, pending)
-            full_workbook_scope = (
-                pending.base_detected.get("sheet_names") == [candidate.get("sheet_name")]
-            )
+        finally:
+            pending.analysis_lock.release()
+
+    async def _inspect_structure_plan_candidate_locked(
+        self, preview_id: str, pending: _PendingPreview, candidate: dict,
+    ) -> dict:
+        # Any replacement candidate invalidates a previous confirmation before validation.
+        pending.structure_plan_candidate = None
+        pending.structure_plan_sha256 = None
+        pending.structure_confirmation = None
+        pending.structure_plan_required = True
+        pending.detected = deepcopy(pending.base_detected)
+        pending.mapping_required = pending.base_mapping_required
+        pending.analysis_key = None
+        result = await asyncio.to_thread(
+            inspect_interpretation_plan_source,
+            pending.path,
+            candidate,
+            expected_source_sha256=pending.file_sha256,
+        )
+        parser_sections = result.get("_parser_sections")
+        result.pop("_parser_sections", None)
+        if result.get("status") != "candidate_verified_for_human_confirmation":
+            return result
+        plan_digest = interpretation_plan_sha256(candidate)
+        if plan_digest is None:
             return {
-                **result,
-                "preview_id": preview_id,
-                "plan_sha256": plan_digest,
-                "operation_id": preview_id,
-                "full_workbook_scope_available": full_workbook_scope,
-                "human_confirmation_required": True,
+                "status": "rejected", "reasons": ["invalid_or_overcomplex_interpretation_plan"],
                 "snapshot_activation_allowed": False,
             }
+        review_sections = await asyncio.to_thread(
+            plan_review_summary,
+            pending.path,
+            candidate,
+            {"_parser_sections": parser_sections},
+            expected_source_sha256=pending.file_sha256,
+        )
+        pending.structure_plan_candidate = deepcopy(candidate)
+        pending.structure_plan_sha256 = plan_digest
+        self._extend_preview_ttl(preview_id, pending)
+        full_workbook_scope = (
+            pending.base_detected.get("sheet_names") == [candidate.get("sheet_name")]
+        )
+        return {
+            **result,
+            "preview_id": preview_id,
+            "plan_sha256": plan_digest,
+            "operation_id": preview_id,
+            "full_workbook_scope_available": full_workbook_scope,
+            "review_sections": review_sections,
+            "human_confirmation_required": True,
+            "snapshot_activation_allowed": False,
+        }
+
+    async def analyze_structure_with_ai(
+        self,
+        preview_id: str,
+        *,
+        owner_key: str | None,
+        actor: dict[str, str | None] | None,
+        can_import_history: bool,
+    ) -> dict:
+        self._authorized_actor(owner_key, actor, can_import_history)
+        try:
+            pending = self._get_preview(preview_id, owner_key)
+        except OneCHistoryActivityConflict:
+            return {
+                "status": "already_running", "snapshot_activation_allowed": False,
+                "message": "Анализ структуры уже выполняется.",
+            }
+        try:
+            status = self.structure_ai_status()
+            if status.get("enabled") is not True:
+                return {"status": "disabled", "snapshot_activation_allowed": False}
+            if status.get("available") is not True or self.structure_ai_provider_factory is None:
+                return {"status": "unavailable", "snapshot_activation_allowed": False}
+            if not pending.structure_plan_required:
+                return {"status": "not_required", "snapshot_activation_allowed": False}
+            if pending.structure_plan_candidate is not None or pending.structure_confirmation is not None:
+                return {"status": "candidate_already_available", "snapshot_activation_allowed": False}
+            if pending.base_detected.get("sheet_names") != [pending.base_detected.get("sheet_name")]:
+                return {
+                    "status": "unsupported", "reason": "multi_sheet_scope_not_supported",
+                    "snapshot_activation_allowed": False,
+                }
+            context_result = await asyncio.to_thread(
+                build_qwen_structure_context,
+                pending.path,
+                expected_source_sha256=pending.file_sha256,
+            )
+            if context_result.get("status") != "ready":
+                return {
+                    "status": context_result.get("status", "review"),
+                    "reason": context_result.get("reason", "structural_context_unavailable"),
+                    "snapshot_activation_allowed": False,
+                }
+            context_text = json.dumps(
+                context_result["context"], ensure_ascii=False, separators=(",", ":"),
+            )
+            if len(context_text.encode("utf-8")) > 48 * 1024:
+                return {"status": "review", "reason": "bounded_structural_context_exceeded", "snapshot_activation_allowed": False}
+            provider = self.structure_ai_provider_factory()
+            if not bool(getattr(provider, "configured", False)):
+                return {"status": "unavailable", "snapshot_activation_allowed": False}
+            messages = [
+                {"role": "system", "content": QWEN_STRUCTURE_SYSTEM_PROMPT},
+                {"role": "user", "content": "Структурный контекст исходной книги (значения финансовых полей замаскированы):\n" + context_text},
+            ]
+            call = asyncio.create_task(asyncio.to_thread(
+                provider.complete,
+                messages,
+                response_format={"type": "json_object"},
+                reasoning_effort="none",
+            ))
+            try:
+                raw = await asyncio.shield(call)
+            except asyncio.CancelledError:
+                # Keep the per-preview lock until the bounded HTTP adapter returns.
+                try:
+                    await asyncio.shield(call)
+                except Exception:
+                    pass
+                raise
+            if not isinstance(raw, str) or len(raw.encode("utf-8")) > PLAN_MAX_BYTES:
+                return {"status": "rejected", "reason": "ai_response_too_large_or_invalid", "snapshot_activation_allowed": False}
+            try:
+                candidate = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                return {"status": "rejected", "reason": "ai_response_invalid_json", "snapshot_activation_allowed": False}
+            if not isinstance(candidate, dict):
+                return {"status": "rejected", "reason": "ai_response_invalid_contract", "snapshot_activation_allowed": False}
+            with self._lock:
+                current = self._pending.get(preview_id)
+            if current is not pending or time.monotonic() >= pending.expires_at:
+                return {"status": "expired", "snapshot_activation_allowed": False}
+            if self.structure_ai_status().get("enabled") is not True:
+                return {"status": "disabled", "snapshot_activation_allowed": False}
+            result = await self._inspect_structure_plan_candidate_locked(preview_id, pending, candidate)
+            if result.get("status") == "candidate_verified_for_human_confirmation":
+                result["provider"] = str(getattr(provider, "key", "yandex"))
+                result["model"] = str(getattr(provider, "model", ""))
+                result["context_bytes"] = context_result["context_bytes"]
+            return result
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # Do not expose provider diagnostics, request details, or workbook text.
+            category = str(getattr(exc, "category", "")).casefold()
+            status = "timeout" if category == "timeout" or isinstance(exc, TimeoutError) else "unavailable"
+            return {"status": status, "snapshot_activation_allowed": False}
         finally:
             pending.analysis_lock.release()
 

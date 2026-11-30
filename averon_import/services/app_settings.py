@@ -192,6 +192,12 @@ class SourcingSettings(BaseModel):
         return normalize_http_base_url(value)
 
 
+class OneCHistorySettings(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    structure_ai_enabled: bool = False
+
+
 class AppSettings(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -200,6 +206,7 @@ class AppSettings(BaseModel):
     yandex: YandexCloudSettings = Field(default_factory=YandexCloudSettings)
     pipeline: PipelineTuningSettings = Field(default_factory=PipelineTuningSettings)
     sourcing: SourcingSettings = Field(default_factory=SourcingSettings)
+    one_c_history: OneCHistorySettings = Field(default_factory=OneCHistorySettings)
 
     def public(self) -> dict:
         return {
@@ -207,6 +214,7 @@ class AppSettings(BaseModel):
             "local": self.local.model_dump(),
             "yandex": self.yandex.model_dump(),
             "pipeline": self.pipeline.model_dump(),
+            "one_c_history": self.one_c_history.model_dump(),
             "sourcing": self.sourcing.model_dump(
                 exclude={
                     "vseinstrumenti": {"credential_generation"},

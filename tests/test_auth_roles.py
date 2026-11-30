@@ -635,6 +635,7 @@ def test_capability_one_c_history_routes_are_available_to_users_without_system_s
         "/api/one-c-history/previews/{preview_id}/mapping",
         "/api/one-c-history/previews/{preview_id}/sheets/{sheet_name}",
         "/api/one-c-history/previews/{preview_id}/structure-plan",
+        "/api/one-c-history/previews/{preview_id}/structure-plan/qwen",
         "/api/one-c-history/previews/{preview_id}/structure-plan/confirm",
         "/api/one-c-history/imports",
     }
@@ -644,6 +645,7 @@ def test_capability_one_c_history_routes_are_available_to_users_without_system_s
 @pytest.mark.parametrize(
     "path",
     [
+        f"/api/one-c-history/previews/{'a' * 32}/structure-plan/qwen",
         f"/api/one-c-history/previews/{'a' * 32}/structure-plan",
         f"/api/one-c-history/previews/{'a' * 32}/structure-plan/confirm",
     ],
@@ -687,6 +689,20 @@ def test_structure_plan_http_endpoint_enforces_auth_and_capability(auth_client, 
     monkeypatch.setitem(main.app.dependency_overrides, require_one_c_history_import, deny_capability)
     response = auth_client.post(path, headers=_headers("colleague"), json={"candidate": {}})
     assert response.status_code == 403
+
+
+def test_qwen_structure_endpoint_enforces_auth_and_capability(auth_client, monkeypatch):
+    from fastapi import HTTPException
+    from averon_import.services.auth import require_one_c_history_import
+
+    path = f"/api/one-c-history/previews/{'a' * 32}/structure-plan/qwen"
+    assert auth_client.post(path).status_code == 401
+
+    def deny_capability():
+        raise HTTPException(status_code=403, detail="revoked")
+
+    monkeypatch.setitem(auth_client.app.dependency_overrides, require_one_c_history_import, deny_capability)
+    assert auth_client.post(path, headers=_headers("colleague")).status_code == 403
 
 
 def test_user_can_create_and_use_only_owned_capability_scoped_preview(auth_client, monkeypatch):

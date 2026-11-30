@@ -120,6 +120,18 @@ def test_load_from_settings_json(tmp_path):
     assert service.warnings == []
 
 
+def test_one_c_structure_ai_is_independently_disabled_by_default_and_persisted(tmp_path):
+    service = AppSettingsService(tmp_path)
+    assert service.settings.one_c_history.structure_ai_enabled is False
+    assert service.public()["one_c_history"]["structure_ai_enabled"] is False
+
+    updated = service.update({"one_c_history": {"structure_ai_enabled": True}})
+    assert updated.one_c_history.structure_ai_enabled is True
+    reloaded = AppSettingsService(tmp_path)
+    assert reloaded.settings.one_c_history.structure_ai_enabled is True
+    assert "unit-test-api-key" not in json.dumps(reloaded.public(), ensure_ascii=False)
+
+
 def test_env_overrides_settings_file(monkeypatch, tmp_path):
     (tmp_path / "settings.json").write_text(json.dumps({
         "local": {"model": "from-file"},

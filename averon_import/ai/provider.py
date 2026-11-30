@@ -30,6 +30,7 @@ class OpenAICompatibleProvider:
     timeout_seconds: float
     temperature: float
     max_tokens: int
+    max_response_bytes: int | None = None
     last_call_diagnostics: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
     _diagnostics_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
@@ -103,7 +104,24 @@ class OpenAICompatibleProvider:
             started = time.perf_counter()
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
-                    raw_body = response.read()
+                    raw_body = response.read(
+                        self.max_response_bytes + 1
+                        if isinstance(self.max_response_bytes, int) and self.max_response_bytes > 0
+                        else -1
+                    )
+                    if (
+                        isinstance(self.max_response_bytes, int)
+                        and self.max_response_bytes > 0
+                        and len(raw_body) > self.max_response_bytes
+                    ):
+                        self.last_call_diagnostics = {
+                            "http_status": int(getattr(response, "status", 0) or response.getcode()),
+                            "error_category": "response_too_large",
+                        }
+                        raise AiProviderError(
+                            f"{self.label}: ответ превышает допустимый размер",
+                            category="response_error",
+                        )
                     self.last_call_diagnostics = _response_diagnostics(
                         response,
                         raw_body,

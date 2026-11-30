@@ -225,6 +225,7 @@ class FakeHTTPResponse:
 
     def __init__(self, payload):
         self.payload = json.dumps(payload).encode("utf-8")
+        self.read_limit = None
 
     def __enter__(self):
         return self
@@ -232,8 +233,9 @@ class FakeHTTPResponse:
     def __exit__(self, *args):
         return False
 
-    def read(self):
-        return self.payload
+    def read(self, limit=-1):
+        self.read_limit = limit
+        return self.payload if limit < 0 else self.payload[:limit]
 
     def getcode(self):
         return self.status
@@ -304,3 +306,19 @@ def test_provider_forwards_supported_structured_options(monkeypatch):
 
     assert request_body["response_format"] == {"type": "json_object"}
     assert request_body["reasoning_effort"] == "none"
+
+
+def test_provider_enforces_optional_response_byte_limit(monkeypatch):
+    settings = ProviderSettings(
+        key="yandex", label="Yandex", base_url="https://ai.example/v1",
+        model="gpt://folder/qwen/test", api_key="key", auth_schemes=("Api-Key",),
+    )
+    response = FakeHTTPResponse({"choices": [{"message": {"content": "x" * 200}}]})
+    provider = OpenAICompatibleProvider(
+        settings, timeout_seconds=5, temperature=0, max_tokens=100,
+        max_response_bytes=64,
+    )
+    monkeypatch.setattr("urllib.request.urlopen", lambda request, timeout: response)
+    with pytest.raises(AiProviderError, match="ответ превышает допустимый размер"):
+        provider.complete([{"role": "user", "content": "bounded"}])
+    assert response.read_limit == 65

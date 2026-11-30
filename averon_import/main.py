@@ -30,6 +30,7 @@ from typing import Any, Literal
 
 from averon_import import __version__
 from averon_import.ai import AiCorrectionService, SmartAIIntegration
+from averon_import.ai.provider import OpenAICompatibleProvider
 from averon_import.core.constants import (
     ALL_COLUMNS,
     APP_NAME,
@@ -312,6 +313,22 @@ sourcing_repository = sourcing_runtime.repository
 sourcing_provider = sourcing_runtime.providers["local_catalog"]
 demo_store_provider = sourcing_runtime.providers["demo_store_http"]
 sourcing_service = sourcing_runtime.service
+one_c_history_service.structure_ai_enabled = lambda: app_settings_service.settings.one_c_history.structure_ai_enabled
+
+
+def _one_c_structure_ai_provider():
+    """Use the configured Yandex adapter contract with a tighter structural-call budget."""
+    configured_provider = sourcing_service.ai.ai_service.ensure_provider("yandex")
+    return OpenAICompatibleProvider(
+        settings=configured_provider.settings,
+        timeout_seconds=min(float(configured_provider.timeout_seconds), 60.0),
+        temperature=0.0,
+        max_tokens=8192,
+        max_response_bytes=PLAN_MAX_BYTES,
+    )
+
+
+one_c_history_service.structure_ai_provider_factory = _one_c_structure_ai_provider
 human_review_service = HumanReviewService()
 document_mutation_locks = DocumentMutationLocks()
 document_activity_registry = DocumentActivityRegistry()
@@ -830,6 +847,23 @@ async def inspect_one_c_history_structure_plan(
         raise _one_c_history_http_error(exc) from exc
 
 
+async def analyze_one_c_history_structure_with_qwen(
+    preview_id: str,
+    request: Request,
+    user: CurrentUser = Depends(require_one_c_history_import),
+):
+    try:
+        await request.body()
+        return await one_c_history_service.analyze_structure_with_ai(
+            preview_id,
+            owner_key=_one_c_history_owner_key(user),
+            actor=_one_c_history_actor(user),
+            can_import_history=user.capabilities["one_c_history_import"],
+        )
+    except Exception as exc:
+        raise _one_c_history_http_error(exc) from exc
+
+
 async def confirm_one_c_history_structure_plan(
     preview_id: str,
     request: StructurePlanConfirmationRequest,
@@ -847,6 +881,19 @@ async def confirm_one_c_history_structure_plan(
         raise _one_c_history_http_error(exc) from exc
 
 
+app.router.add_api_route(
+    "/api/one-c-history/previews/{preview_id}/structure-plan/qwen",
+    analyze_one_c_history_structure_with_qwen,
+    methods=["POST"],
+    route_class_override=OneCStructurePlanBodyLimitRoute,
+)
+app.router.add_api_route(
+    "/api/admin/one-c-history/previews/{preview_id}/structure-plan/qwen",
+    analyze_one_c_history_structure_with_qwen,
+    methods=["POST"],
+    dependencies=[Depends(require_admin)],
+    route_class_override=OneCStructurePlanBodyLimitRoute,
+)
 app.router.add_api_route(
     "/api/one-c-history/previews/{preview_id}/structure-plan",
     inspect_one_c_history_structure_plan,
@@ -1280,6 +1327,12 @@ class SourcingSettingsUpdate(BaseModel):
     tstn: TstnSettingsUpdate | None = None
 
 
+class OneCHistorySettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    structure_ai_enabled: StrictBool | None = None
+
+
 class SettingsUpdate(BaseModel):
     """API keys are write-only and are stored in separate SecretStore entries."""
 
@@ -1290,6 +1343,7 @@ class SettingsUpdate(BaseModel):
     yandex: YandexSettingsUpdate | None = None
     pipeline: PipelineSettingsUpdate | None = None
     sourcing: SourcingSettingsUpdate | None = None
+    one_c_history: OneCHistorySettingsUpdate | None = None
     api_key: str | None = None
     ai_api_key: str | None = None
     # Write-only: stored in SecretStore, never in settings.json or responses.

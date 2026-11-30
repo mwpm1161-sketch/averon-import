@@ -543,6 +543,7 @@
           <input class="input" id="settings-ai-api-key" type="password" autocomplete="new-password" placeholder="Оставьте пустым, чтобы не менять">
           <p class="hint">Отдельный ключ AI Studio; значение не отображается и не сохраняется в settings.json.</p>
         </div>
+        <label class="check-row settings-admin-section"><input type="checkbox" id="settings-one-c-structure-ai-enabled"><span>Разрешить Qwen предлагать структуру неизвестных XLSX истории 1С</span></label>
       </div>
       <div class="settings-admin-section"><p class="mode-status" id="settings-connection"></p>
       <p class="mode-status" id="settings-ai-connection"></p>
@@ -564,6 +565,16 @@
           <button class="button ghost" type="button" id="one-c-history-preview">Предпросмотр</button>
         </div>
         <div id="one-c-history-preview-panel" hidden>
+          <section id="one-c-history-structure-ai" class="structure-ai-panel" hidden aria-labelledby="one-c-history-structure-ai-title">
+            <h4 id="one-c-history-structure-ai-title">Структура отчёта не распознана</h4>
+            <p id="one-c-history-structure-ai-status" class="mode-status" role="status"></p>
+            <button class="button ghost" type="button" id="one-c-history-structure-ai-run">Проанализировать с помощью ИИ</button>
+            <div id="one-c-history-structure-ai-review" hidden>
+              <p class="hint">Проверьте исходные заголовки, назначение столбцов и примеры строк. Финансовые значения для импорта будут повторно прочитаны только из исходного XLSX.</p>
+              <div id="one-c-history-structure-ai-sections"></div>
+              <button class="button ghost" type="button" id="one-c-history-structure-ai-confirm" disabled>Подтвердить структурную интерпретацию</button>
+            </div>
+          </section>
           <div class="one-c-history-controls">
             <label><span class="field-label">Лист</span><select class="select" id="one-c-history-sheet"></select></label>
             <label><span class="field-label">Строка заголовка событий</span><input class="input" id="one-c-history-header-row" type="number" min="1" max="50"></label>
