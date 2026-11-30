@@ -38,6 +38,7 @@ MAX_COLUMNS = 100
 ROW_LEDGER_VERSION = 1
 ROW_EVIDENCE_FORMAT = "xlsx-openpyxl-cells-sha256-v1"
 MAX_HEADER_SCAN_ROWS = 50
+MAX_MERGED_RANGES_FOR_EVIDENCE = 4096
 TOO_MANY_ROWS_MESSAGE = "Отчёт содержит слишком много строк. Поддерживается не более 75 000 строк данных"
 MAX_HEADER_LENGTH = 512
 MAX_PREVIEW_ROWS = 12
@@ -333,6 +334,7 @@ class _WorkbookSection:
     section_index: int
     section_id: str
     start_row: int
+    layout_type: str
     signature: str
     group_headers: tuple[str, ...]
     event_headers: tuple[str, ...]
@@ -341,6 +343,7 @@ class _WorkbookSection:
     group_mapping: dict[str, int | None]
     event_mapping: dict[str, int | None]
     two_level: bool
+    plan_region_id: str | None = None
 
 
 @dataclass
@@ -438,6 +441,7 @@ class ParsedWorkbook:
 class _XlsxPreflightResult:
     normalized_path: Path | None
     worksheet_bounds: dict[str, tuple[int, int, int, int]]
+    worksheet_merged_ranges: dict[str, tuple[tuple[int, int, int, int], ...]]
 
 
 def _header_key(value: object) -> str:
@@ -692,7 +696,7 @@ def _cell_has_stored_value(cell: ElementTree.Element) -> bool:
 
 def _scan_worksheet_bounds(
     archive: zipfile.ZipFile, member: str, *, sheet_name: str,
-) -> tuple[int, int, int, int]:
+) -> tuple[tuple[int, int, int, int], tuple[tuple[int, int, int, int], ...]]:
     """Stream worksheet XML and derive bounds from value-bearing cell coordinates."""
     stack: list[ElementTree.Element] = []
     row_number: int | None = None
@@ -704,6 +708,8 @@ def _scan_worksheet_bounds(
     worksheet_seen = False
     sheet_data_seen = False
     dimension_seen = False
+    merge_cells_seen = False
+    merged_ranges: list[tuple[int, int, int, int]] = []
     try:
         with archive.open(member) as source:
             for event, element in ElementTree.iterparse(source, events=("start", "end")):
@@ -731,6 +737,27 @@ def _scan_worksheet_bounds(
                             raise OneCImportError(
                                 f"Лист «{sheet_name}»: атрибут dimension повреждён; полноту чтения подтвердить нельзя."
                             )
+                    if name == "mergeCells" and parent_name == "worksheet":
+                        if merge_cells_seen:
+                            raise OneCImportError(f"Лист «{sheet_name}» содержит повторный список объединённых ячеек.")
+                        merge_cells_seen = True
+                    if name == "mergeCell":
+                        if parent_name != "mergeCells":
+                            raise OneCImportError(f"Лист «{sheet_name}» содержит некорректную объединённую ячейку.")
+                        reference = element.attrib.get("ref")
+                        try:
+                            merge_bounds = range_boundaries(reference) if reference else None
+                        except (TypeError, ValueError):
+                            merge_bounds = None
+                        if (
+                            merge_bounds is None
+                            or merge_bounds[0] < 1 or merge_bounds[1] < 1
+                            or merge_bounds[2] > MAX_EXCEL_COLUMNS or merge_bounds[3] > MAX_EXCEL_ROWS
+                            or merge_bounds[2] < merge_bounds[0] or merge_bounds[3] < merge_bounds[1]
+                        ):
+                            raise OneCImportError(f"Лист «{sheet_name}» содержит некорректный диапазон объединения.")
+                        if len(merged_ranges) <= MAX_MERGED_RANGES_FOR_EVIDENCE:
+                            merged_ranges.append(merge_bounds)
                     if name == "row":
                         if parent_name != "sheetData":
                             raise OneCImportError(f"Лист «{sheet_name}» содержит строку вне области данных.")
@@ -813,13 +840,16 @@ def _scan_worksheet_bounds(
     if not worksheet_seen:
         raise OneCImportError(f"Компонент листа «{sheet_name}» имеет неподдерживаемую XML-структуру.")
     if max_row == 0:
-        return 1, 1, 1, 1
-    return min_row, min_column, max_row, max_column
+        return (1, 1, 1, 1), tuple(merged_ranges)
+    return (min_row, min_column, max_row, max_column), tuple(merged_ranges)
 
 
 def _scan_workbook_worksheets(
     archive: zipfile.ZipFile, members: dict[str, str],
-) -> dict[str, tuple[int, int, int, int]]:
+) -> tuple[
+    dict[str, tuple[int, int, int, int]],
+    dict[str, tuple[tuple[int, int, int, int], ...]],
+]:
     root_relationships = _relationships(archive, "_rels/.rels", members)
     office_document = [
         target for relationship_type, target in root_relationships.values()
@@ -860,6 +890,7 @@ def _scan_workbook_worksheets(
         raise OneCImportError("Метаданные листов XLSX пусты или содержат повторные имена.")
 
     bounds: dict[str, tuple[int, int, int, int]] = {}
+    merged_ranges: dict[str, tuple[tuple[int, int, int, int], ...]] = {}
     used_parts: set[str] = set()
     base_dir = posixpath.dirname(workbook_part)
     for sheet_name, relationship_id in sheet_entries:
@@ -873,8 +904,10 @@ def _scan_workbook_worksheets(
             if member is None or part in used_parts:
                 raise OneCImportError("Компонент листа XLSX отсутствует или связан несколько раз.")
             used_parts.add(part)
-            bounds[sheet_name] = _scan_worksheet_bounds(archive, member, sheet_name=sheet_name)
-    return bounds
+            bounds[sheet_name], merged_ranges[sheet_name] = _scan_worksheet_bounds(
+                archive, member, sheet_name=sheet_name,
+            )
+    return bounds, merged_ranges
 
 
 def _preflight_xlsx_with_bounds(path: Path) -> _XlsxPreflightResult:
@@ -921,11 +954,11 @@ def _preflight_xlsx_with_bounds(path: Path) -> _XlsxPreflightResult:
                 if any(str(node.attrib.get("TargetMode", "")).casefold() == "external" for node in relationship_root):
                     raise OneCImportError("Внешние ссылки в XLSX не поддерживаются.")
 
-        worksheet_bounds = _scan_workbook_worksheets(archive, member_lookup)
+        worksheet_bounds, worksheet_merged_ranges = _scan_workbook_worksheets(archive, member_lookup)
         canonical = "xl/sharedStrings.xml"
         case_variants = [info for info in infos if info.filename.casefold() == canonical.casefold()]
         if canonical in names or not case_variants or not _relationship_mentions_lowercase_shared_strings(archive):
-            return _XlsxPreflightResult(None, worksheet_bounds)
+            return _XlsxPreflightResult(None, worksheet_bounds, worksheet_merged_ranges)
         if len(case_variants) != 1 or case_variants[0].filename != "xl/SharedStrings.xml":
             raise OneCImportError("Несовпадение регистра компонента sharedStrings не поддерживается.")
         fd, temp_name = tempfile.mkstemp(prefix="averon-onec-normalized-", suffix=".xlsx", dir=path.parent)
@@ -943,7 +976,7 @@ def _preflight_xlsx_with_bounds(path: Path) -> _XlsxPreflightResult:
                     with archive.open(info, "r") as source, output.open(replacement, "w") as destination:
                         while chunk := source.read(1024 * 1024):
                             destination.write(chunk)
-            return _XlsxPreflightResult(normalized_path, worksheet_bounds)
+            return _XlsxPreflightResult(normalized_path, worksheet_bounds, worksheet_merged_ranges)
         except Exception:
             normalized_path.unlink(missing_ok=True)
             raise
@@ -973,6 +1006,7 @@ def _open_workbook(path: Path):
             sheet._min_column = min_column
             sheet._max_row = max_row
             sheet._max_column = max_column
+        workbook._averon_worksheet_merged_ranges = preflight.worksheet_merged_ranges
         return workbook, normalized
     except OneCImportError:
         if workbook is not None:
@@ -1601,6 +1635,7 @@ def _workbook_section(
     group_mapping: dict[str, int | None],
     event_mapping: dict[str, int | None],
     two_level: bool,
+    plan_region_id: str | None = None,
 ) -> _WorkbookSection:
     group_signature = header_signature(group_headers) if group_headers else None
     event_signature = header_signature(event_headers)
@@ -1611,6 +1646,7 @@ def _workbook_section(
         section_index=section_index,
         section_id=f"section-{section_index:04d}-{signature[:12]}",
         start_row=start_row,
+        layout_type=layout_type,
         signature=signature,
         group_headers=tuple(group_headers),
         event_headers=tuple(event_headers),
@@ -1619,6 +1655,7 @@ def _workbook_section(
         group_mapping=dict(group_mapping),
         event_mapping=dict(event_mapping),
         two_level=two_level,
+        plan_region_id=plan_region_id,
     )
 
 
@@ -2243,9 +2280,33 @@ def parse_workbook(
     event_field_mapping: dict[str, int | None] | None = None,
     group_header_signature: str | None = None,
     event_header_signature: str | None = None,
+    structure_plan_sections: list[dict[str, object]] | None = None,
+    structure_plan_sha256: str | None = None,
 ) -> ParsedWorkbook:
     if layout_type not in {"hierarchical_grouped", "flat"}:
         raise OneCImportError("Неизвестный тип структуры отчёта.")
+    planned_sections = structure_plan_sections or None
+    if planned_sections is not None:
+        if (
+            not re.fullmatch(r"[a-f0-9]{64}", structure_plan_sha256 or "")
+            or not 1 <= len(planned_sections) <= 16
+        ):
+            raise OneCImportError("План структуры не прошёл внутреннюю проверку.")
+        first_plan_section = planned_sections[0]
+        if first_plan_section.get("layout_type") != layout_type:
+            raise OneCImportError("Тип структуры плана не совпадает с подтверждённой схемой.")
+        headers = list(first_plan_section.get("event_headers", []))
+        group_headers = list(first_plan_section.get("group_headers", []))
+        field_mapping = dict(first_plan_section.get("event_field_mapping", {}))
+        event_field_mapping = dict(first_plan_section.get("event_field_mapping", {}))
+        group_field_mapping = dict(first_plan_section.get("group_field_mapping", {}))
+        event_rows = list(first_plan_section.get("event_header_rows", []))
+        group_rows = list(first_plan_section.get("group_header_rows", []))
+        if not event_rows or event_rows != sorted(set(event_rows)):
+            raise OneCImportError("План содержит некорректные координаты заголовков.")
+        header_row = event_rows[-1]
+        event_header_row = event_rows[-1]
+        group_header_row = group_rows[-1] if group_rows else None
     if not headers or len(headers) > MAX_COLUMNS:
         raise OneCImportError("В XLSX нет допустимых заголовков.")
     event_mapping = {
@@ -2289,11 +2350,18 @@ def parse_workbook(
 
         row_ledger: list[ParsedSourceRow] = []
         selected_header_roles: dict[int, list[str]] = {}
-        if group_header_row is not None:
-            selected_header_roles.setdefault(group_header_row, []).append("group_header")
-        selected_header_roles.setdefault(event_header_row, []).append("event_header")
+        if planned_sections is not None:
+            for row_number in planned_sections[0].get("group_header_rows", []):
+                selected_header_roles.setdefault(int(row_number), []).append("group_header")
+            for row_number in planned_sections[0].get("event_header_rows", []):
+                selected_header_roles.setdefault(int(row_number), []).append("event_header")
+        else:
+            if group_header_row is not None:
+                selected_header_roles.setdefault(group_header_row, []).append("group_header")
+            selected_header_roles.setdefault(event_header_row, []).append("event_header")
         two_level_sections = bool(
-            layout_type == "hierarchical_grouped" and group_header_row != event_header_row
+            layout_type == "hierarchical_grouped"
+            and group_header_row != event_header_row
         )
         initial_section_start = min(
             row for row in (group_header_row, event_header_row) if row is not None
@@ -2312,6 +2380,7 @@ def parse_workbook(
             group_mapping=group_mapping,
             event_mapping=event_mapping,
             two_level=two_level_sections,
+            plan_region_id=(str(first_plan_section.get("region_id")) if planned_sections is not None else None),
         )
         # Profiles can resolve repeated headings in the selected section. Such
         # an exact schema may be reused, but a new schema must be unambiguous.
@@ -2327,6 +2396,51 @@ def parse_workbook(
             known_single_sections[initial_section.event_header_signature] = initial_section
         section_history = [initial_section]
         active_section = initial_section
+        planned_header_rows: dict[int, dict[str, object]] = {}
+        planned_section_templates: dict[int, _WorkbookSection] = {}
+        if planned_sections is not None:
+            for planned_index, planned in enumerate(planned_sections[1:], start=2):
+                planned_group_headers = list(planned.get("group_headers", []))
+                planned_event_headers = list(planned.get("event_headers", []))
+                planned_group_mapping = dict(planned.get("group_field_mapping", {}))
+                planned_event_mapping = dict(planned.get("event_field_mapping", {}))
+                planned_group_rows = [int(value) for value in planned.get("group_header_rows", [])]
+                planned_event_rows = [int(value) for value in planned.get("event_header_rows", [])]
+                if (
+                    planned.get("layout_type") not in {"flat", "hierarchical_grouped"}
+                    or not planned_event_rows
+                    or planned_event_rows != sorted(set(planned_event_rows))
+                    or planned_group_rows != sorted(set(planned_group_rows))
+                ):
+                    raise OneCImportError("План содержит несовместимые или повторяющиеся секции.")
+                section_two_level = bool(
+                    layout_type == "hierarchical_grouped"
+                    and planned_group_rows
+                    and planned_group_rows[-1] != planned_event_rows[-1]
+                )
+                section_template = _workbook_section(
+                    section_index=planned_index,
+                    start_row=int(planned.get("start_row", min(planned_event_rows))),
+                    layout_type=str(planned.get("layout_type")),
+                    group_headers=planned_group_headers,
+                    event_headers=planned_event_headers,
+                    group_mapping=planned_group_mapping,
+                    event_mapping=planned_event_mapping,
+                    two_level=section_two_level,
+                    plan_region_id=str(planned.get("region_id", "")),
+                )
+                planned_section_templates[planned_index] = section_template
+                for header_row_number in sorted(set(planned_group_rows + planned_event_rows)):
+                    planned_header_rows[header_row_number] = {
+                        "section_index": planned_index,
+                        "section_start": int(planned.get("start_row", min(planned_event_rows))),
+                        "roles": [
+                            role for role, rows in (
+                                ("group_header", planned_group_rows),
+                                ("event_header", planned_event_rows),
+                            ) if header_row_number in rows
+                        ],
+                    }
 
         def add_row_ledger(
             ledger_sheet_name: str,
@@ -2349,6 +2463,9 @@ def parse_workbook(
                 "section_index": 0 if preamble else section.section_index,
                 "section_schema_sha256": None if preamble else section.signature,
             })
+            if section.plan_region_id and structure_plan_sha256:
+                basis["plan_region_id"] = section.plan_region_id
+                basis["structure_plan_sha256"] = structure_plan_sha256
             return _source_row_ledger_entry(
                 ledger_sheet_name, ledger_row_number, ledger_cells,
                 role=role,
@@ -2365,12 +2482,17 @@ def parse_workbook(
             if not _row_has_source_content(cells):
                 continue
             roles = selected_header_roles.get(row_number)
+            planned_preamble = planned_sections is not None and not roles
             row_ledger.append(add_row_ledger(
                 sheet_name, row_number, cells,
-                role="header" if roles else "preamble",
-                status="interpreted" if roles else "ignored",
+                role="header" if roles else "uncertain" if planned_preamble else "preamble",
+                status="interpreted" if roles else "uncertain" if planned_preamble else "ignored",
                 classification_basis={
-                    "rule": "selected_header_row" if roles else "outside_selected_header_rows",
+                    "rule": (
+                        "selected_header_row" if roles
+                        else "single_cell_preamble_requires_human_review" if planned_preamble
+                        else "outside_selected_header_rows"
+                    ),
                     "roles": roles or [],
                 },
                 section=initial_section,
@@ -2419,6 +2541,34 @@ def parse_workbook(
                 raise OneCImportError("Формулы в исходном отчёте не поддерживаются. Сохраните значения без формул.")
 
             has_source_content = any(_cell_value(value) is not None for value in row)
+            planned_header = planned_header_rows.get(row_number)
+            if planned_header is not None:
+                if not has_source_content:
+                    raise OneCImportError(
+                        f"Строка {row_number}: подтверждённая полоса заголовка пуста в исходном XLSX."
+                    )
+                if row_number == planned_header["section_start"]:
+                    planned_index = int(planned_header["section_index"])
+                    active_section = planned_section_templates[planned_index]
+                    layout_type = active_section.layout_type
+                    two_level_sections = active_section.two_level
+                    section_history.append(active_section)
+                    group_mapping = dict(active_section.group_mapping)
+                    event_mapping = dict(active_section.event_mapping)
+                    clear_group_context()
+                roles = list(planned_header["roles"])
+                row_ledger.append(add_row_ledger(
+                    sheet_name, row_number, cells,
+                    role="header", status="ignored",
+                    classification_basis={
+                        "rule": "confirmed_interpretation_plan_header_band",
+                        "header_roles": roles,
+                        "region_id": active_section.plan_region_id,
+                        "plan_sha256": structure_plan_sha256,
+                    },
+                ))
+                continue
+
             if pending_group_header is not None:
                 if not has_source_content:
                     raise OneCImportError(
@@ -2503,7 +2653,12 @@ def parse_workbook(
             section_headers = _section_header_values(row)
             section_header_signature = header_signature(section_headers)
             section_header_kind = _section_header_kind(section_headers)
-            if two_level_sections:
+            if planned_sections is not None:
+                if section_header_kind is not None:
+                    raise OneCImportError(
+                        f"Строка {row_number}: обнаружен неподтверждённый заголовок или граница секции вне плана."
+                    )
+            elif two_level_sections:
                 known_group_mapping = known_group_mappings.get(section_header_signature)
                 if known_group_mapping is not None or section_header_kind == "group":
                     section_group_mapping = (
@@ -3360,6 +3515,8 @@ def parse_workbook(
             warnings.append({"code": "group_event_code_conflict", "count": group_event_code_conflicts, "message": "Код из строки события отличается от кода группы; для идентичности сохранён код группы, оба исходных значения оставлены в provenance."})
         if not events:
             raise OneCImportError("В выбранной структуре не найдены строки событий закупки.")
+        if planned_sections is not None and len(section_history) != len(planned_sections):
+            raise OneCImportError("Реестр разбора не содержит все подтверждённые области плана.")
         if (
             len({row.source_row for row in row_ledger}) != len(row_ledger)
             or row_ledger != sorted(row_ledger, key=lambda row: row.source_row)
@@ -3381,13 +3538,9 @@ def parse_workbook(
             row.group_number: row.group_id
             for row in row_ledger if row.role == "group"
         }
-        if layout_type == "hierarchical_grouped":
-            if len(group_ledger) != group_count:
-                raise OneCImportError("Реестр строк не покрывает группы номенклатуры.")
-        else:
-            for row in row_ledger:
-                if row.role == "event":
-                    group_ledger.setdefault(row.group_number, row.group_id)
+        for row in row_ledger:
+            if row.role == "event":
+                group_ledger.setdefault(row.group_number, row.group_id)
         if len(group_ledger) != group_count:
             raise OneCImportError("Реестр строк не совпадает с числом групп snapshot.")
         for event in events:
@@ -3403,10 +3556,15 @@ def parse_workbook(
             for header_row_number in selected_header_roles
         ):
             raise OneCImportError("Реестр строк не содержит выбранные заголовки XLSX.")
-        interpretation_sha256 = compute_interpretation_sha256({
+        planned_layout_types = {section.layout_type for section in section_history}
+        result_layout_type = (
+            next(iter(planned_layout_types))
+            if len(planned_layout_types) == 1 else "mixed"
+        )
+        interpretation_payload = {
             "parser_version": PARSER_VERSION,
             "sheet_name": sheet_name,
-            "layout_type": layout_type,
+            "layout_type": result_layout_type,
             "header_row": header_row,
             "group_header_row": group_header_row,
             "event_header_row": event_header_row,
@@ -3435,7 +3593,22 @@ def parse_workbook(
                 for section in section_history
             ],
             "item_name_parse_strategy": item_name_parse_strategy,
-        })
+        }
+        if planned_sections is not None:
+            interpretation_payload.update({
+                "structure_plan_sha256": structure_plan_sha256,
+                "planned_regions": [
+                    {
+                        "region_id": section.plan_region_id,
+                        "section_id": section.section_id,
+                        "start_row": section.start_row,
+                        "layout_signature": section.signature,
+                    }
+                    for section in section_history
+                    if section.plan_region_id is not None
+                ],
+            })
+        interpretation_sha256 = compute_interpretation_sha256(interpretation_payload)
         row_ledger_sha256 = compute_row_ledger_sha256(
             row_ledger,
             source_sha256=file_sha256,
@@ -3447,14 +3620,18 @@ def parse_workbook(
             filename=Path(filename).name[:255], file_sha256=file_sha256, sheet_name=sheet_name,
             header_row=header_row, headers=headers,
             header_signature=(
-                hashlib.sha256(json.dumps([
+                hashlib.sha256(json.dumps(
+                    [section.signature for section in section_history], separators=(",", ":"),
+                ).encode()).hexdigest()
+                if result_layout_type == "mixed"
+                else hashlib.sha256(json.dumps([
                     group_header_signature or header_signature(group_headers),
                     event_header_signature or header_signature(headers),
                 ], separators=(",", ":")).encode()).hexdigest()
-                if layout_type == "hierarchical_grouped" and group_header_row != event_header_row
+                if result_layout_type == "hierarchical_grouped" and group_header_row != event_header_row
                 else header_signature(headers)
             ),
-            layout_type=layout_type, field_mapping=initial_event_mapping,
+            layout_type=result_layout_type, field_mapping=initial_event_mapping,
             group_header_row=group_header_row, event_header_row=event_header_row,
             group_headers=list(group_headers), group_field_mapping=initial_group_mapping,
             event_field_mapping=initial_event_mapping,

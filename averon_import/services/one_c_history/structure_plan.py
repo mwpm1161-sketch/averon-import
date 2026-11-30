@@ -1,0 +1,555 @@
+"""Bounded, offline interpretation plans for unfamiliar 1C workbooks.
+
+Plans are untrusted data. This module validates their shape and source-cell
+references, then produces inputs for the existing deterministic XLSX parser.
+It never creates offers, repository snapshots, or activation records.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+import hashlib
+import json
+import re
+from typing import Any
+
+from openpyxl.utils.cell import coordinate_to_tuple
+
+from averon_import.services.one_c_history.models import FIELD_NAMES
+from averon_import.services.one_c_history.xlsx_import import (
+    MAX_COLUMNS,
+    MAX_EXCEL_ROWS,
+    MAX_ROWS,
+    PARSER_VERSION,
+    OneCImportError,
+    _HEADER_ALIAS_FIELDS,
+    _explicit_total_label,
+    _has_event_context,
+    _has_numeric_purchase_value,
+    _parse_decimal,
+    _row_has_event_evidence,
+    _cell_value,
+    _header_key,
+    _open_workbook,
+    _section_header_kind,
+)
+
+
+PLAN_FORMAT_VERSION = "workbook_interpretation_plan_v2"
+PLAN_SCHEMA_VERSION = 2
+PLAN_MAX_BYTES = 256 * 1024
+PLAN_MAX_REGIONS = 16
+PLAN_MAX_HEADER_ROWS_PER_BAND = 8
+PLAN_MAX_COORDINATE_EVIDENCE = 1000
+PLAN_MAX_MERGED_RANGES = 4096
+PLAN_MAX_MERGED_HEADER_CELLS = 100_000
+PLAN_ROLE_RULES = (
+    "recognized_header_v1",
+    "deterministic_group_event_v1",
+    "explicit_total_v1",
+    "nested_group_marker_v1",
+    "repeated_header_v1",
+    "blank_row_v1",
+)
+GROUP_MAPPING_FIELDS = frozenset({
+    "item_code", "item_name", "unit", "article", "manufacturer", "characteristic",
+    "supplier_code", "supplier_inn", "vat_rate", "currency", "organization",
+})
+_REGION_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+_COORDINATE_RE = re.compile(r"^[A-Z]{1,3}[1-9][0-9]{0,6}$")
+_SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
+_CORE_FIELDS = ("quantity", "reported_unit_price_gross", "amount_gross")
+
+
+def _json_bytes(payload: object) -> bytes | None:
+    try:
+        return json.dumps(
+            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def interpretation_plan_sha256(payload: object) -> str | None:
+    encoded = _json_bytes(payload)
+    if encoded is None or len(encoded) > PLAN_MAX_BYTES:
+        return None
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _positive_int(value: object, maximum: int) -> bool:
+    return type(value) is int and 1 <= value <= maximum
+
+
+def _valid_row_band(value: object) -> bool:
+    return (
+        isinstance(value, list)
+        and 1 <= len(value) <= PLAN_MAX_HEADER_ROWS_PER_BAND
+        and all(_positive_int(row, MAX_EXCEL_ROWS) for row in value)
+        and value == sorted(set(value))
+        and value[-1] - value[0] + 1 == len(value)
+    )
+
+
+def validate_interpretation_plan_candidate(payload: object) -> bool:
+    """Validate only the untrusted v2 candidate shape, never a trust status."""
+    if not isinstance(payload, dict):
+        return False
+    encoded = _json_bytes(payload)
+    if encoded is None or len(encoded) > PLAN_MAX_BYTES:
+        return False
+    required = {
+        "format_version", "schema_version", "source_sha256", "parser_version",
+        "sheet_name", "scope", "role_rules", "regions",
+    }
+    if set(payload) != required:
+        return False
+    if payload.get("format_version") != PLAN_FORMAT_VERSION or payload.get("schema_version") != PLAN_SCHEMA_VERSION:
+        return False
+    if payload.get("parser_version") != PARSER_VERSION or type(payload.get("parser_version")) is not int:
+        return False
+    if not isinstance(payload.get("source_sha256"), str) or not _SHA256_RE.fullmatch(payload["source_sha256"]):
+        return False
+    sheet_name = payload.get("sheet_name")
+    if not isinstance(sheet_name, str) or not sheet_name.strip() or len(sheet_name) > 128:
+        return False
+    if payload.get("scope") != "selected_sheet_all_rows":
+        return False
+    rules = payload.get("role_rules")
+    if not isinstance(rules, list) or tuple(rules) != PLAN_ROLE_RULES:
+        return False
+    regions = payload.get("regions")
+    if not isinstance(regions, list) or not 1 <= len(regions) <= PLAN_MAX_REGIONS:
+        return False
+
+    seen_region_ids: set[str] = set()
+    previous_end_row = 0
+    evidence_count = 0
+    for region in regions:
+        if not isinstance(region, dict) or set(region) != {
+            "region_id", "start_row", "end_row", "start_column", "end_column", "layout_type",
+            "group_header_rows", "event_header_rows", "group_field_mappings", "event_field_mappings",
+        }:
+            return False
+        region_id = region.get("region_id")
+        if not isinstance(region_id, str) or not _REGION_ID_RE.fullmatch(region_id) or region_id in seen_region_ids:
+            return False
+        seen_region_ids.add(region_id)
+        start_row, end_row = region.get("start_row"), region.get("end_row")
+        start_column, end_column = region.get("start_column"), region.get("end_column")
+        if (
+            not _positive_int(start_row, MAX_EXCEL_ROWS)
+            or not _positive_int(end_row, MAX_EXCEL_ROWS)
+            or end_row < start_row
+            or (previous_end_row and start_row != previous_end_row + 1)
+            or not _positive_int(start_column, MAX_COLUMNS)
+            or not _positive_int(end_column, MAX_COLUMNS)
+            or end_column < start_column
+        ):
+            return False
+        previous_end_row = end_row
+        current_layout = region.get("layout_type")
+        if current_layout not in {"flat", "hierarchical_grouped"}:
+            return False
+
+        group_rows = region.get("group_header_rows")
+        event_rows = region.get("event_header_rows")
+        if not _valid_row_band(event_rows):
+            return False
+        if current_layout == "flat":
+            if group_rows != [] or region.get("group_field_mappings") != []:
+                return False
+        elif not _valid_row_band(group_rows):
+            return False
+        if current_layout == "hierarchical_grouped" and group_rows != event_rows:
+            if group_rows[-1] + 1 != event_rows[0]:
+                return False
+        if start_row != min(group_rows + event_rows if group_rows else event_rows):
+            return False
+        if end_row < max(event_rows):
+            return False
+
+        for map_name, allowed_fields in (
+            ("group_field_mappings", GROUP_MAPPING_FIELDS if current_layout == "hierarchical_grouped" else frozenset()),
+            ("event_field_mappings", frozenset(FIELD_NAMES)),
+        ):
+            mappings = region.get(map_name)
+            if not isinstance(mappings, list) or len(mappings) > len(FIELD_NAMES):
+                return False
+            seen_fields: set[str] = set()
+            seen_columns: set[int] = set()
+            for mapping in mappings:
+                if not isinstance(mapping, dict) or set(mapping) != {"field", "column_index", "evidence_cell_refs"}:
+                    return False
+                field, column = mapping.get("field"), mapping.get("column_index")
+                refs = mapping.get("evidence_cell_refs")
+                if (
+                    not isinstance(field, str) or field not in allowed_fields or field in seen_fields
+                    or not _positive_int(column, MAX_COLUMNS)
+                    or not start_column <= column <= end_column or column in seen_columns
+                    or not isinstance(refs, list) or not refs or len(refs) > PLAN_MAX_HEADER_ROWS_PER_BAND
+                    or any(not isinstance(ref, str) or not _COORDINATE_RE.fullmatch(ref) for ref in refs)
+                    or len(set(refs)) != len(refs)
+                ):
+                    return False
+                seen_fields.add(field)
+                seen_columns.add(column)
+                evidence_count += len(refs)
+                if evidence_count > PLAN_MAX_COORDINATE_EVIDENCE:
+                    return False
+            mapped_fields = seen_fields
+            if map_name == "event_field_mappings":
+                if not mapped_fields.intersection(_CORE_FIELDS):
+                    return False
+                if current_layout == "flat" and "item_name" not in mapped_fields:
+                    return False
+            elif current_layout == "hierarchical_grouped" and "item_name" not in mapped_fields:
+                return False
+    return True
+
+
+def _header_cell_value(
+    header_cells: dict[tuple[int, int], object],
+    merged_header_anchors: dict[tuple[int, int], tuple[int, int]],
+    row_number: int,
+    column_number: int,
+) -> object:
+    value = header_cells.get((row_number, column_number))
+    if value is not None:
+        return value
+    anchor = merged_header_anchors.get((row_number, column_number))
+    return header_cells.get(anchor) if anchor is not None else None
+
+
+def _header_vector(
+    header_cells: dict[tuple[int, int], object],
+    rows: list[int],
+    max_column: int,
+    merged_header_anchors: dict[tuple[int, int], tuple[int, int]],
+) -> list[str]:
+    result: list[str] = []
+    for column_number in range(1, max_column + 1):
+        fragments = []
+        for row_number in rows:
+            value = _cell_value(_header_cell_value(header_cells, merged_header_anchors, row_number, column_number))
+            if value:
+                text = str(value).strip()
+                if text and text not in fragments:
+                    fragments.append(text)
+        result.append(" ".join(fragments))
+    return result
+
+
+def _merged_parent_is_resolved(
+    header_cells: dict[tuple[int, int], object],
+    merged_header_anchors: dict[tuple[int, int], tuple[int, int]],
+    band_rows: list[int],
+    row_number: int,
+    column_number: int,
+    field: str,
+) -> bool:
+    """Treat a merged multi-column header as a label when its child is explicit."""
+    if (row_number, column_number) not in merged_header_anchors:
+        return False
+    return any(
+        child_row > row_number
+        and field in _HEADER_ALIAS_FIELDS.get(
+            _header_key(_header_cell_value(header_cells, merged_header_anchors, child_row, column_number)),
+            (),
+        )
+        for child_row in band_rows
+    )
+
+
+def _scan_plan_sheet_once(sheet, regions: list[dict[str, Any]], merged_ranges: list[tuple[int, int, int, int]]):
+    """Inventory the entire selected sheet in one forward read-only pass."""
+    max_column = sheet.max_column or 0
+    all_header_rows = {
+        row for region in regions for row in region["group_header_rows"] + region["event_header_rows"]
+    }
+    header_rows = sorted(all_header_rows)
+    anchor_cells_by_row: dict[int, set[int]] = {}
+    merged_header_anchors: dict[tuple[int, int], tuple[int, int]] = {}
+    expanded_merged_cells = 0
+    for min_column, min_row, max_column_for_merge, max_row in merged_ranges:
+        selected_rows = [row for row in header_rows if min_row <= row <= max_row]
+        if selected_rows:
+            anchor_cells_by_row.setdefault(min_row, set()).add(min_column)
+            for row_number in selected_rows:
+                for column_number in range(min_column, min(max_column_for_merge, max_column) + 1):
+                    expanded_merged_cells += 1
+                    if expanded_merged_cells > PLAN_MAX_MERGED_HEADER_CELLS:
+                        return {}, {}, ["merged_header_expansion_limit_exceeded"]
+                    coordinate = (row_number, column_number)
+                    anchor = (min_row, min_column)
+                    previous = merged_header_anchors.get(coordinate)
+                    if previous is not None and previous != anchor:
+                        return {}, {}, ["overlapping_merged_header_ranges"]
+                    merged_header_anchors[coordinate] = anchor
+    header_cells: dict[tuple[int, int], object] = {}
+    reasons: list[str] = []
+    review_reasons: list[str] = []
+    unassigned_counts: dict[int, int] = {}
+    region_index = 0
+    first_start = regions[0]["start_row"]
+    for row_number, cells in enumerate(
+        sheet.iter_rows(min_row=1, max_row=sheet.max_row, values_only=False), start=1,
+    ):
+        values = tuple(cell.value for cell in cells)
+        if row_number in all_header_rows:
+            for column, value in enumerate(values, start=1):
+                header_cells[(row_number, column)] = value
+        for anchor_column in anchor_cells_by_row.get(row_number, ()):
+            if anchor_column <= len(values):
+                header_cells[(row_number, anchor_column)] = values[anchor_column - 1]
+
+        if row_number < first_start:
+            meaningful = [value for value in values if _cell_value(value) is not None]
+            if len(meaningful) > 1 or any(
+                isinstance(value, (int, float, bool, date, datetime)) for value in meaningful
+            ):
+                reasons.append(f"uncovered significant source row {row_number} before first region")
+            elif meaningful:
+                review_reasons.append(f"unclassified_single_cell_preamble_row_{row_number}")
+            continue
+        while region_index + 1 < len(regions) and row_number > regions[region_index]["end_row"]:
+            region_index += 1
+        region = regions[region_index]
+        if row_number < region["start_row"] or row_number > region["end_row"]:
+            reasons.append(f"source row {row_number} is outside every planned region")
+            continue
+        header_rows = set(region["group_header_rows"] + region["event_header_rows"])
+        mapped_columns = {
+            mapping["column_index"]
+            for mapping in region["group_field_mappings"] + region["event_field_mappings"]
+        }
+        if row_number not in header_rows and any(_cell_value(value) is not None for value in values):
+            if _section_header_kind([str(_cell_value(value) or "") for value in values]) is not None:
+                reasons.append(f"unplanned section header at source row {row_number}")
+            group_mapping = _normalized_mapping(region["group_field_mappings"])
+            event_mapping = _normalized_mapping(region["event_field_mappings"])
+            if region["layout_type"] == "hierarchical_grouped":
+                event_like = (
+                    _row_has_event_evidence(values, group_mapping, event_mapping)
+                    or _has_numeric_purchase_value(values, event_mapping, group_mapping)
+                    or _has_event_context(values, group_mapping, event_mapping)
+                )
+            else:
+                event_like = True
+            total_mapping = group_mapping if region["layout_type"] == "hierarchical_grouped" else event_mapping
+            total_index = total_mapping.get("item_name")
+            is_explicit_total = (
+                total_index is not None and total_index < len(values)
+                and _explicit_total_label(values[total_index])
+            )
+            if event_like and not is_explicit_total:
+                for field in ("quantity", "reported_unit_price_gross", "amount_gross"):
+                    column = event_mapping.get(field)
+                    if column is None or column >= len(values):
+                        continue
+                    value = values[column]
+                    if _cell_value(value) is not None and _parse_decimal(value) is None:
+                        reasons.append(
+                            f"unresolved_text_in_numeric_field_at_row_{row_number}_column_{column + 1}"
+                        )
+            for column, value in enumerate(values, start=1):
+                if column not in mapped_columns and _cell_value(value) is not None:
+                    unassigned_counts[column] = unassigned_counts.get(column, 0) + 1
+        elif row_number in header_rows:
+            for column, value in enumerate(values, start=1):
+                if column not in mapped_columns and _cell_value(value) is not None:
+                    reasons.append(f"unmapped source header cell at {column}:{row_number}")
+    populated_unassigned = sorted(unassigned_counts)
+    if populated_unassigned:
+        reasons.append(
+            f"unmapped populated columns may hide source facts or a side-by-side table: {populated_unassigned}"
+        )
+    return header_cells, merged_header_anchors, sorted(set(reasons)), sorted(set(review_reasons))
+
+
+def _normalized_mapping(mappings: list[dict[str, Any]]) -> dict[str, int | None]:
+    result: dict[str, int | None] = {field: None for field in FIELD_NAMES}
+    for mapping in mappings:
+        result[mapping["field"]] = mapping["column_index"] - 1
+    return result
+
+
+def inspect_interpretation_plan(workbook_path, payload: object) -> dict[str, Any]:
+    """Bind a candidate to source cells and independently cover the selected sheet."""
+    if not validate_interpretation_plan_candidate(payload):
+        return {"status": "rejected", "reasons": ["invalid_or_overcomplex_interpretation_plan"], "snapshot_activation_allowed": False}
+    assert isinstance(payload, dict)
+    workbook, normalized = _open_workbook(workbook_path)
+    try:
+        sheet_name = payload["sheet_name"]
+        if sheet_name not in workbook.sheetnames:
+            return {"status": "rejected", "reasons": ["selected_sheet_not_in_source"], "snapshot_activation_allowed": False}
+        sheet = workbook[sheet_name]
+        if (sheet.max_column or 0) > MAX_COLUMNS:
+            return {"status": "rejected", "reasons": ["selected_sheet_exceeds_column_limit"], "snapshot_activation_allowed": False}
+        if sheet.max_row is None or sheet.max_row > MAX_EXCEL_ROWS or sheet.max_row > MAX_ROWS + PLAN_MAX_HEADER_ROWS_PER_BAND * 2 * PLAN_MAX_REGIONS:
+            return {"status": "rejected", "reasons": ["selected_sheet_exceeds_row_limit"], "snapshot_activation_allowed": False}
+        merge_bounds = list(getattr(workbook, "_averon_worksheet_merged_ranges", {}).get(sheet_name, ()))
+        if len(merge_bounds) > PLAN_MAX_MERGED_RANGES:
+            return {"status": "rejected", "reasons": ["merged_header_complexity_limit_exceeded"], "snapshot_activation_allowed": False}
+        regions = payload["regions"]
+        if regions[-1]["end_row"] != (sheet.max_row or 0):
+            return {"status": "rejected", "reasons": ["plan_does_not_cover_sheet_tail"], "snapshot_activation_allowed": False}
+        if regions[0]["start_column"] != 1 or regions[0]["end_column"] != (sheet.max_column or 0):
+            return {"status": "rejected", "reasons": ["plan_region_must_cover_full_sheet_width"], "snapshot_activation_allowed": False}
+        if any(
+            region["start_column"] != 1 or region["end_column"] != (sheet.max_column or 0)
+            for region in regions
+        ):
+            return {"status": "rejected", "reasons": ["partial_or_side_by_side_regions_are_not_supported"], "snapshot_activation_allowed": False}
+
+        errors: list[str] = []
+        review_reasons: set[str] = set()
+        header_cells, merged_header_anchors, scan_errors, scan_review_reasons = _scan_plan_sheet_once(
+            sheet, regions, merge_bounds,
+        )
+        errors.extend(scan_errors)
+        review_reasons.update(scan_review_reasons)
+        internal_sections: list[dict[str, object]] = []
+        for region_index, region in enumerate(regions):
+            group_rows = region["group_header_rows"]
+            event_rows = region["event_header_rows"]
+            header_rows = sorted(set(group_rows + event_rows))
+            if any(row < 1 or row > (sheet.max_row or 0) for row in header_rows):
+                errors.append(f"region {region['region_id']} header row is outside the selected sheet")
+                continue
+            group_headers = _header_vector(header_cells, group_rows, sheet.max_column or 0, merged_header_anchors) if group_rows else []
+            event_headers = _header_vector(header_cells, event_rows, sheet.max_column or 0, merged_header_anchors)
+            if not event_headers:
+                errors.append(f"region {region['region_id']} has no readable event header band")
+                continue
+            for role, mappings, band_rows in (
+                ("group", region["group_field_mappings"], group_rows),
+                ("event", region["event_field_mappings"], event_rows),
+            ):
+                band_headers = group_headers if role == "group" else event_headers
+                mapped_by_column = {mapping["column_index"]: mapping["field"] for mapping in mappings}
+                if group_rows and group_rows == event_rows:
+                    shared_mappings = region["group_field_mappings"] + region["event_field_mappings"]
+                    mapped_by_column = {mapping["column_index"]: mapping["field"] for mapping in shared_mappings}
+                for mapping in mappings:
+                    field = mapping["field"]
+                    column = mapping["column_index"]
+                    refs = mapping["evidence_cell_refs"]
+                    supported_ref = False
+                    for ref in refs:
+                        row_number, column_number = coordinate_to_tuple(ref)
+                        if row_number not in band_rows or row_number > MAX_EXCEL_ROWS or column_number > MAX_COLUMNS:
+                            errors.append(f"mapping evidence {ref} is outside region {region['region_id']} header rows")
+                            continue
+                        if column_number != column:
+                            anchor_matches = merged_header_anchors.get((row_number, column)) == (
+                                row_number, column_number,
+                            )
+                            if not anchor_matches:
+                                errors.append(f"mapping evidence {ref} does not support column {column}")
+                                continue
+                        source_value = _cell_value(
+                            _header_cell_value(header_cells, merged_header_anchors, row_number, column)
+                        )
+                        if source_value is None:
+                            errors.append(f"mapping evidence {ref} is empty in the original workbook")
+                            continue
+                        supported_ref = True
+                        normalized_header = _header_key(source_value)
+                        recognized_fields = _HEADER_ALIAS_FIELDS.get(normalized_header, ())
+                        if recognized_fields and field not in recognized_fields:
+                            errors.append(
+                                f"mapping conflict at {ref}: source header contradicts field {field}"
+                            )
+                    if not supported_ref:
+                        errors.append(f"mapping for {field} has no source-backed header evidence")
+                    if band_headers and column <= len(band_headers) and not band_headers[column - 1].strip():
+                        errors.append(f"mapping for {field} has no effective header text")
+                    for header_row in band_rows:
+                        header_value = _cell_value(
+                            _header_cell_value(header_cells, merged_header_anchors, header_row, column)
+                        )
+                        recognized_fields = _HEADER_ALIAS_FIELDS.get(_header_key(header_value), ())
+                        if (
+                            recognized_fields and field not in recognized_fields
+                            and not _merged_parent_is_resolved(
+                                header_cells, merged_header_anchors, band_rows,
+                                header_row, column, field,
+                            )
+                        ):
+                            errors.append(
+                                f"mapping conflict at column {column}, row {header_row}: source header contradicts field {field}"
+                            )
+                    if not any(
+                        _HEADER_ALIAS_FIELDS.get(
+                            _header_key(_header_cell_value(header_cells, merged_header_anchors, row, column))
+                        )
+                        for row in band_rows
+                    ):
+                        review_reasons.add(f"unknown_header_requires_confirmation:{region['region_id']}:{field}")
+
+                # Recognized headers that were not explicitly mapped cannot be silently discarded.
+                for column in range(1, (sheet.max_column or 0) + 1):
+                    for row_number in band_rows:
+                        value = _cell_value(
+                            _header_cell_value(header_cells, merged_header_anchors, row_number, column)
+                        )
+                        if value is None:
+                            continue
+                        recognized = _HEADER_ALIAS_FIELDS.get(_header_key(value), ())
+                        if recognized and column not in mapped_by_column:
+                            selected_duplicates = [
+                                field for field in recognized if field in mapped_by_column.values()
+                            ]
+                            if selected_duplicates:
+                                review_reasons.add(
+                                    f"duplicate_header_explicitly_resolved:{region['region_id']}:{','.join(sorted(selected_duplicates))}"
+                                )
+                            else:
+                                errors.append(
+                                    f"unmapped recognized header at column {column}, row {row_number} ({role})"
+                                )
+
+            internal_sections.append({
+                "region_id": region["region_id"],
+                "start_row": region["start_row"],
+                "end_row": region["end_row"],
+                "layout_type": region["layout_type"],
+                "group_header_rows": list(group_rows),
+                "event_header_rows": list(event_rows),
+                "group_headers": group_headers,
+                "event_headers": event_headers,
+                "group_field_mapping": _normalized_mapping(region["group_field_mappings"]),
+                "event_field_mapping": _normalized_mapping(region["event_field_mappings"]),
+            })
+
+        if errors:
+            return {
+                "status": "rejected", "reasons": sorted(set(errors)),
+                "source_sha256": payload["source_sha256"],
+                "plan_sha256": interpretation_plan_sha256(payload),
+                "snapshot_activation_allowed": False,
+            }
+        return {
+            "status": "candidate_verified_for_human_confirmation",
+            "reasons": sorted(review_reasons),
+            "source_sha256": payload["source_sha256"],
+            "plan_sha256": interpretation_plan_sha256(payload),
+            "schema_version": PLAN_SCHEMA_VERSION,
+            "parser_version": PARSER_VERSION,
+            "scope": "selected_sheet_only",
+            "sheet_name": sheet_name,
+            "regions": [
+                {"region_id": region["region_id"], "start_row": region["start_row"], "end_row": region["end_row"]}
+                for region in internal_sections
+            ],
+            "_parser_sections": internal_sections,
+            "human_confirmation_required": True,
+            "snapshot_activation_allowed": False,
+        }
+    finally:
+        workbook.close()
+        if normalized:
+            normalized.unlink(missing_ok=True)

@@ -13,6 +13,7 @@ from scripts.one_c_history_benchmark import (
     run_benchmark,
     validate_qwen_suggestion,
 )
+from scripts.one_c_history_structure_benchmark import run_structure_plan_benchmark
 from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
 
 
@@ -29,6 +30,8 @@ def test_offline_gold_benchmark_matches_events_ledger_and_sourcing_outcomes():
         "wrong_prices": 0,
         "unjustified_refusals": 0,
     }
+    assert report["total_case_count"] == 33
+    assert report["total_mismatch_count"] == 0
 
     manifest = json.loads(DEFAULT_MANIFEST.read_text(encoding="utf-8"))
     tags = {tag for case in manifest["cases"] for tag in case["tags"]}
@@ -44,6 +47,29 @@ def test_offline_gold_benchmark_matches_events_ledger_and_sourcing_outcomes():
         "document_line_conflicting_financials", "receipt_return_adjustment_cancellation", "foreign_and_missing_currency",
         "net_price_without_vat", "group_event_unit_currency_tax_conflicts",
     } <= {case["id"] for case in manifest["cases"]}
+
+
+def test_structure_plan_gold_covers_complex_success_and_adversarial_refusal():
+    report = run_structure_plan_benchmark()
+
+    assert report["case_count"] == report["passed_case_count"] == 21
+    assert report["mismatch_count"] == 0
+    assert report["metrics"] == {
+        "false_plan_acceptances": 0,
+        "lost_purchases": 0,
+        "wrong_prices_or_lineage": 0,
+        "unjustified_refusals": 0,
+        "snapshot_or_offer_leaks": 0,
+    }
+    cases = {item["case_id"]: item for item in report["results"]}
+    assert cases["merged_multilevel_headers"]["actual"]["events"][0]["event_source_cells"]["reported_unit_price_gross"] == "E3"
+    assert [event["source_row"] for event in cases["sequential_reordered_flat_sections"]["actual"]["events"]] == [2, 5]
+    assert cases["nested_groups_and_subtotal"]["actual"]["row_roles"]["total"] == 1
+    assert cases["payload_fakes_human_confirmation"]["actual"]["status"] == "rejected"
+    assert cases["group_event_vat_basis_conflict"]["actual"]["events"][0]["source_facts"]["tax_basis_status"] == "conflict"
+    assert cases["plan_mapping_changed_after_confirmation"]["actual"]["status"] == "rejected"
+    assert cases["context_not_inherited_across_sections"]["actual"]["status"] == "rejected"
+    assert cases["mixed_flat_grouped_sections"]["actual"]["layout_type"] == "mixed"
 
 
 def test_generated_gold_xlsx_bytes_are_reproducible():

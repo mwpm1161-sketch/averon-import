@@ -22,6 +22,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from averon_import.services.one_c_history.models import FIELD_NAMES
+from averon_import.services.one_c_history.structure_plan import (
+    PLAN_FORMAT_VERSION,
+    inspect_interpretation_plan,
+    interpretation_plan_sha256,
+    validate_interpretation_plan_candidate,
+)
 from averon_import.services.one_c_history.xlsx_import import (
     MAX_COLUMNS,
     MAX_EXCEL_COLUMNS,
@@ -411,25 +417,201 @@ def recheck_confirmed_mapping(
         }
 
 
+def inspect_workbook_interpretation_plan(workbook_path: Path, payload: object) -> dict[str, Any]:
+    """Verify a v2 candidate against pinned original bytes and selected-sheet evidence."""
+    if not validate_interpretation_plan_candidate(payload):
+        return {
+            "status": "rejected", "reasons": ["invalid_or_overcomplex_interpretation_plan"],
+            "snapshot_activation_allowed": False,
+        }
+    assert isinstance(payload, dict)
+    try:
+        with _verified_workbook_copy(Path(workbook_path), payload["source_sha256"]) as (pinned_path, source_bytes):
+            result = inspect_interpretation_plan(pinned_path, payload)
+            result.pop("_parser_sections", None)
+            result["source_sha256"] = hashlib.sha256(source_bytes).hexdigest()
+            result["snapshot_activation_allowed"] = False
+            return result
+    except OneCImportError as exc:
+        return {
+            "status": "rejected", "reasons": [str(exc)],
+            "snapshot_activation_allowed": False,
+        }
+
+
+def recheck_confirmed_interpretation_plan(
+    workbook_path: Path,
+    payload: object,
+    *,
+    confirmed_source_sha256: str,
+    confirmed_plan_sha256: str,
+) -> dict[str, Any]:
+    """Reparse a separately confirmed plan; this path is parse-only by construction.
+
+    Confirmation hashes are explicit call arguments, never payload fields. They bind
+    the operator's approval to the original source, full canonical plan, schema,
+    parser, and selected-sheet scope. This local workflow does not authenticate a
+    user identity and is not an activation authorization mechanism.
+    """
+    if not validate_interpretation_plan_candidate(payload):
+        return {
+            "status": "rejected", "reasons": ["invalid_or_overcomplex_interpretation_plan"],
+            "activation_performed": False, "snapshot_created": False, "offer_created": False,
+        }
+    assert isinstance(payload, dict)
+    plan_digest = interpretation_plan_sha256(payload)
+    if (
+        not isinstance(confirmed_source_sha256, str)
+        or not re.fullmatch(r"[a-f0-9]{64}", confirmed_source_sha256)
+        or confirmed_source_sha256 != payload["source_sha256"]
+        or not isinstance(confirmed_plan_sha256, str)
+        or not re.fullmatch(r"[a-f0-9]{64}", confirmed_plan_sha256)
+        or confirmed_plan_sha256 != plan_digest
+    ):
+        return {
+            "status": "rejected", "reasons": ["explicit_confirmation_binding_mismatch"],
+            "activation_performed": False, "snapshot_created": False, "offer_created": False,
+        }
+
+    try:
+        with _verified_workbook_copy(Path(workbook_path), confirmed_source_sha256) as (pinned_path, source_bytes):
+            inspection = inspect_interpretation_plan(pinned_path, payload)
+            if inspection["status"] != "candidate_verified_for_human_confirmation":
+                return {
+                    **inspection,
+                    "activation_performed": False, "snapshot_created": False, "offer_created": False,
+                }
+            sections = inspection.pop("_parser_sections")
+            initial = sections[0]
+            event_mapping = dict(initial["event_field_mapping"])
+            parsed = parse_workbook(
+                pinned_path,
+                filename=Path(workbook_path).name,
+                file_sha256=hashlib.sha256(source_bytes).hexdigest(),
+                sheet_name=payload["sheet_name"],
+                header_row=initial["event_header_rows"][-1],
+                headers=list(initial["event_headers"]),
+                layout_type=initial["layout_type"],
+                field_mapping=event_mapping,
+                item_name_parse_strategy="none",
+                group_header_row=(initial["group_header_rows"][-1] if initial["group_header_rows"] else None),
+                event_header_row=initial["event_header_rows"][-1],
+                group_headers=list(initial["group_headers"]),
+                group_field_mapping=dict(initial["group_field_mapping"]),
+                event_field_mapping=event_mapping,
+                structure_plan_sections=sections,
+                structure_plan_sha256=plan_digest,
+            )
+            ledger_by_group: dict[int, int] = {
+                row.group_number: row.source_row
+                for row in parsed.row_ledger
+                if row.role == "group" and row.group_number is not None
+            }
+            event_results: list[dict[str, Any]] = []
+            for event in parsed.events:
+                region = next(
+                    item for item in sections
+                    if item["start_row"] <= event.source_row <= item["end_row"]
+                )
+                source_cells = {
+                    field: f"{_excel_column_name(index + 1)}{event.source_row}"
+                    for field, index in region["event_field_mapping"].items()
+                    if index is not None
+                }
+                group_source_row = ledger_by_group.get(event.group_number or -1)
+                group_cells = {
+                    field: f"{_excel_column_name(index + 1)}{group_source_row}"
+                    for field, index in region["group_field_mapping"].items()
+                    if index is not None and group_source_row is not None
+                }
+                event_results.append({
+                    "source_row": event.source_row,
+                    "region_id": region["region_id"],
+                    "item_key": event.item_key,
+                    "item_code": event.item_code,
+                    "item_name": event.item_name,
+                    "raw_unit": event.raw_unit,
+                    "quantity": event.quantity,
+                    "reported_unit_price": event.reported_unit_price_gross,
+                    "effective_unit_price": event.effective_unit_price_gross,
+                    "amount": event.amount_gross,
+                    "price_usable": event.price_usable,
+                    "operation_kind": event.operation_kind,
+                    "operation_status": event.operation_status,
+                    "source_facts": event.source_facts,
+                    "event_source_cells": source_cells,
+                    "group_source_row": group_source_row,
+                    "group_source_cells": group_cells,
+                })
+            role_counts: dict[str, int] = {}
+            for row in parsed.row_ledger:
+                role_counts[row.role] = role_counts.get(row.role, 0) + 1
+            return {
+                "status": "verified_for_human_review",
+                "source_sha256": parsed.file_sha256,
+                "plan_sha256": plan_digest,
+                "schema_version": payload["schema_version"],
+                "parser_version": PARSER_VERSION,
+                "scope": "selected_sheet_only",
+                "sheet_name": parsed.sheet_name,
+                "layout_type": parsed.layout_type,
+                "events": event_results,
+                "event_source_rows": [event.source_row for event in parsed.events],
+                "row_count": len(parsed.row_ledger),
+                "row_roles": role_counts,
+                "row_ledger": [row.to_dict() for row in parsed.row_ledger],
+                "row_ledger_sha256": parsed.row_ledger_sha256,
+                "interpretation_sha256": parsed.row_ledger_interpretation_sha256,
+                "human_confirmation_required_before_external_use": True,
+                "activation_performed": False,
+                "snapshot_created": False,
+                "offer_created": False,
+                "snapshot_activation_allowed": False,
+            }
+    except OneCImportError as exc:
+        return {
+            "status": "rejected", "reasons": [str(exc)],
+            "activation_performed": False, "snapshot_created": False, "offer_created": False,
+            "snapshot_activation_allowed": False,
+        }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workbook", type=Path)
     parser.add_argument("suggestion", type=Path)
     parser.add_argument("--confirm", action="store_true", help="Confirm the suggestion for parse-only deterministic recheck")
     parser.add_argument("--layout-type", choices=("flat",), default="flat")
+    parser.add_argument("--confirm-source-sha", help="Explicitly confirm the original XLSX SHA-256 for a v2 plan")
+    parser.add_argument("--confirm-plan-sha", help="Explicitly confirm the full canonical v2 plan SHA-256")
     args = parser.parse_args(argv)
     try:
         suggestion = json.loads(args.suggestion.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         print(json.dumps({"status": "rejected", "reasons": [f"invalid_suggestion_file:{exc}"]}, ensure_ascii=False))
         return 2
-    result = (
-        recheck_confirmed_mapping(
-            args.workbook, suggestion, human_confirmed=args.confirm, layout_type=args.layout_type,
+    if suggestion.get("format_version") == PLAN_FORMAT_VERSION:
+        if args.confirm:
+            result = {
+                "status": "rejected", "reasons": ["v2_confirmation_uses_separate_source_and_plan_hashes"],
+                "activation_performed": False, "snapshot_created": False,
+            }
+        elif args.confirm_source_sha or args.confirm_plan_sha:
+            result = recheck_confirmed_interpretation_plan(
+                args.workbook, suggestion,
+                confirmed_source_sha256=args.confirm_source_sha or "",
+                confirmed_plan_sha256=args.confirm_plan_sha or "",
+            )
+        else:
+            result = inspect_workbook_interpretation_plan(args.workbook, suggestion)
+    else:
+        result = (
+            recheck_confirmed_mapping(
+                args.workbook, suggestion, human_confirmed=args.confirm, layout_type=args.layout_type,
+            )
+            if args.confirm
+            else inspect_qwen_suggestion(args.workbook, suggestion)
         )
-        if args.confirm
-        else inspect_qwen_suggestion(args.workbook, suggestion)
-    )
     print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
     return 0 if result.get("status") in {"candidate_verified_for_human_review", "verified_for_human_review", "human_review_required"} else 2
 

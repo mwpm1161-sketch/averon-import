@@ -46,3 +46,55 @@ Metrics count false positive `SAFE_MATCH` results, expected events absent from
 the imported snapshot, mismatched snapshot or offer prices, and expected safe
 matches that were refused by the current path. The case details retain the
 separate `REVIEW`, `NO_MATCH`, and import-refusal outcomes.
+
+## P4.3 structural-plan benchmark
+
+P4.3 adds `structure_plan_v2.json` alongside the unchanged 12-case legacy gold
+set. The combined runner reports 12 legacy import/sourcing cases plus 21
+structural-plan cases. Positive cases cover merged multi-row headers,
+independently mapped sequential sections, nested groups and subtotals, repeated
+headers, and human-confirmed unknown labels. Adversarial cases cover source and
+plan tampering, fake row roles, finance overrides, tax conflicts, uncovered
+purchases, overlaps, context inheritance, side tables, and complexity limits.
+Every structural-plan case uses temporary XLSX bytes and stays parse-only.
+
+## Workbook interpretation plan v2
+
+`workbook_interpretation_plan_v2.schema.json` describes an untrusted plan
+candidate. It binds source SHA, selected sheet and whole-selected-sheet scope,
+finite role rules, sequential full-width regions, header bands, field mappings,
+and coordinate evidence. The candidate cannot contain extracted financial
+values, row statuses, `human_confirmed`, or activation authority.
+
+Inspect a candidate against its original XLSX:
+
+```powershell
+python scripts/one_c_history_qwen_suggestion.py report.xlsx plan.json
+```
+
+Inspection returns canonical `plan_sha256` and source SHA. An operator supplies
+both separately for a deterministic parse-only recheck:
+
+```powershell
+python scripts/one_c_history_qwen_suggestion.py report.xlsx plan.json `
+  --confirm-source-sha <source-sha256> --confirm-plan-sha <plan-sha256>
+```
+
+The confirmation hashes bind approval to the original bytes, full canonical
+plan, schema/parser versions, and selected-sheet scope. The local offline
+command does not authenticate a user identity; it cannot authorize import. It
+creates no Offer, staging database, snapshot, sourcing projection, or
+activation record. Future application integration must enforce its own user
+authorization and continue through the existing service/repository lifecycle.
+
+The first implementation supports sequential full-width regions that share one
+layout family per region (`flat` or `hierarchical_grouped`), including mixed
+sequential regions. It refuses side-by-side regions because the current ledger
+keys one source row per sheet row and cannot safely represent multiple
+independent events on that row. It also refuses unaccounted populated columns, financial header
+conflicts, invalid numeric text in event columns, and incomplete selected-sheet
+coverage. A single-cell preamble that has no deterministic role remains
+`uncertain` in the ledger and is called out for human review. The result covers
+the chosen sheet only and does not claim that other workbook sheets contain no
+relevant data. The original P4.2 `qwen_suggestion_v1` and its flat-only
+`--confirm` contract remain available unchanged.

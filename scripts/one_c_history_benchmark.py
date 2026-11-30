@@ -53,6 +53,8 @@ def _workbook_bytes(case: dict[str, Any]) -> bytes:
             for column_number, value in enumerate(values, start=1):
                 if value is not None:
                     sheet.cell(row=row_number, column=column_number, value=value)
+        for merged_range in sheet_spec.get("merges", []):
+            sheet.merge_cells(merged_range)
     stream = io.BytesIO()
     workbook.save(stream)
     workbook.close()
@@ -404,6 +406,9 @@ def run_benchmark(manifest_path: Path = DEFAULT_MANIFEST) -> dict[str, Any]:
         for name, count in _case_metrics(case, actual).items():
             metrics[name] += count
         results.append({"case_id": case["id"], "tags": case.get("tags", []), "actual": actual, "mismatches": errors})
+    from scripts.one_c_history_structure_benchmark import run_structure_plan_benchmark
+
+    structure_plan_benchmark = run_structure_plan_benchmark()
     return {
         "benchmark_version": manifest["benchmark_version"],
         "base_parser_version": manifest["base_parser_version"],
@@ -413,6 +418,9 @@ def run_benchmark(manifest_path: Path = DEFAULT_MANIFEST) -> dict[str, Any]:
         "mismatch_count": mismatches,
         "metrics": metrics,
         "results": results,
+        "structure_plan_benchmark": structure_plan_benchmark,
+        "total_case_count": len(cases) + structure_plan_benchmark["case_count"],
+        "total_mismatch_count": mismatches + structure_plan_benchmark["mismatch_count"],
     }
 
 
@@ -423,7 +431,7 @@ def main() -> int:
     args = parser.parse_args()
     report = run_benchmark(args.manifest)
     print(json.dumps(report, ensure_ascii=False, indent=None if args.compact else 2, sort_keys=True))
-    return 0 if report["mismatch_count"] == 0 else 1
+    return 0 if report["total_mismatch_count"] == 0 else 1
 
 
 if __name__ == "__main__":
