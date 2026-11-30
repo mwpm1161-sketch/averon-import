@@ -80,7 +80,12 @@ from averon_import.services.one_c_history import (
     OneCHistoryImportService,
     OneCHistoryRepository,
 )
-from averon_import.services.one_c_history.models import ImportMappingRequest, PreviewMappingRequest
+from averon_import.services.one_c_history.models import (
+    ImportMappingRequest,
+    PreviewMappingRequest,
+    StructurePlanCandidateRequest,
+    StructurePlanConfirmationRequest,
+)
 from averon_import.services.one_c_history.xlsx_import import OneCImportError
 from averon_import.services.manual_tenders import (
     TenderActivityConflict,
@@ -768,6 +773,44 @@ async def inspect_one_c_history_sheet(
         raise _one_c_history_http_error(exc) from exc
 
 
+@app.post("/api/admin/one-c-history/previews/{preview_id}/structure-plan", dependencies=[Depends(require_admin)])
+@app.post("/api/one-c-history/previews/{preview_id}/structure-plan")
+async def inspect_one_c_history_structure_plan(
+    preview_id: str,
+    request: StructurePlanCandidateRequest,
+    user: CurrentUser = Depends(require_one_c_history_import),
+):
+    try:
+        return await one_c_history_service.inspect_structure_plan_candidate(
+            preview_id,
+            request,
+            owner_key=_one_c_history_owner_key(user),
+            actor=_one_c_history_actor(user),
+            can_import_history=user.capabilities["one_c_history_import"],
+        )
+    except Exception as exc:
+        raise _one_c_history_http_error(exc) from exc
+
+
+@app.post("/api/admin/one-c-history/previews/{preview_id}/structure-plan/confirm", dependencies=[Depends(require_admin)])
+@app.post("/api/one-c-history/previews/{preview_id}/structure-plan/confirm")
+async def confirm_one_c_history_structure_plan(
+    preview_id: str,
+    request: StructurePlanConfirmationRequest,
+    user: CurrentUser = Depends(require_one_c_history_import),
+):
+    try:
+        return await one_c_history_service.confirm_structure_plan(
+            preview_id,
+            request,
+            owner_key=_one_c_history_owner_key(user),
+            actor=_one_c_history_actor(user),
+            can_import_history=user.capabilities["one_c_history_import"],
+        )
+    except Exception as exc:
+        raise _one_c_history_http_error(exc) from exc
+
+
 @app.post("/api/admin/one-c-history/imports", dependencies=[Depends(require_admin)])
 @app.post("/api/one-c-history/imports")
 async def confirm_one_c_history_import(
@@ -780,6 +823,7 @@ async def confirm_one_c_history_import(
             owner_key=_one_c_history_owner_key(user),
             actor=_one_c_history_actor(user),
             can_manage_profiles=user.capabilities["settings"],
+            can_import_history=user.capabilities["one_c_history_import"],
         )
     except Exception as exc:
         raise _one_c_history_http_error(exc) from exc

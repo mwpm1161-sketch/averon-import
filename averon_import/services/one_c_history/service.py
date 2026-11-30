@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -17,6 +19,9 @@ from averon_import.services.one_c_history.models import (
     ImportMappingRequest,
     ImportProfile,
     PreviewMappingRequest,
+    StructurePlanCandidateRequest,
+    StructurePlanConfirmationRequest,
+    utc_now,
 )
 from averon_import.services.one_c_history.repository import OneCHistoryRepository
 from averon_import.services.one_c_history.activity import OneCHistoryActivityConflict, OneCHistoryActivityRegistry
@@ -32,6 +37,13 @@ from averon_import.services.one_c_history.xlsx_import import (
     header_signature,
     inspect_sheet_mapping,
     parse_workbook,
+)
+from averon_import.services.one_c_history.structure_plan import (
+    PLAN_SCHEMA_VERSION,
+    PLAN_VALIDATOR_REVISION,
+    inspect_interpretation_plan_source,
+    interpretation_plan_sha256,
+    reparse_confirmed_interpretation_plan,
 )
 
 
@@ -68,16 +80,40 @@ class _PendingPreview:
         self.file_sha256 = file_sha256
         self.file_size_bytes = file_size_bytes
         self.detected = detected
+        self.base_detected = deepcopy(detected)
         self.profile_id = profile_id
         self.profile_revision = profile_revision
         self.profile_mapping_key = profile_mapping_key
         self.expires_at = expires_at
         self.created_at = time.monotonic()
         self.mapping_required = mapping_required
+        self.base_mapping_required = mapping_required
         self.owner_key = owner_key
         self.profile_selection_required = profile_selection_required
+        self.structure_plan_required = False
+        self.structure_plan_candidate: dict | None = None
+        self.structure_plan_sha256: str | None = None
+        self.structure_confirmation: _TrustedStructureConfirmation | None = None
         self.analysis_key: str | None = None
         self.analysis_lock = threading.Lock()
+
+
+@dataclass(frozen=True, slots=True)
+class _TrustedStructureConfirmation:
+    operation_id: str
+    actor_identity: str
+    actor_user_id: str | None
+    actor_username: str
+    actor_role: str
+    source_sha256: str
+    plan_sha256: str
+    schema_version: int
+    parser_version: int
+    validator_revision: int
+    sheet_name: str
+    scope: str
+    capability: str
+    confirmed_at: str
 
 
 class OneCHistoryImportService:
@@ -272,6 +308,7 @@ class OneCHistoryImportService:
             ) or (detected.get("warehouse_header_ambiguous") and event_mapping.get("warehouse") is None) or (
                 has_ambiguous_headers and not trusted_ambiguous_profile
             )
+            structure_plan_required = not any(event_mapping.values()) and profile_to_apply is None
             parsed = None
             if not mapping_required:
                 parsed = await asyncio.to_thread(
@@ -314,6 +351,7 @@ class OneCHistoryImportService:
                     profile_selection_required=profile_selection_required,
                 )
                 record = self._pending[preview_id]
+                record.structure_plan_required = structure_plan_required
                 retained = True
             if parsed is not None:
                 record.analysis_key = self._analysis_key(detected)
@@ -350,6 +388,7 @@ class OneCHistoryImportService:
             "item_name_parse_strategy": detected["item_name_parse_strategy"],
             "ambiguous_header_fields": detected.get("ambiguous_header_fields", {}),
             "warehouse_header_ambiguous": bool(detected.get("warehouse_header_ambiguous")),
+            "structure_plan_sha256": detected.get("structure_plan_sha256"),
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -391,6 +430,8 @@ class OneCHistoryImportService:
             "group_header_signature": detected.get("group_header_signature") if layout_type == "hierarchical_grouped" else None,
             "event_header_signature": detected.get("event_header_signature") or detected.get("header_signature"),
             "parser_version": PARSER_VERSION,
+            "structure_plan_sha256": detected.get("structure_plan_sha256"),
+            "structure_scope": detected.get("structure_scope"),
         }
         if events is not None:
             warehouse_rows = [
@@ -456,6 +497,8 @@ class OneCHistoryImportService:
                 "event_field_mapping": detected.get("event_field_mapping", detected["field_mapping"]),
                 "ambiguous_header_fields": detected.get("ambiguous_header_fields", {"group": {}, "event": {}}),
                 "warehouse_header_ambiguous": bool(detected.get("warehouse_header_ambiguous")),
+                "structure_plan_required": record.structure_plan_required,
+                "structure_plan_confirmed": record.structure_confirmation is not None,
                 "item_name_parse_strategy": detected["item_name_parse_strategy"],
                 "mapping_profile_id": record.profile_id,
                 "profile_mapping_required": record.mapping_required,
@@ -504,6 +547,228 @@ class OneCHistoryImportService:
             if acquired:
                 record.analysis_lock.release()
 
+    @staticmethod
+    def _authorized_actor(
+        owner_key: str | None,
+        actor: dict[str, str | None] | None,
+        can_import_history: bool,
+    ) -> tuple[str, str | None, str, str]:
+        if can_import_history is not True or not owner_key or not isinstance(actor, dict):
+            raise PermissionError("Недостаточно прав для подтверждения структуры импорта 1С.")
+        user_id = str(actor.get("user_id") or "")[:128] or None
+        username = str(actor.get("username") or "")[:128]
+        role = str(actor.get("role") or "")[:20]
+        if role not in {"admin", "user"} or (not user_id and not username):
+            raise PermissionError("Не удалось установить авторизованного пользователя импорта 1С.")
+        identity = f"id:{user_id}" if user_id else f"username:{username.casefold()}"
+        return identity, user_id, username, role
+
+    @staticmethod
+    def _detected_from_structure_plan(
+        record: _PendingPreview, payload: dict, inspection: dict,
+    ) -> dict:
+        first = inspection["_parser_sections"][0]
+        group_rows = list(first["group_header_rows"])
+        event_rows = list(first["event_header_rows"])
+        group_headers = list(first["group_headers"])
+        event_headers = list(first["event_headers"])
+        event_mapping = dict(first["event_field_mapping"])
+        group_mapping = dict(first["group_field_mapping"])
+        group_signature = header_signature(group_headers) if group_rows else None
+        event_signature = header_signature(event_headers)
+        combined_signature = (
+            hashlib.sha256(json.dumps(
+                [group_signature, event_signature], separators=(",", ":"),
+            ).encode()).hexdigest()
+            if group_rows and group_rows[-1] != event_rows[-1]
+            else event_signature
+        )
+        detected = deepcopy(record.base_detected)
+        detected.update({
+            "sheet_name": payload["sheet_name"],
+            "header_row": event_rows[-1],
+            "group_header_row": group_rows[-1] if group_rows else None,
+            "event_header_row": event_rows[-1],
+            "headers": event_headers,
+            "group_headers": group_headers,
+            "layout_type": first["layout_type"],
+            "field_mapping": event_mapping,
+            "group_field_mapping": group_mapping,
+            "event_field_mapping": event_mapping,
+            "group_header_signature": group_signature,
+            "event_header_signature": event_signature,
+            "header_signature": combined_signature,
+            "ambiguous_header_fields": {"group": {}, "event": {}},
+            "item_name_parse_strategy": "none",
+            "warehouse_header_ambiguous": False,
+            "structure_plan_sha256": inspection["plan_sha256"],
+            "structure_scope": payload["scope"],
+            "structure_plan_schema_version": payload["schema_version"],
+            "structure_plan_validator_revision": PLAN_VALIDATOR_REVISION,
+        })
+        return detected
+
+    async def inspect_structure_plan_candidate(
+        self,
+        preview_id: str,
+        request: StructurePlanCandidateRequest,
+        *,
+        owner_key: str | None,
+        actor: dict[str, str | None] | None,
+        can_import_history: bool,
+    ) -> dict:
+        self._authorized_actor(owner_key, actor, can_import_history)
+        pending = self._get_preview(preview_id, owner_key)
+        try:
+            # Any replacement candidate invalidates a previous confirmation before validation.
+            pending.structure_plan_candidate = None
+            pending.structure_plan_sha256 = None
+            pending.structure_confirmation = None
+            pending.structure_plan_required = True
+            pending.detected = deepcopy(pending.base_detected)
+            pending.mapping_required = pending.base_mapping_required
+            pending.analysis_key = None
+            candidate = request.candidate
+            result = await asyncio.to_thread(
+                inspect_interpretation_plan_source,
+                pending.path,
+                candidate,
+                expected_source_sha256=pending.file_sha256,
+            )
+            result.pop("_parser_sections", None)
+            if result.get("status") != "candidate_verified_for_human_confirmation":
+                return result
+            plan_digest = interpretation_plan_sha256(candidate)
+            if plan_digest is None:
+                return {
+                    "status": "rejected", "reasons": ["invalid_or_overcomplex_interpretation_plan"],
+                    "snapshot_activation_allowed": False,
+                }
+            pending.structure_plan_candidate = deepcopy(candidate)
+            pending.structure_plan_sha256 = plan_digest
+            self._extend_preview_ttl(preview_id, pending)
+            full_workbook_scope = (
+                pending.base_detected.get("sheet_names") == [candidate.get("sheet_name")]
+            )
+            return {
+                **result,
+                "preview_id": preview_id,
+                "plan_sha256": plan_digest,
+                "operation_id": preview_id,
+                "full_workbook_scope_available": full_workbook_scope,
+                "human_confirmation_required": True,
+                "snapshot_activation_allowed": False,
+            }
+        finally:
+            pending.analysis_lock.release()
+
+    async def confirm_structure_plan(
+        self,
+        preview_id: str,
+        request: StructurePlanConfirmationRequest,
+        *,
+        owner_key: str | None,
+        actor: dict[str, str | None] | None,
+        can_import_history: bool,
+    ) -> dict:
+        actor_identity, actor_user_id, actor_username, actor_role = self._authorized_actor(
+            owner_key, actor, can_import_history,
+        )
+        if request.confirmed is not True:
+            raise OneCImportError("Требуется отдельное подтверждение структурной интерпретации.")
+        pending = self._get_preview(preview_id, owner_key)
+        try:
+            plan = pending.structure_plan_candidate
+            plan_sha256 = pending.structure_plan_sha256
+            if (
+                plan is None or plan_sha256 is None
+                or request.source_sha256 != pending.file_sha256
+                or request.plan_sha256 != plan_sha256
+                or plan.get("source_sha256") != pending.file_sha256
+                or interpretation_plan_sha256(plan) != plan_sha256
+            ):
+                raise OneCImportError("Подтверждение не совпадает с текущим файлом и планом предпросмотра.")
+            sheet_names = pending.base_detected.get("sheet_names")
+            if sheet_names != [plan.get("sheet_name")]:
+                raise OneCImportError(
+                    "Активация плана заблокирована: проверен только выбранный лист, а полнота всей книги не доказана."
+                )
+            inspection, parsed = await asyncio.to_thread(
+                reparse_confirmed_interpretation_plan,
+                pending.path,
+                plan,
+                expected_source_sha256=request.source_sha256,
+                expected_plan_sha256=request.plan_sha256,
+                filename=pending.filename,
+            )
+            if inspection.get("status") != "candidate_verified_for_human_confirmation" or parsed is None:
+                reasons = inspection.get("reasons") or ["Повторная проверка плана не пройдена."]
+                raise OneCImportError(" ".join(str(reason) for reason in reasons))
+            confirmation = _TrustedStructureConfirmation(
+                operation_id=preview_id,
+                actor_identity=actor_identity,
+                actor_user_id=actor_user_id,
+                actor_username=actor_username,
+                actor_role=actor_role,
+                source_sha256=request.source_sha256,
+                plan_sha256=request.plan_sha256,
+                schema_version=plan["schema_version"],
+                parser_version=plan["parser_version"],
+                validator_revision=PLAN_VALIDATOR_REVISION,
+                sheet_name=plan["sheet_name"],
+                scope=plan["scope"],
+                capability="one_c_history_import",
+                confirmed_at=utc_now(),
+            )
+            self.repository.record_attempt(
+                "structure_confirmed", file_sha256=pending.file_sha256, actor=actor,
+            )
+            pending.structure_confirmation = confirmation
+            pending.detected = self._detected_from_structure_plan(pending, plan, inspection)
+            pending.mapping_required = False
+            pending.profile_selection_required = False
+            pending.profile_id = None
+            pending.profile_revision = None
+            pending.profile_mapping_key = None
+            pending.analysis_key = self._analysis_key(pending.detected)
+            self._extend_preview_ttl(preview_id, pending)
+            role_counts: dict[str, int] = {}
+            for row in parsed.row_ledger:
+                role_counts[row.role] = role_counts.get(row.role, 0) + 1
+            return {
+                "status": "structure_confirmed_for_import_review",
+                "operation_id": preview_id,
+                "source_sha256": confirmation.source_sha256,
+                "plan_sha256": confirmation.plan_sha256,
+                "schema_version": confirmation.schema_version,
+                "parser_version": confirmation.parser_version,
+                "plan_validator_revision": confirmation.validator_revision,
+                "sheet_name": confirmation.sheet_name,
+                "scope": confirmation.scope,
+                "row_count": len(parsed.row_ledger),
+                "row_roles": role_counts,
+                "event_count": len(parsed.events),
+                "row_ledger_sha256": parsed.row_ledger_sha256,
+                "import_request": {
+                    "preview_id": preview_id,
+                    "sheet_name": pending.detected["sheet_name"],
+                    "header_row": pending.detected["header_row"],
+                    "group_header_row": pending.detected.get("group_header_row"),
+                    "event_header_row": pending.detected["event_header_row"],
+                    "layout_type": pending.detected["layout_type"],
+                    "field_mapping": pending.detected["field_mapping"],
+                    "group_field_mapping": pending.detected["group_field_mapping"],
+                    "event_field_mapping": pending.detected["event_field_mapping"],
+                    "item_name_parse_strategy": pending.detected["item_name_parse_strategy"],
+                    "structure_source_sha256": confirmation.source_sha256,
+                    "structure_plan_sha256": confirmation.plan_sha256,
+                },
+                "preview": self._preview_payload(pending, parsed),
+                "snapshot_activation_allowed": False,
+            }
+        finally:
+            pending.analysis_lock.release()
+
     async def analyze_preview(self, preview_id: str, request: PreviewMappingRequest, *, owner_key: str | None = None) -> dict:
         with self._lock:
             self._prune_previews()
@@ -512,6 +777,10 @@ class OneCHistoryImportService:
             raise OneCImportError("Предпросмотр истёк или уже использован. Загрузите файл повторно.")
         acquired = await asyncio.to_thread(record.analysis_lock.acquire)
         try:
+            if record.structure_plan_candidate is not None or record.structure_confirmation is not None:
+                raise OneCImportError(
+                    "План интерпретации уже передан на проверку. Для изменения структуры начните предпросмотр заново."
+                )
             structure = await asyncio.to_thread(
                 inspect_sheet_mapping,
                 record.path,
@@ -603,6 +872,7 @@ class OneCHistoryImportService:
             record.detected = detected
             record.mapping_required = False
             record.profile_selection_required = False
+            record.structure_plan_required = False
             record.analysis_key = self._analysis_key(detected)
             return self._preview_payload(record, parsed)
         finally:
@@ -635,6 +905,7 @@ class OneCHistoryImportService:
         owner_key: str | None = None,
         actor: dict[str, str | None] | None = None,
         can_manage_profiles: bool = True,
+        can_import_history: bool = False,
     ) -> dict:
         if request.save_profile and not can_manage_profiles:
             raise PermissionError("Недостаточно прав для сохранения профиля импорта.")
@@ -662,6 +933,32 @@ class OneCHistoryImportService:
         post_commit_warnings: list[str] = []
         try:
             detected = pending.detected
+            structure_confirmation = pending.structure_confirmation
+            if pending.structure_plan_required:
+                if structure_confirmation is None or pending.structure_plan_candidate is None:
+                    raise OneCImportError("Сначала требуется проверить и подтвердить план структурной интерпретации.")
+                actor_identity, _actor_user_id, _actor_username, actor_role = self._authorized_actor(
+                    owner_key, actor, can_import_history,
+                )
+                if (
+                    actor_identity != structure_confirmation.actor_identity
+                    or actor_role != structure_confirmation.actor_role
+                    or structure_confirmation.operation_id != request.preview_id
+                    or structure_confirmation.source_sha256 != pending.file_sha256
+                    or request.structure_source_sha256 != structure_confirmation.source_sha256
+                    or request.structure_plan_sha256 != structure_confirmation.plan_sha256
+                    or structure_confirmation.schema_version != PLAN_SCHEMA_VERSION
+                    or structure_confirmation.parser_version != PARSER_VERSION
+                    or structure_confirmation.validator_revision != PLAN_VALIDATOR_REVISION
+                    or structure_confirmation.scope != "selected_sheet_all_rows"
+                    or request.save_profile
+                    or request.profile_id is not None
+                ):
+                    raise OneCImportError("Авторизованное подтверждение структуры устарело или не совпадает с импортом.")
+                if pending.base_detected.get("sheet_names") != [structure_confirmation.sheet_name]:
+                    raise OneCImportError("Нельзя заменить историю импортом только одного листа многолистовой книги.")
+            elif request.structure_source_sha256 is not None or request.structure_plan_sha256 is not None:
+                raise OneCImportError("Подтверждение структуры не найдено для этого предпросмотра.")
             legacy_mapping = {field: request.field_mapping.get(field) for field in FIELD_NAMES}
             has_role_mappings = bool(request.group_field_mapping or request.event_field_mapping)
             if has_role_mappings:
@@ -751,24 +1048,42 @@ class OneCHistoryImportService:
                 profile_revision = profile.revision
 
             parsed: ParsedWorkbook = await asyncio.to_thread(
-                parse_workbook,
+                reparse_confirmed_interpretation_plan,
                 pending.path,
+                pending.structure_plan_candidate,
+                expected_source_sha256=structure_confirmation.source_sha256,
+                expected_plan_sha256=structure_confirmation.plan_sha256,
                 filename=pending.filename,
-                file_sha256=file_sha256,
-                sheet_name=detected["sheet_name"],
-                header_row=event_row or detected["header_row"],
-                headers=detected["headers"],
-                layout_type=request.layout_type,
-                field_mapping=mapping,
-                item_name_parse_strategy=request.item_name_parse_strategy,
-                group_header_row=group_row,
-                event_header_row=event_row,
-                group_headers=detected.get("group_headers", []),
-                group_field_mapping=group_mapping,
-                event_field_mapping=event_mapping,
-                group_header_signature=detected.get("group_header_signature"),
-                event_header_signature=detected.get("event_header_signature"),
+            ) if structure_confirmation is not None else (
+                await asyncio.to_thread(
+                    parse_workbook,
+                    pending.path,
+                    filename=pending.filename,
+                    file_sha256=file_sha256,
+                    sheet_name=detected["sheet_name"],
+                    header_row=event_row or detected["header_row"],
+                    headers=detected["headers"],
+                    layout_type=request.layout_type,
+                    field_mapping=mapping,
+                    item_name_parse_strategy=request.item_name_parse_strategy,
+                    group_header_row=group_row,
+                    event_header_row=event_row,
+                    group_headers=detected.get("group_headers", []),
+                    group_field_mapping=group_mapping,
+                    event_field_mapping=event_mapping,
+                    group_header_signature=detected.get("group_header_signature"),
+                    event_header_signature=detected.get("event_header_signature"),
+                )
             )
+            if structure_confirmation is not None:
+                plan_inspection, structured_parsed = parsed
+                if (
+                    plan_inspection.get("status") != "candidate_verified_for_human_confirmation"
+                    or structured_parsed is None
+                ):
+                    reasons = plan_inspection.get("reasons") or ["План структуры не прошёл повторную проверку."]
+                    raise OneCImportError(" ".join(str(reason) for reason in reasons))
+                parsed = structured_parsed
             semantic_import_fingerprint = self._semantic_import_fingerprint(requested_config, parsed.events)
             active = self.repository.active_metadata()
             if (
@@ -813,6 +1128,26 @@ class OneCHistoryImportService:
                     "header_signature": detected["header_signature"],
                     "parser_version": PARSER_VERSION,
                 }
+                if structure_confirmation is not None:
+                    provenance_body["structure_plan_confirmation"] = {
+                        "format_version": pending.structure_plan_candidate["format_version"],
+                        "plan": pending.structure_plan_candidate,
+                        "operation_id": structure_confirmation.operation_id,
+                        "authorized_subject": {
+                            "user_id": structure_confirmation.actor_user_id,
+                            "username": structure_confirmation.actor_username,
+                            "role": structure_confirmation.actor_role,
+                        },
+                        "permission": structure_confirmation.capability,
+                        "confirmed_at": structure_confirmation.confirmed_at,
+                        "source_sha256": structure_confirmation.source_sha256,
+                        "plan_sha256": structure_confirmation.plan_sha256,
+                        "schema_version": structure_confirmation.schema_version,
+                        "parser_version": structure_confirmation.parser_version,
+                        "validator_revision": structure_confirmation.validator_revision,
+                        "sheet_name": structure_confirmation.sheet_name,
+                        "scope": structure_confirmation.scope,
+                    }
                 provenance = {
                     **provenance_body,
                     "fingerprint": hashlib.sha256(json.dumps(

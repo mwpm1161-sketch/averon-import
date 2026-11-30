@@ -186,7 +186,7 @@ class OneCHistoryRepository:
             }
             if actor and status in {
                 "succeeded", "succeeded_with_warning", "already_active", "failed",
-                "ONE_C_HISTORY_IN_USE", "ONE_C_HISTORY_UPDATE_IN_PROGRESS",
+                "ONE_C_HISTORY_IN_USE", "ONE_C_HISTORY_UPDATE_IN_PROGRESS", "structure_confirmed",
             }:
                 recent = payload.get("recent_audit")
                 if not isinstance(recent, list):

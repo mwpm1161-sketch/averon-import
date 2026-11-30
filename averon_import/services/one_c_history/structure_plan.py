@@ -7,11 +7,14 @@ It never creates offers, repository snapshots, or activation records.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import date, datetime
 import hashlib
 import json
 import re
-from typing import Any
+import tempfile
+from pathlib import Path
+from typing import Any, Iterator
 
 from openpyxl.utils.cell import coordinate_to_tuple
 
@@ -21,8 +24,10 @@ from averon_import.services.one_c_history.xlsx_import import (
     MAX_COLUMNS,
     MAX_EXCEL_ROWS,
     MAX_ROWS,
+    MAX_UPLOAD_BYTES,
     PARSER_VERSION,
     OneCImportError,
+    ParsedWorkbook,
     _HEADER_ALIAS_FIELDS,
     _explicit_total_label,
     _has_event_context,
@@ -35,6 +40,7 @@ from averon_import.services.one_c_history.xlsx_import import (
     _header_key,
     _open_workbook,
     _operation_kind_from_document,
+    parse_workbook,
     _section_header_kind,
     _tax_header_basis,
 )
@@ -650,3 +656,113 @@ def inspect_interpretation_plan(workbook_path, payload: object) -> dict[str, Any
         workbook.close()
         if normalized:
             normalized.unlink(missing_ok=True)
+
+
+@contextmanager
+def _verified_plan_source_copy(workbook_path: Path, expected_source_sha256: str) -> Iterator[tuple[Path, bytes]]:
+    """Pin plan validation and parsing to the exact bounded uploaded bytes."""
+    if not isinstance(expected_source_sha256, str) or not _SHA256_RE.fullmatch(expected_source_sha256):
+        raise OneCImportError("SHA-256 исходной книги не задан или имеет неверный формат.")
+    try:
+        with Path(workbook_path).open("rb") as source:
+            source_bytes = source.read(MAX_UPLOAD_BYTES + 1)
+    except OSError as exc:
+        raise OneCImportError("Не удалось прочитать исходную книгу XLSX.") from exc
+    if len(source_bytes) > MAX_UPLOAD_BYTES or not source_bytes:
+        raise OneCImportError("Размер или содержимое исходной книги XLSX недопустимы.")
+    if hashlib.sha256(source_bytes).hexdigest() != expected_source_sha256:
+        raise OneCImportError("SHA-256 исходной книги не совпадает с предпросмотром.")
+    with tempfile.TemporaryDirectory(prefix="averon-onec-structure-plan-") as directory:
+        pinned_path = Path(directory) / "source.xlsx"
+        pinned_path.write_bytes(source_bytes)
+        yield pinned_path, source_bytes
+
+
+def inspect_interpretation_plan_source(
+    workbook_path: Path, payload: object, *, expected_source_sha256: str,
+) -> dict[str, Any]:
+    """Inspect an untrusted plan against a pinned source without parsing or activation."""
+    if not validate_interpretation_plan_candidate(payload):
+        return {
+            "status": "rejected", "reasons": ["invalid_or_overcomplex_interpretation_plan"],
+            "snapshot_activation_allowed": False,
+        }
+    assert isinstance(payload, dict)
+    if payload["source_sha256"] != expected_source_sha256:
+        return {
+            "status": "rejected", "reasons": ["source_sha256_does_not_match_preview"],
+            "snapshot_activation_allowed": False,
+        }
+    try:
+        with _verified_plan_source_copy(workbook_path, expected_source_sha256) as (pinned_path, source_bytes):
+            result = inspect_interpretation_plan(pinned_path, payload)
+            result["source_sha256"] = hashlib.sha256(source_bytes).hexdigest()
+            result["snapshot_activation_allowed"] = False
+            return result
+    except OneCImportError as exc:
+        return {
+            "status": "rejected", "reasons": [str(exc)],
+            "snapshot_activation_allowed": False,
+        }
+
+
+def reparse_confirmed_interpretation_plan(
+    workbook_path: Path,
+    payload: object,
+    *,
+    expected_source_sha256: str,
+    expected_plan_sha256: str,
+    filename: str | None = None,
+) -> tuple[dict[str, Any], ParsedWorkbook | None]:
+    """Recheck and deterministically parse a bound plan; never writes or activates."""
+    if not validate_interpretation_plan_candidate(payload):
+        return ({
+            "status": "rejected", "reasons": ["invalid_or_overcomplex_interpretation_plan"],
+            "snapshot_activation_allowed": False,
+        }, None)
+    assert isinstance(payload, dict)
+    plan_digest = interpretation_plan_sha256(payload)
+    if (
+        payload["source_sha256"] != expected_source_sha256
+        or not isinstance(expected_plan_sha256, str)
+        or not _SHA256_RE.fullmatch(expected_plan_sha256)
+        or plan_digest != expected_plan_sha256
+    ):
+        return ({
+            "status": "rejected", "reasons": ["structure_plan_confirmation_binding_mismatch"],
+            "snapshot_activation_allowed": False,
+        }, None)
+    try:
+        with _verified_plan_source_copy(workbook_path, expected_source_sha256) as (pinned_path, source_bytes):
+            inspection = inspect_interpretation_plan(pinned_path, payload)
+            inspection["source_sha256"] = hashlib.sha256(source_bytes).hexdigest()
+            inspection["snapshot_activation_allowed"] = False
+            if inspection["status"] != "candidate_verified_for_human_confirmation":
+                return inspection, None
+            sections = inspection["_parser_sections"]
+            initial = sections[0]
+            event_mapping = dict(initial["event_field_mapping"])
+            parsed = parse_workbook(
+                pinned_path,
+                filename=filename or Path(workbook_path).name,
+                file_sha256=expected_source_sha256,
+                sheet_name=payload["sheet_name"],
+                header_row=initial["event_header_rows"][-1],
+                headers=list(initial["event_headers"]),
+                layout_type=initial["layout_type"],
+                field_mapping=event_mapping,
+                item_name_parse_strategy="none",
+                group_header_row=(initial["group_header_rows"][-1] if initial["group_header_rows"] else None),
+                event_header_row=initial["event_header_rows"][-1],
+                group_headers=list(initial["group_headers"]),
+                group_field_mapping=dict(initial["group_field_mapping"]),
+                event_field_mapping=event_mapping,
+                structure_plan_sections=sections,
+                structure_plan_sha256=plan_digest,
+            )
+            return inspection, parsed
+    except OneCImportError as exc:
+        return ({
+            "status": "rejected", "reasons": [str(exc)],
+            "snapshot_activation_allowed": False,
+        }, None)

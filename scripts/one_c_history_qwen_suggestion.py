@@ -26,8 +26,9 @@ from averon_import.services.one_c_history.structure_plan import (
     PLAN_FORMAT_VERSION,
     PLAN_MAX_BYTES,
     PLAN_VALIDATOR_REVISION,
-    inspect_interpretation_plan,
+    inspect_interpretation_plan_source,
     interpretation_plan_sha256,
+    reparse_confirmed_interpretation_plan as _reparse_confirmed_interpretation_plan,
     validate_interpretation_plan_candidate,
 )
 from averon_import.services.one_c_history.xlsx_import import (
@@ -427,18 +428,11 @@ def inspect_workbook_interpretation_plan(workbook_path: Path, payload: object) -
             "snapshot_activation_allowed": False,
         }
     assert isinstance(payload, dict)
-    try:
-        with _verified_workbook_copy(Path(workbook_path), payload["source_sha256"]) as (pinned_path, source_bytes):
-            result = inspect_interpretation_plan(pinned_path, payload)
-            result.pop("_parser_sections", None)
-            result["source_sha256"] = hashlib.sha256(source_bytes).hexdigest()
-            result["snapshot_activation_allowed"] = False
-            return result
-    except OneCImportError as exc:
-        return {
-            "status": "rejected", "reasons": [str(exc)],
-            "snapshot_activation_allowed": False,
-        }
+    result = inspect_interpretation_plan_source(
+        Path(workbook_path), payload, expected_source_sha256=payload["source_sha256"],
+    )
+    result.pop("_parser_sections", None)
+    return result
 
 
 def recheck_confirmed_interpretation_plan(
@@ -476,113 +470,96 @@ def recheck_confirmed_interpretation_plan(
         }
 
     try:
-        with _verified_workbook_copy(Path(workbook_path), confirmed_source_sha256) as (pinned_path, source_bytes):
-            inspection = inspect_interpretation_plan(pinned_path, payload)
-            if inspection["status"] != "candidate_verified_for_human_confirmation":
-                return {
-                    **inspection,
-                    "activation_performed": False, "snapshot_created": False, "offer_created": False,
-                }
-            sections = inspection.pop("_parser_sections")
-            initial = sections[0]
-            event_mapping = dict(initial["event_field_mapping"])
-            parsed = parse_workbook(
-                pinned_path,
-                filename=Path(workbook_path).name,
-                file_sha256=hashlib.sha256(source_bytes).hexdigest(),
-                sheet_name=payload["sheet_name"],
-                header_row=initial["event_header_rows"][-1],
-                headers=list(initial["event_headers"]),
-                layout_type=initial["layout_type"],
-                field_mapping=event_mapping,
-                item_name_parse_strategy="none",
-                group_header_row=(initial["group_header_rows"][-1] if initial["group_header_rows"] else None),
-                event_header_row=initial["event_header_rows"][-1],
-                group_headers=list(initial["group_headers"]),
-                group_field_mapping=dict(initial["group_field_mapping"]),
-                event_field_mapping=event_mapping,
-                structure_plan_sections=sections,
-                structure_plan_sha256=plan_digest,
-            )
-            ledger_by_group: dict[int, int] = {
-                row.group_number: row.source_row
-                for row in parsed.row_ledger
-                if row.role == "group" and row.group_number is not None
-            }
-            event_results: list[dict[str, Any]] = []
-            for event in parsed.events:
-                region = next(
-                    item for item in sections
-                    if item["start_row"] <= event.source_row <= item["end_row"]
-                )
-                source_cells = {
-                    field: f"{_excel_column_name(index + 1)}{event.source_row}"
-                    for field, index in region["event_field_mapping"].items()
-                    if index is not None and event.source_facts.get(field) not in (None, "")
-                }
-                group_source_row = ledger_by_group.get(event.group_number or -1)
-                group_cells = {
-                    field: f"{_excel_column_name(index + 1)}{group_source_row}"
-                    for field, index in region["group_field_mapping"].items()
-                    if (
-                        index is not None and group_source_row is not None
-                        and event.source_facts.get(f"group_{field}") not in (None, "")
-                    )
-                }
-                financial_price_usable = bool(
-                    event.price_usable
-                    and event.source_facts.get("tax_basis_status") == "confirmed"
-                    and event.source_facts.get("currency_status") == "confirmed"
-                    and event.operation_status == "confirmed"
-                    and event.source_facts.get("unit_conflict") != "true"
-                )
-                event_results.append({
-                    "source_row": event.source_row,
-                    "region_id": region["region_id"],
-                    "item_key": event.item_key,
-                    "item_code": event.item_code,
-                    "item_name": event.item_name,
-                    "raw_unit": event.raw_unit,
-                    "quantity": event.quantity,
-                    "reported_unit_price": event.reported_unit_price_gross,
-                    "effective_unit_price": event.effective_unit_price_gross,
-                    "amount": event.amount_gross,
-                    "price_usable": event.price_usable,
-                    "financial_price_usable": financial_price_usable,
-                    "currency_code": event.source_facts.get("currency_code"),
-                    "operation_kind": event.operation_kind,
-                    "operation_status": event.operation_status,
-                    "source_facts": event.source_facts,
-                    "event_source_cells": source_cells,
-                    "group_source_row": group_source_row,
-                    "group_source_cells": group_cells,
-                })
-            role_counts: dict[str, int] = {}
-            for row in parsed.row_ledger:
-                role_counts[row.role] = role_counts.get(row.role, 0) + 1
+        inspection, parsed = _reparse_confirmed_interpretation_plan(
+            Path(workbook_path), payload,
+            expected_source_sha256=confirmed_source_sha256,
+            expected_plan_sha256=confirmed_plan_sha256,
+        )
+        if parsed is None:
             return {
-                "status": "verified_for_human_review",
-                "source_sha256": parsed.file_sha256,
-                "plan_sha256": plan_digest,
-                "schema_version": payload["schema_version"],
-                "plan_validator_revision": PLAN_VALIDATOR_REVISION,
-                "parser_version": PARSER_VERSION,
-                "scope": "selected_sheet_only",
-                "sheet_name": parsed.sheet_name,
-                "layout_type": parsed.layout_type,
-                "events": event_results,
-                "event_source_rows": [event.source_row for event in parsed.events],
-                "row_count": len(parsed.row_ledger),
-                "row_roles": role_counts,
-                "row_ledger": [row.to_dict() for row in parsed.row_ledger],
-                "row_ledger_sha256": parsed.row_ledger_sha256,
-                "interpretation_sha256": parsed.row_ledger_interpretation_sha256,
-                "human_confirmation_required_before_external_use": True,
-                "activation_performed": False,
-                "snapshot_created": False,
-                "offer_created": False,
-                "snapshot_activation_allowed": False,
+                **inspection,
+                "activation_performed": False, "snapshot_created": False, "offer_created": False,
             }
+        sections = inspection.pop("_parser_sections")
+        ledger_by_group: dict[int, int] = {
+            row.group_number: row.source_row
+            for row in parsed.row_ledger
+            if row.role == "group" and row.group_number is not None
+        }
+        event_results: list[dict[str, Any]] = []
+        for event in parsed.events:
+            region = next(
+                item for item in sections
+                if item["start_row"] <= event.source_row <= item["end_row"]
+            )
+            source_cells = {
+                field: f"{_excel_column_name(index + 1)}{event.source_row}"
+                for field, index in region["event_field_mapping"].items()
+                if index is not None and event.source_facts.get(field) not in (None, "")
+            }
+            group_source_row = ledger_by_group.get(event.group_number or -1)
+            group_cells = {
+                field: f"{_excel_column_name(index + 1)}{group_source_row}"
+                for field, index in region["group_field_mapping"].items()
+                if (
+                    index is not None and group_source_row is not None
+                    and event.source_facts.get(f"group_{field}") not in (None, "")
+                )
+            }
+            financial_price_usable = bool(
+                event.price_usable
+                and event.source_facts.get("tax_basis_status") == "confirmed"
+                and event.source_facts.get("currency_status") == "confirmed"
+                and event.operation_status == "confirmed"
+                and event.source_facts.get("unit_conflict") != "true"
+            )
+            event_results.append({
+                "source_row": event.source_row,
+                "region_id": region["region_id"],
+                "item_key": event.item_key,
+                "item_code": event.item_code,
+                "item_name": event.item_name,
+                "raw_unit": event.raw_unit,
+                "quantity": event.quantity,
+                "reported_unit_price": event.reported_unit_price_gross,
+                "effective_unit_price": event.effective_unit_price_gross,
+                "amount": event.amount_gross,
+                "price_usable": event.price_usable,
+                "financial_price_usable": financial_price_usable,
+                "currency_code": event.source_facts.get("currency_code"),
+                "operation_kind": event.operation_kind,
+                "operation_status": event.operation_status,
+                "source_facts": event.source_facts,
+                "event_source_cells": source_cells,
+                "group_source_row": group_source_row,
+                "group_source_cells": group_cells,
+            })
+        role_counts: dict[str, int] = {}
+        for row in parsed.row_ledger:
+            role_counts[row.role] = role_counts.get(row.role, 0) + 1
+        return {
+            "status": "verified_for_human_review",
+            "source_sha256": parsed.file_sha256,
+            "plan_sha256": plan_digest,
+            "schema_version": payload["schema_version"],
+            "plan_validator_revision": PLAN_VALIDATOR_REVISION,
+            "parser_version": PARSER_VERSION,
+            "scope": "selected_sheet_only",
+            "sheet_name": parsed.sheet_name,
+            "layout_type": parsed.layout_type,
+            "events": event_results,
+            "event_source_rows": [event.source_row for event in parsed.events],
+            "row_count": len(parsed.row_ledger),
+            "row_roles": role_counts,
+            "row_ledger": [row.to_dict() for row in parsed.row_ledger],
+            "row_ledger_sha256": parsed.row_ledger_sha256,
+            "interpretation_sha256": parsed.row_ledger_interpretation_sha256,
+            "human_confirmation_required_before_external_use": True,
+            "activation_performed": False,
+            "snapshot_created": False,
+            "offer_created": False,
+            "snapshot_activation_allowed": False,
+        }
     except OneCImportError as exc:
         return {
             "status": "rejected", "reasons": [str(exc)],

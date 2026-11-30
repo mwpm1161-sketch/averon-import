@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Literal
 import uuid
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 
 LAYOUT_TYPES = ("hierarchical_grouped", "flat")
@@ -66,6 +66,8 @@ class ImportMappingRequest(BaseModel):
     save_profile: bool = False
     profile_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     profile_name: str | None = Field(default=None, min_length=1, max_length=100)
+    structure_source_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    structure_plan_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
     @field_validator("field_mapping", "group_field_mapping", "event_field_mapping")
     @classmethod
@@ -73,6 +75,20 @@ class ImportMappingRequest(BaseModel):
         if any(name not in FIELD_NAMES or (index is not None and (type(index) is not int or index < 0)) for name, index in value.items()):
             raise ValueError("Некорректное сопоставление полей")
         return value
+
+
+class StructurePlanCandidateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    candidate: dict
+
+
+class StructurePlanConfirmationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    plan_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    confirmed: StrictBool
 
 
 class PreviewMappingRequest(BaseModel):

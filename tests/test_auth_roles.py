@@ -634,6 +634,8 @@ def test_capability_one_c_history_routes_are_available_to_users_without_system_s
         "/api/one-c-history/previews",
         "/api/one-c-history/previews/{preview_id}/mapping",
         "/api/one-c-history/previews/{preview_id}/sheets/{sheet_name}",
+        "/api/one-c-history/previews/{preview_id}/structure-plan",
+        "/api/one-c-history/previews/{preview_id}/structure-plan/confirm",
         "/api/one-c-history/imports",
     }
     assert all(has_capability_dependency(route.dependant) for route in routes)
@@ -656,8 +658,10 @@ def test_user_can_create_and_use_only_owned_capability_scoped_preview(auth_clien
         observed.append(("analyze", preview_id, owner_key))
         return {"preview_id": preview_id}
 
-    async def import_preview(request, *, owner_key=None, actor=None, can_manage_profiles=True):
-        observed.append(("import", request.preview_id, owner_key, actor, can_manage_profiles))
+    async def import_preview(
+        request, *, owner_key=None, actor=None, can_manage_profiles=True, can_import_history=False,
+    ):
+        observed.append(("import", request.preview_id, owner_key, actor, can_manage_profiles, can_import_history))
         if request.save_profile and not can_manage_profiles:
             raise PermissionError("Недостаточно прав для сохранения профиля импорта.")
         return {"status": "succeeded"}
@@ -695,6 +699,7 @@ def test_user_can_create_and_use_only_owned_capability_scoped_preview(auth_clien
     assert all(item[2] == "username:colleague" for item in observed if item[0] != "import")
     assert observed[-1][2] == "username:colleague"
     assert observed[-1][4] is False
+    assert observed[-1][5] is True
     denied_profile = auth_client.post(
         "/api/one-c-history/imports",
         headers=_headers("colleague"),
