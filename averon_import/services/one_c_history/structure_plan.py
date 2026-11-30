@@ -31,8 +31,10 @@ from averon_import.services.one_c_history.xlsx_import import (
     _parse_decimal,
     _row_has_event_evidence,
     _cell_value,
+    _date_value,
     _header_key,
     _open_workbook,
+    _operation_kind_from_document,
     _section_header_kind,
     _tax_header_basis,
 )
@@ -42,7 +44,7 @@ PLAN_FORMAT_VERSION = "workbook_interpretation_plan_v2"
 PLAN_SCHEMA_VERSION = 2
 # Bump independently of the legacy XLSX parser so previously confirmed plan
 # digests cannot silently survive changed structural validation semantics.
-PLAN_VALIDATOR_REVISION = 2
+PLAN_VALIDATOR_REVISION = 3
 PLAN_MAX_BYTES = 256 * 1024
 PLAN_MAX_REGIONS = 16
 PLAN_MAX_HEADER_ROWS_PER_BAND = 8
@@ -302,7 +304,27 @@ def _header_row_contains_group_data(
     unit_is_value = normalize_unit_family(raw_unit) is not None
     code_is_header = bool(_HEADER_ALIAS_FIELDS.get(_header_key(raw_code)))
     name_is_header = bool(_HEADER_ALIAS_FIELDS.get(_header_key(raw_name)))
-    return unit_is_value and (bool(raw_code) and not code_is_header or bool(raw_name) and not name_is_header)
+    code_is_compact_identifier = (
+        bool(raw_code)
+        and not code_is_header
+        and re.fullmatch(r"[A-Za-zА-Яа-яЁё0-9._/-]{1,64}", raw_code) is not None
+    )
+    return (
+        unit_is_value and (bool(raw_code) and not code_is_header or bool(raw_name) and not name_is_header)
+    ) or (code_is_compact_identifier and bool(raw_name) and not name_is_header)
+
+
+def _header_row_contains_event_data(
+    row: tuple[object, ...], event_mapping: dict[str, int | None],
+) -> bool:
+    date_index = event_mapping.get("document_date")
+    if date_index is not None and date_index < len(row) and _date_value(row[date_index]) is not None:
+        return True
+    for field in ("document_type", "document_reference"):
+        index = event_mapping.get(field)
+        if index is not None and index < len(row) and _operation_kind_from_document(row[index]) is not None:
+            return True
+    return False
 
 
 def _scan_plan_sheet_once(sheet, regions: list[dict[str, Any]], merged_ranges: list[tuple[int, int, int, int]]):
@@ -408,13 +430,9 @@ def _scan_plan_sheet_once(sheet, regions: list[dict[str, Any]], merged_ranges: l
                     reasons.append(
                         f"purchase_numeric_value_inside_planned_header_band_at_row_{row_number}_field_{field}"
                     )
-            roles = {
-                role for role, rows in (
-                    ("group", region["group_header_rows"]),
-                    ("event", region["event_header_rows"]),
-                ) if row_number in rows
-            }
-            if region["layout_type"] == "hierarchical_grouped" and "group" in roles and _header_row_contains_group_data(values, group_mapping):
+            if _header_row_contains_event_data(values, event_mapping):
+                reasons.append(f"event_context_data_inside_planned_header_band_at_row_{row_number}")
+            if region["layout_type"] == "hierarchical_grouped" and _header_row_contains_group_data(values, group_mapping):
                 reasons.append(f"group_identity_data_inside_planned_header_band_at_row_{row_number}")
             for column, value in enumerate(values, start=1):
                 if column not in mapped_columns and _cell_value(value) is not None:

@@ -404,6 +404,123 @@ def test_plan_rejects_group_identity_row_absorbed_into_group_header_band(tmp_pat
     assert any("row_2" in reason for reason in result["reasons"])
 
 
+def test_plan_rejects_group_row_even_when_candidate_labels_it_as_event_header(tmp_path):
+    path = tmp_path / "group-in-event-band.xlsx"
+    rows = [
+        ["Код номенклатуры", "Номенклатура, ед. изм.", "Ед. изм.", None, None, None, None],
+        [None, "Цена с НДС", "Количество", "Сумма с НДС", "Дата документа", "Тип документа", "Документ прихода"],
+        ["ITEM-G", "Клапан G", "шт", None, None, None, None],
+        [None, 10, 2, 20, datetime(2026, 3, 1), "Поступление товаров и услуг", "Документ G"],
+    ]
+    source = _save_workbook(path, rows)
+    region = {
+        "region_id": "group-mislabelled-as-event", "start_row": 1, "end_row": 4,
+        "start_column": 1, "end_column": 7, "layout_type": "hierarchical_grouped",
+        "group_header_rows": [1], "event_header_rows": [2, 3],
+        "group_field_mappings": [
+            _mapping("item_code", 1, 1), _mapping("item_name", 2, 1), _mapping("unit", 3, 1),
+        ],
+        "event_field_mappings": [
+            _mapping("reported_unit_price_gross", 2, 2), _mapping("quantity", 3, 2),
+            _mapping("amount_gross", 4, 2), _mapping("document_date", 5, 2),
+            _mapping("document_type", 6, 2), _mapping("document_reference", 7, 2),
+        ],
+    }
+
+    result = inspect_workbook_interpretation_plan(path, _candidate(source, [region]))
+
+    assert result["status"] == "rejected"
+    assert any("group_identity_data_inside_planned_header_band_at_row_3" in reason for reason in result["reasons"])
+
+
+def test_plan_rejects_group_code_and_name_without_unit_inside_group_header_band(tmp_path):
+    path = tmp_path / "group-without-unit-in-header.xlsx"
+    rows = [
+        ["Код номенклатуры", "Номенклатура", "Ед. изм.", None, None, None],
+        ["G", "Клапан G", None, None, None, None],
+        [None, "Цена с НДС", "Количество", "Сумма с НДС", "Тип документа", "Документ прихода"],
+        [None, 10, 2, 20, "Поступление товаров и услуг", "Документ G"],
+    ]
+    source = _save_workbook(path, rows)
+    region = {
+        "region_id": "group-without-unit", "start_row": 1, "end_row": 4,
+        "start_column": 1, "end_column": 6, "layout_type": "hierarchical_grouped",
+        "group_header_rows": [1, 2], "event_header_rows": [3],
+        "group_field_mappings": [
+            _mapping("item_code", 1, 1), _mapping("item_name", 2, 1), _mapping("unit", 3, 1),
+        ],
+        "event_field_mappings": [
+            _mapping("reported_unit_price_gross", 2, 3), _mapping("quantity", 3, 3),
+            _mapping("amount_gross", 4, 3), _mapping("document_type", 5, 3),
+            _mapping("document_reference", 6, 3),
+        ],
+    }
+
+    result = inspect_workbook_interpretation_plan(path, _candidate(source, [region]))
+
+    assert result["status"] == "rejected"
+    assert any("group_identity_data_inside_planned_header_band_at_row_2" in reason for reason in result["reasons"])
+
+
+def test_unknown_grouped_multilevel_headers_remain_available_for_human_confirmation(tmp_path):
+    path = tmp_path / "unknown-grouped-multilevel.xlsx"
+    rows = [
+        ["Legacy code", "Part description", "Measure", None, None, None, None],
+        [None, "Purchase tariff", "Received count", "Extended total", "Posting date", "Posted movement", "External document"],
+        ["G", "Клапан G", "шт", None, None, None, None],
+        [None, 7, 2, 14, datetime(2026, 3, 4), "Поступление товаров и услуг", "Документ G"],
+    ]
+    source = _save_workbook(path, rows)
+    region = {
+        "region_id": "unknown-grouped-multilevel", "start_row": 1, "end_row": 4,
+        "start_column": 1, "end_column": 7, "layout_type": "hierarchical_grouped",
+        "group_header_rows": [1], "event_header_rows": [2],
+        "group_field_mappings": [
+            _mapping("item_code", 1, 1), _mapping("item_name", 2, 1), _mapping("unit", 3, 1),
+        ],
+        "event_field_mappings": [
+            _mapping("reported_unit_price_gross", 2, 2), _mapping("quantity", 3, 2),
+            _mapping("amount_gross", 4, 2), _mapping("document_date", 5, 2),
+            _mapping("document_type", 6, 2), _mapping("document_reference", 7, 2),
+        ],
+    }
+    plan = _candidate(source, [region])
+
+    candidate = inspect_workbook_interpretation_plan(path, plan)
+    result = _confirmed(path, plan)
+
+    assert candidate["status"] == "candidate_verified_for_human_confirmation"
+    assert any(reason.startswith("unknown_header_requires_confirmation") for reason in candidate["reasons"])
+    assert result["status"] == "verified_for_human_review"
+    assert [event["source_row"] for event in result["events"]] == [4]
+    assert result["snapshot_created"] is False and result["offer_created"] is False
+
+
+def test_plan_rejects_document_event_context_without_numbers_inside_header_band(tmp_path):
+    headers = [
+        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество", "Цена с НДС",
+        "Сумма с НДС", "Дата документа", "Тип документа", "Документ прихода", "Контрагент", "Валюта",
+    ]
+    context_only = [
+        "ITEM-CTX", "Вентиль без числовых данных", "шт", None, None, None,
+        datetime(2026, 3, 2), "Поступление товаров и услуг", "Поступление №CTX", "Поставщик", "RUB",
+    ]
+    visible = [
+        "ITEM-OK", "Вентиль с закупкой", "шт", 1, 5, 5, datetime(2026, 3, 3),
+        "Поступление товаров и услуг", "Поступление №OK", "Поставщик", "RUB",
+    ]
+    path = tmp_path / "document-context-in-header-band.xlsx"
+    source = _save_workbook(path, [headers, context_only, visible])
+    region = _flat_region(headers, region_id="document-context", start=1, end=3, header_rows=[1, 2])
+    for mapping in region["event_field_mappings"]:
+        mapping["evidence_cell_refs"] = [f"{_column_name(mapping['column_index'])}1"]
+
+    result = inspect_workbook_interpretation_plan(path, _candidate(source, [region]))
+
+    assert result["status"] == "rejected"
+    assert any("event_context_data_inside_planned_header_band_at_row_2" in reason for reason in result["reasons"])
+
+
 def test_merged_parent_semantics_cannot_be_overridden_by_a_matching_child(tmp_path):
     cases = [
         ("Количество", "D1:F1", "Цена с НДС"),
@@ -682,7 +799,7 @@ def test_plan_digest_binds_structural_validator_revision_without_bumping_legacy_
     current_digest = interpretation_plan_sha256(plan)
     assert current_digest is not None
     current_revision = structure_plan.PLAN_VALIDATOR_REVISION
-    assert current_revision == 2
+    assert current_revision == 3
     monkeypatch.setattr(structure_plan, "PLAN_VALIDATOR_REVISION", current_revision - 1)
     old_digest = interpretation_plan_sha256(plan)
     monkeypatch.setattr(structure_plan, "PLAN_VALIDATOR_REVISION", current_revision)
