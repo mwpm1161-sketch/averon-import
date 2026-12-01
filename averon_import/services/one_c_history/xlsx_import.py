@@ -2012,8 +2012,10 @@ def _currency_source_cell_value(value: object) -> str | None:
 def classify_source_currency(
     source_facts: dict[str, object] | object,
     optional_facts: dict[str, object] | object | None = None,
+    *,
+    organization_currency: str | None = None,
 ) -> dict[str, object]:
-    """Classify source-backed currency evidence without applying locale or company defaults."""
+    """Classify source-backed currency evidence, then apply an optional organization default."""
     source = source_facts if isinstance(source_facts, dict) else {}
     optional = optional_facts if isinstance(optional_facts, dict) else {}
     if "currency_source_value" in source:
@@ -2058,6 +2060,7 @@ def classify_source_currency(
 
     distinct_codes = set(recognized.values()) | set(suffix_codes.values())
     basis = ""
+    default_applied = False
     if len(distinct_codes) > 1:
         if recognized.get("currency") and recognized.get("group_currency") and recognized["currency"] != recognized["group_currency"]:
             basis = "group_event_currency_conflict"
@@ -2071,7 +2074,13 @@ def classify_source_currency(
     elif unknown_present:
         status, code, basis = "uncertain", "", "unrecognized_currency_value"
     elif not distinct_codes:
-        status, code, basis = "missing", "", "no_currency_evidence"
+        organization_code, organization_valid = normalize_currency_code(organization_currency)
+        if organization_valid and organization_code:
+            status, code, basis = "confirmed", organization_code, "company_default"
+            default_applied = True
+            evidence.append(("organization_setting", "", organization_code))
+        else:
+            status, code, basis = "missing", "", "no_currency_evidence"
     else:
         code = next(iter(distinct_codes))
         if recognized.get("currency") and recognized.get("group_currency"):
@@ -2094,18 +2103,22 @@ def classify_source_currency(
         "status": status,
         "code": code,
         "basis": basis,
+        "default_applied": default_applied,
         "source_value": event_raw if isinstance(event_raw, str) else (str(event_raw) if event_raw is not None else None),
         "group_source_value": group_raw if isinstance(group_raw, str) else (str(group_raw) if group_raw is not None else None),
         "evidence": tuple(evidence),
     }
 
 
-def _currency_ledger_basis(source_facts: dict[str, object]) -> dict[str, object]:
-    currency = classify_source_currency(source_facts)
+def _currency_ledger_basis(
+    source_facts: dict[str, object], organization_currency: str | None = None,
+) -> dict[str, object]:
+    currency = classify_source_currency(source_facts, organization_currency=organization_currency)
     return {
         "currency_status": currency["status"],
         "currency_code": currency["code"],
         "currency_basis": currency["basis"],
+        "currency_default_applied": currency["default_applied"],
         "group_currency_source_value": currency["group_source_value"],
         "currency_evidence": [list(item) for item in currency["evidence"]],
     }
@@ -2292,6 +2305,7 @@ def parse_workbook(
     event_header_signature: str | None = None,
     structure_plan_sections: list[dict[str, object]] | None = None,
     structure_plan_sha256: str | None = None,
+    organization_currency: str | None = None,
 ) -> ParsedWorkbook:
     if layout_type not in {"hierarchical_grouped", "flat"}:
         raise OneCImportError("Неизвестный тип структуры отчёта.")
@@ -2945,7 +2959,7 @@ def parse_workbook(
                                 "hierarchy_role": "nomenclature",
                                 "hierarchy_depth": item_depth,
                                 "group_path": [parent.to_dict() for parent in (*group_path, item_node)],
-                                **_currency_ledger_basis(group_source),
+                                **_currency_ledger_basis(group_source, organization_currency),
                             },
                             group_number=group_count,
                             group_id=row_group_id,
@@ -3091,7 +3105,7 @@ def parse_workbook(
                             classification_basis={
                                 "rule": "identity_fields_without_event_evidence",
                                 "identity_fields_present": group_identity_fields,
-                                **_currency_ledger_basis(group_source),
+                                **_currency_ledger_basis(group_source, organization_currency),
                             },
                             group_number=group_count,
                             group_id=row_group_id,
@@ -3272,11 +3286,15 @@ def parse_workbook(
             quantity = numeric_values["quantity"]
             reported_price = numeric_values["reported_unit_price_gross"]
             amount = numeric_values["amount_gross"]
-            currency_classification = classify_source_currency(source_facts, optional)
+            currency_classification = classify_source_currency(
+                source_facts, optional, organization_currency=organization_currency,
+            )
             source_facts.update({
                 "currency_status": currency_classification["status"],
                 "currency_code": currency_classification["code"],
                 "currency_basis": currency_classification["basis"],
+                "currency_default_applied": currency_classification["default_applied"],
+                "organization_currency": organization_currency if currency_classification["default_applied"] else None,
                 "currency_source_value": currency_classification["source_value"],
                 "group_currency_source_value": currency_classification["group_source_value"],
                 "currency_evidence": [list(item) for item in currency_classification["evidence"]],

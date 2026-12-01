@@ -318,6 +318,7 @@ sourcing_provider = sourcing_runtime.providers["local_catalog"]
 demo_store_provider = sourcing_runtime.providers["demo_store_http"]
 sourcing_service = sourcing_runtime.service
 one_c_history_service.structure_ai_enabled = lambda: app_settings_service.settings.one_c_history.structure_ai_enabled
+one_c_history_service.organization_currency_provider = lambda: app_settings_service.settings.one_c_history.currency
 
 
 def _one_c_structure_ai_provider():
@@ -3650,7 +3651,11 @@ def search_manual_tender_history(
                 "snapshot_version": provenance.get("snapshot_version"),
                 "match_decision": detail["match"].get("decision"),
                 "confirmable_for_manual_search": detail["confirmable_for_manual_search"],
+                "commercial_usable": detail.get("commercial_usable"),
+                "effective_price": provenance.get("effective_unit_price_gross"),
+                "price_suppressed": provenance.get("offer_price_suppressed") is True,
                 "reason_code": reason,
+                "commercial_reason_code": detail.get("reason_code_commercial"),
                 "reason": _MANUAL_HISTORY_REASON_MESSAGES.get(reason, "Запись требует дополнительной проверки.") if reason else "",
                 "unit_compatible": bool(result.get("unit_compatible")),
             })

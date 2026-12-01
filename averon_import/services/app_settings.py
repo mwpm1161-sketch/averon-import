@@ -196,6 +196,20 @@ class OneCHistorySettings(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     structure_ai_enabled: bool = False
+    # Organization currency applied only when the workbook has no usable
+    # currency evidence. Explicit, invalid or conflicting source values are
+    # never replaced. Empty string disables the organization default.
+    currency: str = "RUB"
+
+    @field_validator("currency")
+    @classmethod
+    def _validate_currency(cls, value: str) -> str:
+        code = str(value or "").strip().upper()
+        if not code:
+            return ""
+        if not re.fullmatch(r"[A-Z]{3}", code):
+            raise ValueError("currency must be a three-letter ISO code or empty")
+        return code
 
 
 class AppSettings(BaseModel):

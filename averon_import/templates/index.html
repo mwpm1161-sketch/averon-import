@@ -544,6 +544,11 @@
           <p class="hint">Отдельный ключ AI Studio; значение не отображается и не сохраняется в settings.json.</p>
         </div>
         <label class="check-row settings-admin-section"><input type="checkbox" id="settings-one-c-structure-ai-enabled"><span>Разрешить Qwen предлагать структуру неизвестных XLSX истории 1С</span></label>
+        <div>
+          <label class="field-label" for="settings-one-c-history-currency">Валюта истории закупок организации</label>
+          <input class="input" id="settings-one-c-history-currency" type="text" maxlength="3" autocomplete="off" placeholder="RUB">
+          <p class="hint">Применяется только если в XLSX нет валюты. Явная валюта исходника и противоречивые значения не заменяются. Пустое значение отключает правило.</p>
+        </div>
       </div>
       <div class="settings-admin-section"><p class="mode-status" id="settings-connection"></p>
       <p class="mode-status" id="settings-ai-connection"></p>

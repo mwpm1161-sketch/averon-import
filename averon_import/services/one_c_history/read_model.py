@@ -50,6 +50,7 @@ class OneCHistoryEvent:
     currency_status: str = "uncertain"
     currency_code: str = ""
     currency_basis: str = ""
+    currency_default_applied: bool = False
     currency_source_value: str | None = None
     group_currency_source_value: str | None = None
     currency_evidence: tuple[tuple[str, str, str], ...] = ()

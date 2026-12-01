@@ -3262,7 +3262,10 @@ def test_d4c_manual_search_match_decisions_remain_explicitly_confirmable(decisio
 ])
 def test_d4c_manual_discovery_cannot_bypass_hard_gates(case):
     from datetime import date, timedelta
-    from averon_import.services.manual_tenders.history_fuzzy_eligibility import manual_search_confirmation_eligibility_reason
+    from averon_import.services.manual_tenders.history_fuzzy_eligibility import (
+        manual_identity_eligibility_reason,
+        manual_search_confirmation_eligibility_reason,
+    )
 
     source = {
         "source_row_id":"2" * 32, "excel_row":19, "name":"Клей для плитки СМ17 25 кг",
@@ -3314,7 +3317,21 @@ def test_d4c_manual_discovery_cannot_bypass_hard_gates(case):
         source, offer, provenance, match, route,
         expected_snapshot_version="snapshot", physical_excel_row=19,
     )
-    assert reason is not None, case
+    identity_reason = manual_identity_eligibility_reason(
+        source, offer, provenance, match, route,
+        expected_snapshot_version="snapshot", physical_excel_row=19,
+    )
+    semantic_cases = {
+        "alternative", "reject", "article_mismatch", "article_missing",
+        "manufacturer_conflict", "model_conflict",
+    }
+    if case in semantic_cases:
+        # Matcher confidence and identity differences are advice, not an
+        # authority gate: the employee may explicitly choose the record.
+        assert identity_reason is None, case
+        assert reason is None, case
+    else:
+        assert reason is not None, case
 
 
 @pytest.mark.parametrize("case", [

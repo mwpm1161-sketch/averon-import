@@ -1021,6 +1021,8 @@ function initializeSettings(settings) {
   const aiKeyReady = Boolean(settings?.yandex?.ai_api_key_configured);
   const structureAi = $("#settings-one-c-structure-ai-enabled");
   if (structureAi) structureAi.checked = settings?.one_c_history?.structure_ai_enabled === true;
+  const orgCurrency = $("#settings-one-c-history-currency");
+  if (orgCurrency) orgCurrency.value = settings?.one_c_history?.currency || "";
   $("#settings-ai-connection").textContent = `Qwen / AI Studio: ключ ${aiKeyReady ? "настроен" : "не настроен"}.`;
   $("#settings-ai-connection").className = aiKeyReady ? "mode-status ok" : "mode-status warning";
   const etmLoginReady = Boolean(etm.login_configured);
@@ -2102,6 +2104,7 @@ async function saveSettings() {
     },
     one_c_history: {
       structure_ai_enabled: $("#settings-one-c-structure-ai-enabled").checked === true,
+      currency: ($("#settings-one-c-history-currency")?.value || "").trim().toUpperCase(),
     },
   };
   if (apiKey) payload.api_key = apiKey;
@@ -4884,15 +4887,47 @@ function renderOfferCard(result, compact = false, intent = null) {
   </article>`;
 }
 
-function historicalOfferPrice(offer) {
-  const amount = offer?.price;
-  if (amount === null || amount === undefined || amount === "") return "Цена в истории не указана" + (offer?.price_unit ? " / " + escapeHtml(offer.price_unit) : "");
+function historicalOfferPrice(offer, provenance = null) {
+  const source = provenance && typeof provenance === "object" ? provenance : (offer?.data_provenance || {});
+  const amount = offer?.price ?? source?.effective_unit_price_gross;
+  if (amount === null || amount === undefined || amount === "") {
+    return "Цена в истории не указана" + (offer?.price_unit ? " / " + escapeHtml(offer.price_unit) : "");
+  }
   const currency = String(offer?.currency || "").trim();
   const value = formatMoney(amount, currency);
   const unit = offer?.price_unit ? ` / ${escapeHtml(offer.price_unit)}` : "";
-  return currency
-    ? `${value}${unit}`
-    : `${value}${unit} · Валюта в истории не указана`;
+  const blocked = offer?.price === null || offer?.price === undefined
+    || source?.offer_price_suppressed === true;
+  if (blocked) {
+    return `${value}${unit} · ${escapeHtml(historicalPriceBlockReason(source))}`;
+  }
+  const currencyNote = currency ? "" : " · Валюта в истории не указана";
+  const organizationNote = source?.currency_default_applied === true || source?.currency_basis === "company_default"
+    ? " · Валюта организации" : "";
+  return `${value}${unit}${currencyNote}${organizationNote}`;
+}
+
+function historicalPriceBlockReason(provenance) {
+  const basis = String(provenance?.currency_basis || "");
+  if (provenance?.tax_basis_status && provenance.tax_basis_status !== "confirmed") {
+    return "налоговая база не подтверждена — цена не используется в расчёте";
+  }
+  if (!provenance?.currency_code || provenance?.currency_status !== "confirmed") {
+    return "валюта не подтверждена — цена не используется в расчёте";
+  }
+  if (basis && !["source", "company_default"].includes(basis)) {
+    return "основание валюты не подтверждено — цена не используется в расчёте";
+  }
+  return "цена показана для сравнения и не используется в расчёте";
+}
+
+function manualHistoryCommercialReason(code) {
+  return ({
+    HISTORY_CANDIDATE_PRICE_INVALID: "в источнике нет подтверждённой положительной цены",
+    HISTORY_CANDIDATE_CURRENCY_INVALID: "валюта не подтверждена как RUB",
+    HISTORY_CANDIDATE_PRICE_BASIS_INVALID: "налоговая база цены не подтверждена",
+    HISTORY_CANDIDATE_UNIT_CONFLICT: "единица измерения несовместима с исходной строкой",
+  })[code] || "финансовая проверка записи не пройдена";
 }
 
 function historicalOfferDate(offer, route = null) {
@@ -4943,7 +4978,7 @@ function renderHistoricalOfferCard(result, {compact = false, route = null} = {})
   const retrievalClass = normalized ? "normalized-retrieval" : exact ? "exact-retrieval" : classification === "FUZZY" ? "fuzzy-discovery" : "";
   return `<article class="offer-card historical-offer-card ${compact ? "compact" : "recommended"} ${retrievalClass}">
     <div class="offer-card-heading"><span class="technical-badge">История 1С</span>${retrievalBadge}${decisionBadge}<b>${offerTitleHtml(offer)}</b></div>
-    <div class="offer-price">${historicalOfferPrice(offer)}</div>
+    <div class="offer-price">${historicalOfferPrice(offer, result?.price_provenance || result?.offer?.data_provenance)}</div>
     <div class="offer-meta"><span>Дата закупки: ${escapeHtml(historicalOfferDate(result, route))}</span><span>Контрагент: ${escapeHtml(historicalOfferCounterparty(result))}</span><span>Склад: ${escapeHtml(historicalOfferWarehouse(result))}</span><span>Текущая доступность не подтверждена.</span></div>
     ${explanation ? `<p class="offer-explanation">${escapeHtml(explanation)}</p>` : ""}
   </article>`;
@@ -5258,12 +5293,18 @@ function projectHasReviewCandidates(item) {
 
 function renderProjectPriceCell(offer, historical) {
   if (!historical) return formatMoney(offer?.price, offer?.currency);
-  if (offer?.price === null || offer?.price === undefined || offer?.price === "") {
+  const provenance = offer?.data_provenance && typeof offer.data_provenance === "object" ? offer.data_provenance : {};
+  const amount = offer?.price ?? provenance.effective_unit_price_gross;
+  if (amount === null || amount === undefined || amount === "") {
     return `<span class="project-result-price-primary">Цена в истории не указана</span>`;
   }
   const currency = String(offer.currency || "").trim();
   const unit = offer.price_unit ? ` / ${escapeHtml(offer.price_unit)}` : "";
-  return `<span class="project-result-price-primary">${formatMoney(offer.price, currency)}${unit}</span>${currency ? "" : `<small class="project-result-secondary">Валюта в истории не указана</small>`}`;
+  const blocked = offer?.price === null || offer?.price === undefined || provenance.offer_price_suppressed === true;
+  const note = blocked
+    ? `<small class="project-result-secondary">${escapeHtml(historicalPriceBlockReason(provenance))}</small>`
+    : currency ? "" : `<small class="project-result-secondary">Валюта в истории не указана</small>`;
+  return `<span class="project-result-price-primary">${formatMoney(amount, currency)}${unit}</span>${note}`;
 }
 
 function renderProjectResultRow(view, itemIndex) {
@@ -5406,7 +5447,9 @@ function renderManualHistorySearch(item) {
       const summary = [
         ["Артикул", result.article], ["Производитель", result.manufacturer],
         ["Характеристика / модель", result.characteristic], ["Единица", result.price_unit],
-        ["Историческая цена", result.price === null || result.price === undefined ? "Не указана" : `${result.price} ${result.currency || ""} / ${result.price_unit || "ед."}`],
+        ["Историческая цена", result.price === null || result.price === undefined
+          ? (result.effective_price ? `${result.effective_price} ${result.currency || ""} / ${result.price_unit || "ед."} · цена не используется (${result.commercial_reason_code ? "финансовая проверка не пройдена" : "нет подтверждённой валюты"})` : "Не указана")
+          : `${result.price} ${result.currency || ""} / ${result.price_unit || "ед."}`],
         ["Дата закупки", result.purchase_date], ["Контрагент", `${result.counterparty || "не указан"}${result.counterparty_truncated === true && result.counterparty ? "… (значение сокращено)" : ""}`],
         ["Склад", `${result.warehouse || "не указан"}${result.warehouse_truncated === true ? "… (значение сокращено)" : ""}`],
       ].map(([label, fieldValue]) => `<div class="manual-history-result-row"><span>${escape(label)}</span><b>${value(fieldValue)}</b></div>`).join("");
@@ -5417,11 +5460,12 @@ function renderManualHistorySearch(item) {
               <section><h4>Исходная позиция</h4><p>${value(item.intent?.normalized_name || item.intent?.source_text)}</p><small>${value(item.intent?.article)} · ${value(item.intent?.unit)}</small></section>
               <section><h4>История 1С</h4><p>${value(result.title)}</p><small>${value(result.article)} · ${value(result.price_unit)}</small></section>
             </div>
+            ${result.commercial_usable === false ? `<p class="history-fuzzy-warning" role="status">Цена этой записи не будет использована в расчётах: ${escape(manualHistoryCommercialReason(result.commercial_reason_code))}</p>` : ""}
             <p class="history-fuzzy-warning">Сравните исходные сведения с выбранной записью. Подтверждение означает, что это одна и та же позиция.</p>
             <label class="manual-history-assertion-label"><input type="checkbox" class="manual-history-assertion" data-variant-id="${escape(result.variant_id)}"> Я подтверждаю, что это одна и та же позиция</label>
             <div class="history-confirmation-actions"><button type="button" class="button secondary manual-history-cancel">Отмена</button><button type="button" class="button secondary manual-history-confirm" data-row-id="${escape(sourceRowId)}" data-history-item-id="${escape(result.history_item_id)}" data-variant-id="${escape(result.variant_id)}" data-offer-id="one_c_history:${escape(result.history_item_id)}" disabled>Подтвердить совпадение</button><button type="button" class="button primary manual-history-confirm-and-next" data-row-id="${escape(sourceRowId)}" data-history-item-id="${escape(result.history_item_id)}" data-variant-id="${escape(result.variant_id)}" data-offer-id="one_c_history:${escape(result.history_item_id)}" disabled>Подтвердить и далее</button></div>
           </section>`
-        : `<button type="button" class="button secondary manual-history-compare" data-row-id="${escape(sourceRowId)}" data-history-item-id="${escape(result.history_item_id)}" data-variant-id="${escape(result.variant_id)}" data-offer-id="one_c_history:${escape(result.history_item_id)}">Сравнить и подтвердить</button>`;
+        : `<button type="button" class="button secondary manual-history-compare" data-row-id="${escape(sourceRowId)}" data-history-item-id="${escape(result.history_item_id)}" data-variant-id="${escape(result.variant_id)}" data-offer-id="one_c_history:${escape(result.history_item_id)}">Сравнить и подтвердить</button>${result.commercial_usable === false ? `<p class="history-fuzzy-warning" role="status">Цена не будет использована в расчётах: ${escape(manualHistoryCommercialReason(result.commercial_reason_code))}</p>` : ""}`;
       return `<article class="manual-history-result-card"><span class="history-fuzzy-badge">Найдено вручную в истории 1С</span><h4>${value(result.title)}</h4><span class="manual-history-decision">Оценка: ${value(result.match_decision)}${result.unit_compatible ? " · единица совместима" : ""}</span><div class="manual-history-result-fields">${summary}</div>${blocked}</article>`;
     }).join("")}</div>`;
   return `<section class="manual-history-search" aria-label="Ручной поиск в истории 1С">
@@ -5546,13 +5590,16 @@ function renderHumanHistoryDecisionAction(item, candidate) {
   const fuzzy = offer.history_retrieval_classification === "FUZZY";
   if (!stateForCandidate) {
     return fuzzy
-      ? `<p class="history-confirmation-blocked" role="status">Этот вариант показан для сравнения, но не доступен для подтверждения.</p>`
+      ? `<p class="history-confirmation-blocked" role="status">Эта запись истории показана только для сравнения. Найдите её через «Найти другую запись в истории 1С», чтобы подтвердить выбор.</p>`
       : "";
   }
   const effective = item.historyEffectiveDecision;
   const sourceRowId = item.intent?.source_row_id || "";
   if (effective?.candidate_offer_id === offer.offer_id) {
-    return `<div class="history-human-confirmation" role="status"><b>Подтверждено пользователем ✓</b><span>Историческая закупка из 1С · ${escapeHtml(historicalOfferDate(candidate))} · Склад: ${escapeHtml(historicalOfferWarehouse({...candidate, warehouse_evidence: effective.warehouse_evidence}))}</span><button type="button" class="button text history-revoke-confirmation" data-decision-id="${escapeHtml(effective.decision_id)}">Отменить подтверждение</button></div>`;
+    const commercialNote = effective.commercial_usable === false
+      ? `<span>Цена не используется в расчётах: ${escapeHtml(manualHistoryCommercialReason(effective.commercial_reason_code))}.</span>`
+      : "";
+    return `<div class="history-human-confirmation" role="status"><b>Подтверждено пользователем ✓</b><span>Историческая закупка из 1С · ${escapeHtml(historicalOfferDate(candidate))} · Склад: ${escapeHtml(historicalOfferWarehouse({...candidate, warehouse_evidence: effective.warehouse_evidence}))}</span>${commercialNote}<button type="button" class="button text history-revoke-confirmation" data-decision-id="${escapeHtml(effective.decision_id)}">Отменить подтверждение</button></div>`;
   }
   if (fuzzy) {
     if (!stateForCandidate.confirmable_for_explicit_fuzzy) {
@@ -5571,7 +5618,12 @@ function renderHumanHistoryDecisionAction(item, candidate) {
     const historyRows = [
       ["Наименование", offer.title], ["Единица", offer.price_unit], ["Артикул", offer.article],
       ["Производитель", offer.manufacturer], ["Характеристика / модель", offer.history_characteristic],
-      ["Историческая цена", offer.price === null || offer.price === undefined ? "Не указана" : `${offer.price} ${offer.currency || ""} / ${offer.price_unit || "ед."}`],
+      ["Историческая цена", (() => {
+        const amount = offer.price ?? provenance.effective_unit_price_gross;
+        if (amount === null || amount === undefined || amount === "") return "Не указана";
+        const base = `${amount} ${offer.currency || ""} / ${offer.price_unit || "ед."}`;
+        return offer.price === null || offer.price === undefined ? `${base} · не используется в расчёте` : base;
+      })()],
       ["Дата закупки", provenance.purchase_date],
       ...(provenance.counterparty ? [["Контрагент", provenance.counterparty]] : []),
       ["Склад", `${provenance.warehouse || "не указан"}${provenance.warehouse_truncated === true ? "… (значение сокращено)" : ""}`],
@@ -5580,6 +5632,7 @@ function renderHumanHistoryDecisionAction(item, candidate) {
     const identity = `data-row-id="${escapeHtml(sourceRowId)}" data-offer-id="${escapeHtml(offer.offer_id || "")}"`;
     return `<section class="history-fuzzy-confirmation" aria-label="Сравнение позиции с историей 1С">
       <div class="history-fuzzy-comparison"><section><h4>Исходная позиция</h4>${compareRows(sourceRows)}</section><section><h4>История 1С</h4>${compareRows(historyRows)}</section></div>
+      ${stateForCandidate.commercial_usable === false ? `<p class="history-fuzzy-warning" role="status">Цена не будет использована в расчётах: ${escapeHtml(manualHistoryCommercialReason(stateForCandidate.reason_code_commercial))}.</p>` : ""}
       <p class="history-fuzzy-warning">Название отличается и совпадение не подтверждено автоматически.</p>
       <p class="history-fuzzy-warning">Подтвердите только если это действительно одна и та же позиция.</p>
       <label class="history-fuzzy-assertion-label"><input type="checkbox" class="history-fuzzy-assertion" data-offer-id="${escapeHtml(offer.offer_id || "")}"> Я подтверждаю, что это одна и та же позиция</label>
@@ -5597,7 +5650,10 @@ function renderHumanHistoryDecisionAction(item, candidate) {
     return `<p class="history-confirmation-blocked" role="status">${escapeHtml(explanations[stateForCandidate.reason_code] || "Кандидат не прошёл проверку и не может быть подтверждён.")}</p>`;
   }
   const identity = `data-row-id="${escapeHtml(sourceRowId)}" data-offer-id="${escapeHtml(offer.offer_id || "")}"`;
-  return `<div class="history-human-confirmation"><p>Это историческая закупка из 1С. Подтверждение удостоверяет только идентичность позиции; дата и цена остаются историческими.</p><div class="history-confirmation-actions"><button type="button" class="button secondary history-confirm-candidate" ${identity}>Подтвердить эту запись</button><button type="button" class="button primary history-confirm-and-next" ${identity}>Подтвердить и далее</button></div></div>`;
+  const commercialNote = stateForCandidate.commercial_usable === false
+    ? `<p class="history-fuzzy-warning" role="status">Цена не будет использована в расчётах: ${escapeHtml(manualHistoryCommercialReason(stateForCandidate.reason_code_commercial))}.</p>`
+    : "";
+  return `<div class="history-human-confirmation"><p>Это историческая закупка из 1С. Подтверждение удостоверяет только идентичность позиции; дата и цена остаются историческими.</p>${commercialNote}<div class="history-confirmation-actions"><button type="button" class="button secondary history-confirm-candidate" ${identity}>Подтвердить эту запись</button><button type="button" class="button primary history-confirm-and-next" ${identity}>Подтвердить и далее</button></div></div>`;
 }
 
 function bindHumanHistoryDecisionActions(projectResult, item) {

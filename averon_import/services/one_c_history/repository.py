@@ -1142,7 +1142,10 @@ class OneCHistoryRepository:
                     except (TypeError, ValueError, OverflowError):
                         event_parser_version = 0
                         operation_metadata_valid = False
-                    currency_classification = classify_source_currency(source_facts, optional_facts)
+                    currency_classification = classify_source_currency(
+                        source_facts, optional_facts,
+                        organization_currency=source_facts.get("organization_currency"),
+                    )
                     currency_metadata_valid = True
                     if event_parser_version >= CURRENCY_CLASSIFICATION_PARSER_VERSION:
                         expected_currency_evidence = [list(item) for item in currency_classification["evidence"]]
@@ -1434,6 +1437,7 @@ class OneCHistoryRepository:
                         currency_status=currency_classification["status"],
                         currency_code=currency,
                         currency_basis=currency_classification["basis"],
+                        currency_default_applied=bool(currency_classification.get("default_applied")),
                         currency_source_value=currency_classification["source_value"],
                         group_currency_source_value=currency_classification["group_source_value"],
                         currency_evidence=tuple(currency_classification["evidence"]),

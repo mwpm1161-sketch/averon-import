@@ -113,7 +113,7 @@ item.historyDecisionCandidates = [{...eligible,confirmable:false,reason_code:"HI
 if (context.renderAction(item, {offer:candidate.offer,decision:"REVIEW"}).includes("Подтвердить эту запись")) throw new Error("Non-confirmable normalized candidate must not expose confirmation");
 item.historyDecisionCandidates = [eligible];
 const unprojectedFuzzyMarkup = context.renderAction(item, {offer:{...candidate.offer,offer_id:"fuzzy",history_retrieval_classification:"FUZZY"},decision:"REVIEW"});
-if (!unprojectedFuzzyMarkup.includes("Этот вариант показан для сравнения, но не доступен для подтверждения.") || unprojectedFuzzyMarkup.includes("Сравнить и подтвердить")) throw new Error("A transient fuzzy candidate needs a neutral unavailable diagnostic");
+if (!unprojectedFuzzyMarkup.includes("Найдите её через «Найти другую запись в истории 1С», чтобы подтвердить выбор.") || unprojectedFuzzyMarkup.includes("Сравнить и подтвердить")) throw new Error("A transient fuzzy candidate needs a neutral unavailable diagnostic with a manual-search hint");
 for (const decision of ["MATCH", "LIKELY_MATCH"]) {
   const actionable = {...fuzzyEligible,match:{...fuzzyEligible.match,decision},confirmable_for_explicit_fuzzy:true};
   const markup = context.renderAction({...item,historyDecisionCandidates:[actionable]}, {offer:fuzzyOffer,decision});

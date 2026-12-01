@@ -148,6 +148,9 @@ class OneCHistoryImportService:
         self._pending: dict[str, _PendingPreview] = {}
         self.structure_ai_provider_factory = structure_ai_provider_factory
         self.structure_ai_enabled = structure_ai_enabled
+        # Organization currency provider: applied only when the workbook has no
+        # usable source currency evidence (company_default provenance).
+        self.organization_currency_provider = None
         self._lock = threading.RLock()
         self._import_lock = threading.Lock()
         self._structure_ai_provider_lock = threading.Lock()
@@ -166,6 +169,16 @@ class OneCHistoryImportService:
                     path.unlink(missing_ok=True)
             except OSError:
                 continue
+
+    def _organization_currency(self) -> str | None:
+        provider = self.organization_currency_provider
+        if provider is None:
+            return None
+        try:
+            value = provider() if callable(provider) else provider
+        except Exception:
+            return None
+        return value if isinstance(value, str) and value.strip() else None
 
     def _prune_previews(self, owner_key: str | None = None) -> None:
         now = time.monotonic()
@@ -365,6 +378,7 @@ class OneCHistoryImportService:
                     event_field_mapping=event_mapping,
                     group_header_signature=detected.get("group_header_signature"),
                     event_header_signature=detected.get("event_header_signature"),
+                    organization_currency=self._organization_currency(),
                 )
             preview_id = uuid.uuid4().hex
             with self._lock:
@@ -905,6 +919,7 @@ class OneCHistoryImportService:
                 expected_source_sha256=request.source_sha256,
                 expected_plan_sha256=request.plan_sha256,
                 filename=pending.filename,
+                organization_currency=self._organization_currency(),
             )
             if inspection.get("status") != "candidate_verified_for_human_confirmation" or parsed is None:
                 reasons = inspection.get("reasons") or ["Повторная проверка плана не пройдена."]
@@ -1073,6 +1088,7 @@ class OneCHistoryImportService:
                 event_field_mapping=event_mapping,
                 group_header_signature=group_signature,
                 event_header_signature=event_signature,
+                organization_currency=self._organization_currency(),
             )
             record.detected = detected
             record.mapping_required = False
@@ -1259,6 +1275,7 @@ class OneCHistoryImportService:
                 expected_source_sha256=structure_confirmation.source_sha256,
                 expected_plan_sha256=structure_confirmation.plan_sha256,
                 filename=pending.filename,
+                organization_currency=self._organization_currency(),
             ) if structure_confirmation is not None else (
                 await asyncio.to_thread(
                     parse_workbook,
@@ -1278,6 +1295,7 @@ class OneCHistoryImportService:
                     event_field_mapping=event_mapping,
                     group_header_signature=detected.get("group_header_signature"),
                     event_header_signature=detected.get("event_header_signature"),
+                    organization_currency=self._organization_currency(),
                 )
             )
             if structure_confirmation is not None:

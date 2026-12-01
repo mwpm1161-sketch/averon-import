@@ -69,7 +69,8 @@ def _effective_history_currency(event: OneCHistoryEvent | None) -> tuple[str, st
     code, valid = normalize_currency_code(event.currency_code or event.currency)
     if not valid or not code:
         return "", "uncertain"
-    return code, "source"
+    basis = "company_default" if event.currency_basis == "company_default" else "source"
+    return code, basis
 
 
 def _intent_currency_target(intent: ProductIntent) -> tuple[str | None, bool]:
@@ -624,10 +625,6 @@ class OneCHistoryProvider:
                 and variant.provenance_valid
                 and event is not None
                 and event.item_id == indexed.item.item_id
-                and _history_price_source_eligible(event)
-                and _unit_basis_comparability(intent.unit, variant.raw_unit, event.raw_unit)["status"] in {"exact", "equivalent"}
-                and _currency_query_match(intent, event.currency_code) is not False
-                and not _later_event_requires_review(indexed.item.events, event)
             )
             offer = offer.model_copy(update={
                 "data_provenance": {
@@ -689,10 +686,6 @@ class OneCHistoryProvider:
             and variant.provenance_valid
             and event is not None
             and event.item_id == indexed.item.item_id
-            and _history_price_source_eligible(event)
-            and unit_comparability["status"] in {"exact", "equivalent"}
-            and _currency_query_match(intent, event.currency_code) is not False
-            and not _later_event_requires_review(indexed.item.events, event)
         )
         offer = offer.model_copy(update={
             "data_provenance": {
@@ -1110,6 +1103,7 @@ class OneCHistoryProvider:
             "latest_operation_basis": latest_event.operation_basis if latest_event is not None else "",
             "price_suppressed_by_later_event": later_event_requires_review,
             "currency_basis": currency_basis,
+            "currency_default_applied": currency_basis == "company_default",
             "currency_status": currency_event.currency_status if currency_event is not None else "missing",
             "currency_code": currency_event.currency_code if currency_event is not None else "",
             "currency_classification_basis": currency_event.currency_basis if currency_event is not None else "no_currency_evidence",

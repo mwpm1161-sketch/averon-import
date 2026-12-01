@@ -1329,6 +1329,7 @@ def reparse_confirmed_interpretation_plan(
     expected_source_sha256: str,
     expected_plan_sha256: str,
     filename: str | None = None,
+    organization_currency: str | None = None,
 ) -> tuple[dict[str, Any], ParsedWorkbook | None]:
     """Recheck and deterministically parse a bound plan; never writes or activates."""
     if not validate_interpretation_plan_candidate(payload):
@@ -1375,6 +1376,7 @@ def reparse_confirmed_interpretation_plan(
                 event_field_mapping=event_mapping,
                 structure_plan_sections=sections,
                 structure_plan_sha256=plan_digest,
+                organization_currency=organization_currency,
             )
             return inspection, parsed
     except OneCImportError as exc:

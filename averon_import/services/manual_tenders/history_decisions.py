@@ -23,6 +23,8 @@ from .repository import TenderWorkspaceError, TenderWorkspaceRepository
 from .history_fuzzy_eligibility import (
     MAX_FUZZY_RETRIEVAL_RANK,
     fuzzy_confirmation_eligibility_reason,
+    fuzzy_identity_eligibility_reason,
+    manual_identity_eligibility_reason,
     manual_search_confirmation_eligibility_reason,
 )
 from .history_projection import (
@@ -44,7 +46,7 @@ _OFFER_FIELDS = {
 }
 _PROVENANCE_FIELDS = {
     "source", "source_kind", "snapshot_version", "history_item_id", "selected_event_id",
-    "purchase_date", "counterparty", "price_basis", "effective_unit_price_gross", "currency_basis", "unit_family",
+    "purchase_date", "counterparty", "price_basis", "effective_unit_price_gross", "currency_basis", "currency_default_applied", "unit_family",
     "warehouse", "warehouse_truncated", "counterparty_truncated",
     "normalizer_revision", "normalized_name_signature",
     "manual_integrity_valid",
@@ -427,6 +429,7 @@ def _candidate_gate(
     canonical: dict[str, Any],
     candidate: dict[str, Any],
     *, confirmation_mode: str | None = None, explicit_identity_assertion: bool = False,
+    include_commercial: bool = True,
 ) -> tuple[str | None, str | None]:
     """Return (reason code, fingerprint); None reason means confirmable."""
     candidate = _expand_review_candidate(candidate)
@@ -522,7 +525,11 @@ def _candidate_gate(
     if offer.get("provider") != "one_c_history" or provenance.get("source") != "one_c_history" or provenance.get("source_kind") != "historical_purchase":
         return "HISTORY_CANDIDATE_PROVENANCE_INVALID", None
     if classification == "FUZZY":
-        fuzzy_reason = fuzzy_confirmation_eligibility_reason(
+        eligibility = (
+            fuzzy_confirmation_eligibility_reason if include_commercial
+            else fuzzy_identity_eligibility_reason
+        )
+        fuzzy_reason = eligibility(
             source, offer, provenance, match, route,
             expected_snapshot_version=run.get("history_catalog_version"),
             physical_excel_row=canonical.get("physical_excel_row"),
@@ -531,7 +538,11 @@ def _candidate_gate(
         if fuzzy_reason is not None:
             return fuzzy_reason, None
     elif manual_candidate:
-        manual_reason = manual_search_confirmation_eligibility_reason(
+        eligibility = (
+            manual_search_confirmation_eligibility_reason if include_commercial
+            else manual_identity_eligibility_reason
+        )
+        manual_reason = eligibility(
             source, offer, provenance, match, route,
             expected_snapshot_version=run.get("history_catalog_version"),
             physical_excel_row=canonical.get("physical_excel_row"),
@@ -548,6 +559,16 @@ def _candidate_gate(
                     else "MANUAL_SEARCH_CONFIRMATION"
                 ),
                 identity_assertion="SAME_PRODUCT_V1",
+            )
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return "HISTORY_CANDIDATE_EVIDENCE_INVALID", None
+        return None, fingerprint
+    if not include_commercial:
+        try:
+            fingerprint = _candidate_fingerprint(
+                tender_id=tender_id, workspace=workspace, run=run, source=source,
+                canonical=canonical, candidate=candidate,
+                confirmation_basis=None, identity_assertion=None,
             )
         except (KeyError, TypeError, ValueError, OverflowError):
             return "HISTORY_CANDIDATE_EVIDENCE_INVALID", None
@@ -831,6 +852,12 @@ class TenderHistoryDecisionStore:
                 tender_id, workspace, run, source, canonical, candidate,
                 confirmation_mode="EXPLICIT_MANUAL_HISTORY_SEARCH",
                 explicit_identity_assertion=True,
+                include_commercial=False,
+            )
+            commercial_reason, _ = _candidate_gate(
+                tender_id, workspace, run, source, canonical, candidate,
+                confirmation_mode="EXPLICIT_MANUAL_HISTORY_SEARCH",
+                explicit_identity_assertion=True,
             )
             offer, provenance, match = _public_review_candidate(candidate)
             return {
@@ -840,7 +867,9 @@ class TenderHistoryDecisionStore:
                 "price_provenance": provenance,
                 "match": match,
                 "confirmable_for_manual_search": reason is None,
-                "reason_code": reason,
+                "commercial_usable": commercial_reason is None,
+                "reason_code": reason or commercial_reason,
+                "reason_code_commercial": commercial_reason,
                 "confirmation_basis": "MANUAL_SEARCH_CONFIRMATION",
                 "manual_evidence_fingerprint": fingerprint,
             }
@@ -879,6 +908,8 @@ class TenderHistoryDecisionStore:
                     "match": public_match,
                     "confirmable": classification != "FUZZY" and reason is None,
                     "reason_code": fuzzy_reason if classification == "FUZZY" else reason,
+                    "commercial_usable": (fuzzy_reason if classification == "FUZZY" else reason) is None,
+                    "reason_code_commercial": fuzzy_reason if classification == "FUZZY" else reason,
                     "evidence_fingerprint": fingerprint,
                     "decision": None,
                     "confirmation_basis": _confirmation_basis(candidate),
@@ -951,6 +982,9 @@ class TenderHistoryDecisionStore:
         effective: dict[str, dict[str, Any]] = {}
         for row_id, confirmations in valid_confirms.items():
             _index, event, candidate, fingerprint = max(confirmations, key=lambda item: item[0])
+            commercial_reason, _ = _candidate_gate(
+                tender_id, workspace, run, sources[row_id], canonicals[row_id], candidate,
+            )
             item = {
                 "decision_id": event["decision_id"],
                 "candidate_offer_id": event["candidate_offer_id"],
@@ -961,6 +995,8 @@ class TenderHistoryDecisionStore:
                 "created_at": event["created_at"],
                 "candidate": candidate,
                 "confirmation_basis": event.get("confirmation_basis", "EXACT_CONFIRMATION"),
+                "commercial_usable": commercial_reason is None,
+                "commercial_reason_code": commercial_reason,
             }
             if "warehouse_evidence" in event:
                 item["warehouse_evidence"] = dict(event["warehouse_evidence"])
@@ -1091,6 +1127,7 @@ class TenderHistoryDecisionStore:
                 tender_id, workspace, run, source, canonical, candidate,
                 confirmation_mode="EXPLICIT_MANUAL_HISTORY_SEARCH",
                 explicit_identity_assertion=True,
+                include_commercial=False,
             )
             if reason is not None or fingerprint is None:
                 raise TenderWorkspaceError("Эту запись нельзя подтвердить из-за недостаточных или противоречивых данных.", 409, "TENDER_HISTORY_CANDIDATE_NOT_CONFIRMABLE")

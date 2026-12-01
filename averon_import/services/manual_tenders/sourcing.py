@@ -45,7 +45,7 @@ _PRICE_PROVENANCE_FIELDS = {
     "one_c_history": (
         "source", "source_kind", "snapshot_version", "history_item_id",
         "selected_event_id", "purchase_date", "price_basis",
-        "effective_unit_price_gross", "currency_basis", "unit_family",
+        "effective_unit_price_gross", "currency_basis", "currency_default_applied", "unit_family",
         "normalizer_revision", "normalized_name_signature", "warehouse",
         "warehouse_truncated", "counterparty", "counterparty_truncated",
     ),
