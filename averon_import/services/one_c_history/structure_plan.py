@@ -145,16 +145,19 @@ SAFE_HEADER_TERM_TOKENS: dict[str, str] = {
     "статус": "status",
 }
 UNREDACTED_HEADER_MARKER = "<untrusted text redacted>"
+# The supported scope is exactly one sheet, so the provider only needs an
+# opaque positional identifier. A neutral constant removes any possibility of
+# recovering the (possibly confidential) title from a hash.
+QWEN_SHEET_IDENTIFIER = "sheet_1"
 
 
 def qwen_sheet_identifier(sheet_name: str) -> str:
-    """Return a deterministic, non-reversible alias for a sheet title.
+    """Return the neutral identifier used for the single supported sheet.
 
-    The server can map it back to the selected sheet, but the model never sees
-    the original title, which may contain a client or project name.
+    The real title never leaves the server; ``complete_qwen_structure_candidate``
+    restores it from the verified preview after the model answers.
     """
-    digest = hashlib.sha256(str(sheet_name).encode("utf-8")).hexdigest()[:12]
-    return f"sheet_{digest}"
+    return QWEN_SHEET_IDENTIFIER
 
 
 def _safe_header_terms(text: str) -> list[str]:
@@ -568,7 +571,6 @@ def build_qwen_structure_context(
                 })
 
             context = {
-                "source_sha256": expected_source_sha256,
                 "parser_version": PARSER_VERSION,
                 "sheet_count": len(workbook.sheetnames),
                 "sheet_identifier": qwen_sheet_identifier(sheet.title),
@@ -576,9 +578,9 @@ def build_qwen_structure_context(
                 "sheet_max_column": max_column,
                 "scope": "selected_sheet_all_rows",
                 "context_notice": (
-                    "Source cell values, original header text and sheet titles are never sent. "
-                    "Only coordinates, cell types, controlled structural terms, canonical field names "
-                    "and redacted placeholders are included."
+                    "Source cell values, original header text, sheet titles and the document hash "
+                    "are never sent. Only coordinates, cell types, controlled structural terms, "
+                    "canonical field names and redacted placeholders are included."
                 ),
                 "merged_ranges": [
                     f"{get_column_letter(min_column)}{min_row}:{get_column_letter(max_column)}{max_row_}"

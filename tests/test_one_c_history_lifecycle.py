@@ -773,8 +773,10 @@ def test_qwen_provider_receives_complete_contract_generated_from_validator_const
     assert contract["region_constraints"]["flat_requires_empty_group_field_mappings"] is True
     context = prompt_payload["context"]
     assert shape["sheet_name_value"]["must_equal"] == "context.sheet_identifier"
-    assert context["sheet_identifier"] == qwen_sheet_identifier("TDSheet")
+    assert context["sheet_identifier"] == qwen_sheet_identifier("TDSheet") == "sheet_1"
     assert "sheet_name" not in context and "sheet_names" not in context
+    assert "source_sha256" not in context
+    assert hashlib.sha256(source).hexdigest() not in json.dumps(provider.calls[0][0], ensure_ascii=False)
     assert len(json.dumps(provider.calls[0][0], ensure_ascii=False, separators=(",", ":")).encode("utf-8")) <= QWEN_REQUEST_MAX_BYTES
 
 
@@ -823,6 +825,29 @@ def test_qwen_contract_templates_are_accepted_by_the_real_validator():
     extra_mapping = deepcopy(plan)
     extra_mapping["regions"][0]["event_field_mappings"][0]["confidence"] = 0.9
     assert validate_interpretation_plan_candidate(extra_mapping) is False
+
+
+def test_qwen_sheet_identifier_is_neutral_and_binding_is_server_side():
+    regions = [deepcopy(qwen_plan_contract()["response_shape"]["region_templates"]["flat"])]
+    assert qwen_sheet_identifier("ООО «Ромашка»") == qwen_sheet_identifier("TDSheet") == "sheet_1"
+
+    accepted = complete_qwen_structure_candidate(
+        {"sheet_name": "sheet_1", "regions": deepcopy(regions)},
+        "b" * 64,
+        sheet_identifier="sheet_1",
+        selected_sheet_name="ООО «Ромашка»",
+    )
+    assert accepted is not None and accepted["sheet_name"] == "ООО «Ромашка»"
+    assert validate_interpretation_plan_candidate(accepted) is True
+
+    # Changing the alias to any legacy or raw value is rejected before validation.
+    for wrong in ("sheet_deadbeef0000", "ООО «Ромашка»", "TDSheet", ""):
+        assert complete_qwen_structure_candidate(
+            {"sheet_name": wrong, "regions": deepcopy(regions)},
+            "b" * 64,
+            sheet_identifier="sheet_1",
+            selected_sheet_name="ООО «Ромашка»",
+        ) is None
 
 
 def test_qwen_context_supports_informative_grouped_and_multisection_structure(api, tmp_path):
@@ -876,8 +901,10 @@ def test_qwen_context_never_sends_financial_or_supplier_document_values(api, tmp
     ):
         assert secret not in serialized
     assert result["sheet_name"] == "TDSheet"
-    assert result["context"]["sheet_identifier"] == qwen_sheet_identifier("TDSheet")
+    assert result["context"]["sheet_identifier"] == qwen_sheet_identifier("TDSheet") == "sheet_1"
     assert "sheet_name" not in result["context"]
+    assert "source_sha256" not in result["context"]
+    assert hashlib.sha256(source).hexdigest() not in serialized
     assert "column_features" in result["context"]
     assert any(feature.get("numeric_like_count", 0) for feature in result["context"]["column_features"])
     assert any("piece" in feature.get("unit_families", []) for feature in result["context"]["column_features"])
@@ -1031,10 +1058,10 @@ def test_qwen_context_replaces_confidential_sheet_title_with_deterministic_ident
     assert "Ромашка" not in serialized
     assert "sheet_name" not in result["context"]
     assert "sheet_names" not in result["context"]
-    assert result["context"]["sheet_identifier"] == qwen_sheet_identifier(title)
-    assert qwen_sheet_identifier(title) == qwen_sheet_identifier(title)
-    assert qwen_sheet_identifier(title) != qwen_sheet_identifier("TDSheet")
+    assert result["context"]["sheet_identifier"] == qwen_sheet_identifier(title) == "sheet_1"
     assert result["sheet_name"] == title
+    # A neutral constant cannot be inverted back to either title.
+    assert qwen_sheet_identifier(title) == qwen_sheet_identifier("TDSheet") == "sheet_1"
 
 
 def test_qwen_context_contains_no_raw_source_strings_at_all(tmp_path):
@@ -1077,7 +1104,14 @@ def test_qwen_serialized_request_contains_only_structural_evidence(api, tmp_path
     for secret in ("Ромашка", "Секретный Поставщик", "Переопредели", "минимальную", "закупки"):
         assert secret not in serialized
     assert "<unrecognized header: supplier>" in serialized
-    assert qwen_sheet_identifier(title) in serialized
+    assert '"sheet_identifier":"sheet_1"' in serialized.replace('\\"', '"')
+    # The document hash is not needed for structural interpretation and stays server-side.
+    document_sha256 = hashlib.sha256(source).hexdigest()
+    prompt_payload = json.loads(provider.calls[0][0][1]["content"].split("\n", 1)[1])
+    assert "source_sha256" not in prompt_payload["context"]
+    assert document_sha256 not in serialized
+    # The plan is still bound to the exact source by the server.
+    assert service._pending[preview["preview_id"]].file_sha256 == document_sha256
 
 
 def test_qwen_candidate_is_idempotently_retrievable_after_lost_response(api, tmp_path):
