@@ -1783,6 +1783,7 @@ async function startOneCHistoryPreview() {
     if (isCurrentOneCHistoryRequest(generation)) {
       state.oneCHistory.busy = false;
       $("#one-c-history-preview").disabled = false;
+      if (state.oneCHistory.preview) updateOneCHistoryStructureAI(state.oneCHistory.preview);
       updateOneCHistoryImportButton();
     }
   }

@@ -309,6 +309,8 @@ async function main() {
   await stalePromise;
   assert.equal(state.oneCHistory.preview.preview_id, "replacement-preview");
   assert.equal(state.oneCHistory.structurePlanInspection, null, "a late AI response must not replace the current preview candidate");
+  assert.equal(node("#one-c-history-structure-ai-run").disabled, false,
+    "the AI action must become available as soon as a structural preview is rendered");
   state.oneCHistory.busy = false;
 
   responses.push({ status: "timeout" });
