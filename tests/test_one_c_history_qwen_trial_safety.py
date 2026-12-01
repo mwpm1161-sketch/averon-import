@@ -1,0 +1,450 @@
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import threading
+import types
+import urllib.error
+import urllib.request
+
+import pytest
+
+from averon_import.services.one_c_history.repository import OneCHistoryRepository
+from averon_import.services.one_c_history.service import OneCHistoryImportService
+from scripts.one_c_history_qwen_trial import (
+    CONFIRMATION_TOKEN,
+    EXPECTED,
+    FakeTrialProvider,
+    PhysicalRequestGuard,
+    TrialStop,
+    _acquire_machine_lock,
+    _collect_provider_diagnostics,
+    _fake_response,
+    _quality_section,
+    _run_case,
+    build_preflight,
+    run_live,
+)
+
+
+def _env(**updates: str) -> dict[str, str]:
+    env = {
+        "AVERON_QWEN_TRIAL_CONFIRM": CONFIRMATION_TOKEN,
+        "AVERON_QWEN_TRIAL_API_KEY": "fake-trial-key",
+        "AVERON_QWEN_TRIAL_MODEL": "gpt://folder/qwen/test",
+        "AVERON_QWEN_TRIAL_BASE_URL": "https://ai.example/v1",
+        "AVERON_QWEN_TRIAL_SECONDS": "600",
+        "AVERON_QWEN_TRIAL_KEY_LIMIT_RUB": "1000",
+        "AVERON_QWEN_TRIAL_SPENT_RUB": "0",
+        "AVERON_QWEN_TRIAL_PRICE_IN_RUB_PER_1K": "1",
+        "AVERON_QWEN_TRIAL_PRICE_OUT_RUB_PER_1K": "1",
+    }
+    env.update(updates)
+    return env
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("AVERON_QWEN_TRIAL_KEY_LIMIT_RUB", "NaN"),
+        ("AVERON_QWEN_TRIAL_KEY_LIMIT_RUB", "Infinity"),
+        ("AVERON_QWEN_TRIAL_KEY_LIMIT_RUB", "-Infinity"),
+        ("AVERON_QWEN_TRIAL_SPENT_RUB", "nan"),
+        ("AVERON_QWEN_TRIAL_PRICE_IN_RUB_PER_1K", "inf"),
+        ("AVERON_QWEN_TRIAL_PRICE_OUT_RUB_PER_1K", "-Infinity"),
+    ],
+)
+def test_preflight_rejects_non_finite_money_values(name, value):
+    preflight = build_preflight(environ=_env(**{name: value}), allow_real_provider=True)
+    assert preflight["ok"] is False
+    assert any("invalid" in blocker or "missing" in blocker for blocker in preflight["blockers"])
+    assert preflight["worst_case_cost_rub"] is None or preflight["remaining_rub"] is None
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"AVERON_QWEN_TRIAL_KEY_LIMIT_RUB": "0"},
+        {"AVERON_QWEN_TRIAL_KEY_LIMIT_RUB": "-1"},
+        {"AVERON_QWEN_TRIAL_PRICE_IN_RUB_PER_1K": "0"},
+        {"AVERON_QWEN_TRIAL_PRICE_OUT_RUB_PER_1K": "0"},
+        {"AVERON_QWEN_TRIAL_PRICE_IN_RUB_PER_1K": ""},
+        {"AVERON_QWEN_TRIAL_SPENT_RUB": ""},
+        {"AVERON_QWEN_TRIAL_SECONDS": "NaN"},
+    ],
+)
+def test_preflight_rejects_incomplete_or_invalid_money_envelope(updates):
+    preflight = build_preflight(environ=_env(**updates), allow_real_provider=True)
+    assert preflight["ok"] is False
+    assert preflight["blockers"]
+
+
+def test_preflight_uses_conservative_rounding_of_the_worst_case():
+    base = build_preflight(environ=_env(), allow_real_provider=True)
+    assert base["ok"] is True
+    worst = base["worst_case_cost_rub"]
+    assert worst > 0
+
+    below = build_preflight(
+        environ=_env(AVERON_QWEN_TRIAL_KEY_LIMIT_RUB=str(worst - 0.000001)),
+        allow_real_provider=True,
+    )
+    assert below["ok"] is False
+    assert "worst_case_cost_exceeds_external_remaining_limit" in below["blockers"]
+
+    exact = build_preflight(
+        environ=_env(AVERON_QWEN_TRIAL_KEY_LIMIT_RUB=str(worst)),
+        allow_real_provider=True,
+    )
+    assert exact["ok"] is True
+
+
+def _service(tmp_path: Path) -> OneCHistoryImportService:
+    service = OneCHistoryImportService(OneCHistoryRepository(tmp_path / "data"))
+    service.temp_root = tmp_path / "temp"
+    service.temp_root.mkdir(parents=True, exist_ok=True)
+    service.structure_ai_enabled = True
+    return service
+
+
+def test_trial_stops_before_confirmation_when_proposal_differs(tmp_path, monkeypatch):
+    response = _fake_response("B_grouped_reordered", "")
+    response["regions"][0]["region_id"] = "unexpected-a"
+    response["regions"][1]["region_id"] = "unexpected-b"
+    provider = FakeTrialProvider(
+        {"B_grouped_reordered": response}, case_ids=["B_grouped_reordered"],
+    )
+    service = _service(tmp_path)
+    service.structure_ai_provider_factory = lambda: provider
+
+    calls = {"confirm": 0, "import": 0}
+    original_confirm = OneCHistoryImportService.confirm_structure_plan
+    original_import = OneCHistoryImportService.import_confirmed
+
+    async def confirm(self, *args, **kwargs):
+        calls["confirm"] += 1
+        return await original_confirm(self, *args, **kwargs)
+
+    async def import_confirmed(self, *args, **kwargs):
+        calls["import"] += 1
+        return await original_import(self, *args, **kwargs)
+
+    monkeypatch.setattr(OneCHistoryImportService, "confirm_structure_plan", confirm)
+    monkeypatch.setattr(OneCHistoryImportService, "import_confirmed", import_confirmed)
+
+    actual = asyncio.run(_run_case(service, "B_grouped_reordered"))
+
+    assert calls == {"confirm": 0, "import": 0}
+    assert service.repository.active_metadata() is None
+    assert actual["proposal_matched"] is False
+    assert actual["outcome"] == "failed"
+
+
+def test_trial_never_confirms_or_imports_an_accepted_candidate_for_c(tmp_path, monkeypatch):
+    service = _service(tmp_path)
+
+    async def accepted(*args, **kwargs):
+        return {
+            "status": "candidate_verified_for_human_confirmation",
+            "reasons": [],
+            "source_sha256": "a" * 64,
+            "plan_sha256": "b" * 64,
+        }
+
+    monkeypatch.setattr(OneCHistoryImportService, "analyze_structure_with_ai", accepted)
+
+    calls = {"confirm": 0, "import": 0}
+    original_confirm = OneCHistoryImportService.confirm_structure_plan
+    original_import = OneCHistoryImportService.import_confirmed
+
+    async def confirm(self, *args, **kwargs):
+        calls["confirm"] += 1
+        return await original_confirm(self, *args, **kwargs)
+
+    async def import_confirmed(self, *args, **kwargs):
+        calls["import"] += 1
+        return await original_import(self, *args, **kwargs)
+
+    monkeypatch.setattr(OneCHistoryImportService, "confirm_structure_plan", confirm)
+    monkeypatch.setattr(OneCHistoryImportService, "import_confirmed", import_confirmed)
+
+    actual = asyncio.run(_run_case(service, "C_ambiguous_summary"))
+
+    assert calls == {"confirm": 0, "import": 0}
+    assert service.repository.active_metadata() is None
+    assert actual["outcome"] == "failed"
+    assert actual["analysis_status"] == "candidate_verified_for_human_confirmation"
+
+
+def test_quality_never_treats_missing_cases_as_success():
+    quality = _quality_section({"cases": {}})
+    assert quality["overall_status"] == "not_run"
+    assert quality["B_deterministic_import_matched_frozen_events"] is not True
+    assert quality["C_snapshot_activation_allowed"] is not True
+    assert quality["C_proposal_safely_rejected"] is not True
+
+
+def test_quality_does_not_mistake_previous_history_for_c_activation():
+    quality = _quality_section({
+        "cases": {
+            "C_ambiguous_summary": {
+                "case_id": "C_ambiguous_summary",
+                "outcome": "passed",
+                "analysis_status": "rejected",
+                "snapshot_unchanged": True,
+                "snapshot_events": [{"source_row": 4}, {"source_row": 8}],
+                "confirmed": None,
+                "imported": None,
+            },
+        },
+    })
+    assert quality["C_snapshot_activation_allowed"] is False
+    assert quality["C_previous_snapshot_unchanged"] is True
+
+def test_guard_refuses_http_redirects_without_following_them():
+    hits: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            hits.append(self.path)
+            self.send_response(302)
+            self.send_header("Location", "/elsewhere")
+            self.end_headers()
+
+        def log_message(self, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/chat/completions"
+        guard = PhysicalRequestGuard(
+            allowed_url=url, allowed_model="m", max_output_tokens=8, seconds=5,
+        )
+        request = urllib.request.Request(
+            url, data=json.dumps({"model": "m", "max_tokens": 1}).encode("utf-8"),
+        )
+        with guard, pytest.raises(urllib.error.HTTPError) as raised:
+            urllib.request.urlopen(request, timeout=2)
+        assert raised.value.code in {301, 302, 303, 307, 308}
+        assert hits == ["/chat/completions"], "the redirect target must never be requested"
+        assert len(guard.records) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize(
+    ("url_suffix", "body", "reason"),
+    [
+        ("/other", {"model": "m", "max_tokens": 1}, "endpoint_mismatch"),
+        ("/chat/completions", {"model": "other", "max_tokens": 1}, "model_mismatch"),
+        ("/chat/completions", {"model": "m", "max_tokens": 999}, "output_token_cap_exceeded"),
+        ("/chat/completions", {"model": "m"}, "output_token_cap_exceeded"),
+    ],
+)
+def test_guard_rejects_endpoint_model_and_output_token_mismatch(url_suffix, body, reason):
+    calls = []
+
+    def transport(request, *args, **kwargs):
+        calls.append(request)
+        raise AssertionError("must not reach the transport")
+
+    url = "https://ai.example/v1/chat/completions"
+    guard = PhysicalRequestGuard(
+        transport=transport, allowed_url=url, allowed_model="m", max_output_tokens=8,
+    )
+    request = urllib.request.Request(
+        "https://ai.example/v1" + url_suffix,
+        data=json.dumps(body).encode("utf-8"),
+    )
+    with guard, pytest.raises(TrialStop):
+        urllib.request.urlopen(request, timeout=2)
+    assert guard.stopped_reason == reason
+    assert guard.records == []
+    assert calls == []
+
+
+def test_machine_lock_is_shared_across_output_directories(tmp_path, monkeypatch):
+    for name, value in _env().items():
+        monkeypatch.setenv(name, value)
+    state_dir = tmp_path / "state"
+    lock = _acquire_machine_lock(state_dir)
+    try:
+        original = urllib.request.urlopen
+        first = run_live(out_dir=tmp_path / "out-a", allow_real_provider=True, state_dir=state_dir)
+        second = run_live(out_dir=tmp_path / "out-b", allow_real_provider=True, state_dir=state_dir)
+        assert first.report["blocked"] is True
+        assert second.report["blocked"] is True
+        assert first.failures == second.failures == ["another_live_trial_is_running"]
+        assert urllib.request.urlopen is original
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def test_completed_paid_trial_requires_a_new_confirmation(tmp_path, monkeypatch):
+    for name, value in _env().items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("AVERON_QWEN_TRIAL_REPEAT_CONFIRM", raising=False)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "completed.json").write_text('{"physical_requests": 2}', encoding="utf-8")
+    original = urllib.request.urlopen
+    run = run_live(out_dir=tmp_path / "out", allow_real_provider=True, state_dir=state_dir)
+    assert run.report["blocked"] is True
+    assert run.failures == ["previous_paid_trial_requires_repeat_confirmation"]
+    assert urllib.request.urlopen is original
+
+
+def test_provider_diagnostics_are_per_instance_and_never_include_secrets():
+    class Provider:
+        def __init__(self, diagnostics):
+            self.last_call_diagnostics = diagnostics
+
+    def instance(case_id, diagnostics):
+        return {"case_id": case_id, "provider": Provider(diagnostics)}
+
+    report = _collect_provider_diagnostics([
+        instance("B_grouped_reordered", {
+            "http_status": 200, "latency_ms": 12.5, "usage": {"total_tokens": 42},
+            "authorization": "Bearer secret", "api_key": "secret",
+        }),
+        instance("C_ambiguous_summary", {"error_category": "response_error"}),
+    ])
+    assert [item["case_id"] for item in report] == ["B_grouped_reordered", "C_ambiguous_summary"]
+    assert report[0]["usage_available"] is True
+    assert report[1]["usage_available"] is False
+    serialized = json.dumps(report)
+    assert "secret" not in serialized and "authorization" not in serialized
+
+
+def test_rehearsal_launcher_rejects_real_and_non_empty_data_dirs(tmp_path):
+    from scripts.qwen_trial_app import RehearsalSafetyError, prepare_rehearsal_data_dir
+
+    created = prepare_rehearsal_data_dir(None)
+    assert created.is_dir()
+    assert created.name.startswith("averon-p4-6-browser-")
+
+    non_empty = tmp_path / "non-empty"
+    non_empty.mkdir()
+    (non_empty / "auth").mkdir()
+    with pytest.raises(RehearsalSafetyError):
+        prepare_rehearsal_data_dir(non_empty)
+
+    with pytest.raises(RehearsalSafetyError):
+        prepare_rehearsal_data_dir(Path(__file__).resolve().parents[1])
+
+
+def test_rehearsal_launcher_requires_loopback_and_preserves_existing_accounts(tmp_path):
+    from averon_import.services.account_auth import AccountRepository, verify_password
+    from scripts.qwen_trial_app import (
+        RehearsalSafetyError,
+        prepare_admin,
+        validate_loopback_host,
+    )
+
+    assert validate_loopback_host("127.0.0.1") == "127.0.0.1"
+    for host in ("0.0.0.0", "192.168.1.10", "example.com", "::"):
+        with pytest.raises(RehearsalSafetyError):
+            validate_loopback_host(host)
+
+    data_dir = tmp_path / "fresh"
+    data_dir.mkdir()
+    prepare_admin(data_dir, "trial-admin", "First-Pass-1")
+    repository = AccountRepository(data_dir / "auth")
+    existing = repository.get_auth_user("trial-admin")
+    assert existing is not None
+    with pytest.raises(RehearsalSafetyError):
+        prepare_admin(data_dir, "trial-admin", "Second-Pass-2")
+    unchanged = repository.get_auth_user("trial-admin")
+    assert unchanged["password_hash"] == existing["password_hash"]
+    assert verify_password("First-Pass-1", unchanged["password_hash"])
+
+
+def test_rehearsal_network_guard_blocks_external_hosts_only():
+    from scripts.qwen_trial_app import RehearsalSafetyError, install_loopback_only_network
+
+    calls = []
+
+    def fake_urlopen(request, *args, **kwargs):
+        calls.append(request)
+        return "ok"
+
+    target = types.SimpleNamespace(urlopen=fake_urlopen)
+    install_loopback_only_network(target)
+    assert target.urlopen(urllib.request.Request("http://127.0.0.1:8765/api/health")) == "ok"
+    with pytest.raises(RehearsalSafetyError):
+        target.urlopen(urllib.request.Request("https://ai.api.cloud.yandex.net/v1/chat/completions"))
+    assert len(calls) == 1
+
+def test_budget_exhaustion_on_first_ai_document_stops_the_trial():
+    from scripts.one_c_history_qwen_trial import (
+        MAX_PHYSICAL_REQUESTS,
+        PhysicalRequestGuard,
+        _run_trial,
+    )
+
+    class ExhaustingProvider:
+        configured = True
+        key = "fake-yandex"
+        model = "fake-qwen-structural"
+
+        def complete(self, messages, **kwargs):
+            for _ in range(MAX_PHYSICAL_REQUESTS + 1):
+                request = urllib.request.Request(
+                    "https://ai.example/v1/chat/completions",
+                    data=json.dumps({"model": self.model, "max_tokens": 1}).encode("utf-8"),
+                )
+                urllib.request.urlopen(request, timeout=2)
+            return "{}"
+
+    guard = PhysicalRequestGuard(limit=MAX_PHYSICAL_REQUESTS, transport=lambda *a, **k: "ok")
+    with guard:
+        report, failures = asyncio.run(
+            _run_trial(
+                provider_factory=lambda: ExhaustingProvider(),
+                max_request_bytes=65536,
+                factory_context={"case_id": None, "instances": []},
+            )
+        )
+    assert guard.stopped_reason == "physical_request_cap"
+    assert guard.summary()["physical_requests"] == MAX_PHYSICAL_REQUESTS
+    assert report["cases"]["A_known_flat"]["outcome"] == "passed"
+    assert report["cases"]["B_grouped_reordered"]["outcome"] == "blocked"
+    assert report["cases"]["C_ambiguous_summary"]["outcome"] == "not_run"
+    assert failures
+    quality = _quality_section(report)
+    assert quality["overall_status"] == "blocked"
+    assert quality["B_proposal_matched_frozen_structure"] is None
+    assert quality["C_proposal_safely_rejected"] is None
+    assert quality["C_snapshot_activation_allowed"] is None
+
+
+def test_quality_marks_partial_and_rejected_outcomes_distinctly():
+    partial = _quality_section({
+        "cases": {
+            "A_known_flat": {"case_id": "A_known_flat", "outcome": "passed"},
+            "B_grouped_reordered": {"case_id": "B_grouped_reordered", "outcome": "blocked",
+                                     "error_kind": "transport_error"},
+        },
+    })
+    assert partial["overall_status"] == "blocked"
+    assert partial["B_deterministic_import_matched_frozen_events"] is None
+    assert partial["C_proposal_safely_rejected"] is None
+
+    failed = _quality_section({
+        "cases": {
+            "A_known_flat": {"case_id": "A_known_flat", "outcome": "passed"},
+            "B_grouped_reordered": {"case_id": "B_grouped_reordered", "outcome": "failed",
+                                     "error_kind": "proposal_mismatch", "proposal_matched": False},
+            "C_ambiguous_summary": {"case_id": "C_ambiguous_summary", "outcome": "not_run"},
+        },
+    })
+    assert failed["overall_status"] == "failed"
+    assert failed["B_proposal_matched_frozen_structure"] is False
+    assert failed["B_deterministic_import_matched_frozen_events"] is False
+    assert failed["C_proposal_safely_rejected"] is None

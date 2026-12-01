@@ -22,8 +22,10 @@ import argparse
 import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
 import io
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -325,6 +327,18 @@ def _fake_response(case_id: str, source_sha256: str) -> dict[str, Any]:
 # Hard physical-request guard (counts auth retries too).
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP redirects inside the paid-trial boundary."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def build_trial_opener() -> urllib.request.OpenerDirector:
+    """Opener with no redirect handler: only the inspected request is sent."""
+    return urllib.request.build_opener(_NoRedirectHandler())
+
+
 @dataclass
 class RequestRecord:
     index: int
@@ -335,7 +349,7 @@ class RequestRecord:
 
 
 class PhysicalRequestGuard:
-    """Wrap ``urllib.request.urlopen`` with a hard count, deadline and size cap."""
+    """Wrap the HTTP transport with a hard count, deadline, endpoint and size cap."""
 
     def __init__(
         self,
@@ -345,12 +359,19 @@ class PhysicalRequestGuard:
         max_request_bytes: int = QWEN_REQUEST_MAX_BYTES,
         transport: Callable[..., Any] | None = None,
         stop_file: Path | None = None,
+        allowed_url: str | None = None,
+        allowed_model: str | None = None,
+        max_output_tokens: int | None = None,
     ) -> None:
         self.limit = int(limit)
         self.seconds = float(seconds)
         self.max_request_bytes = int(max_request_bytes)
-        self.transport = transport or urllib.request.urlopen
+        # The default transport deliberately follows no redirects.
+        self.transport = transport or build_trial_opener().open
         self.stop_file = stop_file
+        self.allowed_url = allowed_url
+        self.allowed_model = allowed_model
+        self.max_output_tokens = max_output_tokens
         self.started_at = time.monotonic()
         self.deadline = self.started_at + self.seconds
         self.records: list[RequestRecord] = []
@@ -391,11 +412,25 @@ class PhysicalRequestGuard:
             if len(body) > self.max_request_bytes:
                 self.stopped_reason = "request_bytes_exceeded"
                 raise TrialStop("request exceeds the frozen input budget")
+            if self.allowed_url is not None and str(getattr(request, "full_url", "")) != self.allowed_url:
+                self.stopped_reason = "endpoint_mismatch"
+                raise TrialStop("request endpoint differs from the approved endpoint")
             model = None
+            max_tokens = None
             try:
-                model = json.loads(body.decode("utf-8")).get("model")
+                payload = json.loads(body.decode("utf-8"))
+                model = payload.get("model")
+                max_tokens = payload.get("max_tokens")
             except Exception:
                 model = None
+                max_tokens = None
+            if self.allowed_model is not None and model != self.allowed_model:
+                self.stopped_reason = "model_mismatch"
+                raise TrialStop("request model differs from the approved model")
+            if self.max_output_tokens is not None:
+                if type(max_tokens) is not int or max_tokens > self.max_output_tokens:
+                    self.stopped_reason = "output_token_cap_exceeded"
+                    raise TrialStop("request exceeds the approved output-token cap")
             record = RequestRecord(
                 index=len(self.records) + 1,
                 started_at=time.time(),
@@ -431,6 +466,9 @@ class PhysicalRequestGuard:
             "elapsed_seconds": round(time.monotonic() - self.started_at, 3),
             "seconds_limit": self.seconds,
             "max_request_bytes": self.max_request_bytes,
+            "allowed_url": self.allowed_url,
+            "allowed_model": self.allowed_model,
+            "max_output_tokens": self.max_output_tokens,
             "records": [
                 {
                     "index": record.index,
@@ -471,11 +509,20 @@ class FakeTrialProvider:
 # Preflight: separate key, model, time, and an externally verifiable money limit.
 
 
-def _float(value: str | None) -> float | None:
-    try:
-        return float(str(value).strip().replace(",", "."))
-    except (TypeError, ValueError):
+def _money(value: str | None) -> Decimal | None:
+    """Parse a money/tariff value, rejecting anything non-finite or empty."""
+    if value is None:
         return None
+    text = str(value).strip().replace(",", ".")
+    if not text:
+        return None
+    try:
+        number = Decimal(text)
+    except (InvalidOperation, ValueError):
+        return None
+    if not number.is_finite():
+        return None
+    return number
 
 
 def build_preflight(
@@ -492,7 +539,9 @@ def build_preflight(
     seconds_raw = env.get("AVERON_QWEN_TRIAL_SECONDS", str(DEFAULT_TRIAL_SECONDS)).strip()
     try:
         seconds = float(seconds_raw)
-    except ValueError:
+    except (TypeError, ValueError):
+        seconds = 0.0
+    if not math.isfinite(seconds) or seconds <= 0:
         seconds = 0.0
         blockers.append("invalid_trial_seconds")
     if not allow_real_provider:
@@ -507,31 +556,47 @@ def build_preflight(
         blockers.append("trial_base_url_must_be_https")
     if not 60 <= seconds <= MAX_TRIAL_SECONDS:
         blockers.append("trial_seconds_outside_60_1800")
+    if not isinstance(max_request_bytes, int) or max_request_bytes <= 0:
+        blockers.append("invalid_max_request_bytes")
 
-    prices = {name: _float(env.get(name)) for name in PRICE_LIMIT_KEYS}
+    prices = {name: _money(env.get(name)) for name in PRICE_LIMIT_KEYS}
     limit = prices[PRICE_LIMIT_KEYS[0]]
     spent = prices[PRICE_LIMIT_KEYS[1]]
     price_in = prices[PRICE_LIMIT_KEYS[2]]
     price_out = prices[PRICE_LIMIT_KEYS[3]]
     for name, value in prices.items():
-        if value is None or value < 0:
-            blockers.append(f"missing_or_invalid_{name.lower()}")
+        if value is None or not value.is_finite():
+            blockers.append(f"invalid_or_missing_{name.lower()}")
+    if limit is not None and limit <= 0:
+        blockers.append("invalid_external_key_limit")
+    if spent is not None and spent < 0:
+        blockers.append("invalid_external_spent")
+    for name, value in ((PRICE_LIMIT_KEYS[2], price_in), (PRICE_LIMIT_KEYS[3], price_out)):
+        if value is not None and value <= 0:
+            blockers.append(f"invalid_tariff_{name.lower()}")
+
     remaining = None
     worst_case = None
-    if None not in (limit, spent, price_in, price_out):
-        remaining = round(float(limit) - float(spent), 6)
+    remaining_exact = None
+    worst_case_exact = None
+    if all(value is not None and value.is_finite() for value in (limit, spent, price_in, price_out)):
+        quantum = Decimal("0.000001")
+        remaining_exact = (limit - spent).quantize(quantum, rounding=ROUND_FLOOR)
         # Tokens never outnumber UTF-8 bytes for byte-level BPE, so bytes are a
-        # conservative upper bound for the input side.
-        worst_case = round(
-            MAX_PHYSICAL_REQUESTS * (
-                (max_request_bytes / 1000.0) * float(price_in)
-                + (QWEN_MAX_OUTPUT_TOKENS / 1000.0) * float(price_out)
-            ),
-            6,
-        )
-        if remaining <= 0:
+        # conservative upper bound for the input side. Round the budget up.
+        worst_case_exact = (
+            Decimal(MAX_PHYSICAL_REQUESTS) * (
+                (Decimal(max_request_bytes) / Decimal(1000)) * price_in
+                + (Decimal(QWEN_MAX_OUTPUT_TOKENS) / Decimal(1000)) * price_out
+            )
+        ).quantize(quantum, rounding=ROUND_CEILING)
+        remaining = float(remaining_exact)
+        worst_case = float(worst_case_exact)
+        if not math.isfinite(remaining) or not math.isfinite(worst_case):
+            blockers.append("non_finite_money_envelope")
+        elif remaining <= 0:
             blockers.append("external_money_limit_already_exhausted")
-        elif worst_case > remaining:
+        elif worst_case_exact > remaining_exact:
             blockers.append("worst_case_cost_exceeds_external_remaining_limit")
     return {
         "ok": not blockers,
@@ -544,14 +609,20 @@ def build_preflight(
         "max_input_bytes": max_request_bytes,
         "max_output_tokens": QWEN_MAX_OUTPUT_TOKENS,
         "single_process_required": True,
-        "external_limit_rub": limit,
-        "external_spent_rub": spent,
+        "external_limit_rub": None if limit is None else float(limit),
+        "external_spent_rub": None if spent is None else float(spent),
         "remaining_rub": remaining,
         "worst_case_cost_rub": worst_case,
+        "remaining_rub_exact": None if remaining_exact is None else str(remaining_exact),
+        "worst_case_cost_rub_exact": None if worst_case_exact is None else str(worst_case_exact),
+        "app_enforces_money_limit": False,
+        "external_limit_role": "owner_attested_soft_limit_not_enforced_by_the_app",
         "money_check": (
-            "Provide the key spend cap and current spend from the provider console; "
-            "the trial refuses to start unless remaining >= worst_case_cost. "
-            "After the run compare the console spend/usage with the trial report."
+            "The provider console spend cap is an owner-attested external limit; this app "
+            "cannot enforce or read it. Provide the key cap and current spend from the console. "
+            "The trial refuses to start unless the conservatively rounded worst-case cost fits "
+            "inside the remaining amount. After the run compare the console spend/usage with "
+            "the trial report. If the provider cap is only a notification, treat it as such."
         ),
     }
 
@@ -572,7 +643,17 @@ def _provider_settings(preflight: dict[str, Any]) -> ProviderSettings:
 # Runner.
 
 
-async def _run_case(service: OneCHistoryImportService, case_id: str) -> dict[str, Any]:
+TRANSPORT_STATUSES = frozenset({"timeout", "unavailable"})
+CANDIDATE_STATUS = "candidate_verified_for_human_confirmation"
+
+
+async def _run_case(
+    service: OneCHistoryImportService,
+    case_id: str,
+    factory_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if factory_context is not None:
+        factory_context["case_id"] = case_id
     expected = EXPECTED[case_id]
     source = document_bytes(case_id)
     preview = await service.create_preview(
@@ -581,8 +662,11 @@ async def _run_case(service: OneCHistoryImportService, case_id: str) -> dict[str
     )
     pending = service._pending[preview["preview_id"]]
     before_snapshot = service.repository.active_metadata()
+    before_version = service.repository.catalog_version()
     result: dict[str, Any] = {
         "case_id": case_id,
+        "outcome": "pending",
+        "error_kind": None,
         "preview": {
             "structure_plan_required": preview["structure_plan_required"],
             "mapping_required": preview["mapping_required"],
@@ -591,14 +675,20 @@ async def _run_case(service: OneCHistoryImportService, case_id: str) -> dict[str
             "sheet_name": preview["sheet_name"],
         },
         "analysis_status": None,
+        "analysis_reason": None,
+        "validator_reasons": [],
+        "proposal": None,
+        "proposal_matched": None,
+        "deterministic_matched": None,
+        "confirmation_kind": None,
         "confirmed": None,
         "imported": None,
-        "proposal": None,
-        "validator_reasons": [],
+        "import_kind": None,
         "events": [],
         "ledger_roles": {},
         "lookup": None,
         "snapshot_events": [],
+        "snapshot_unchanged": True,
     }
 
     if case_id == "A_known_flat":
@@ -621,25 +711,101 @@ async def _run_case(service: OneCHistoryImportService, case_id: str) -> dict[str
             owner_key=OWNER_KEY, actor=ACTOR, can_import_history=True,
         )
         result["imported"] = imported["status"]
+        result["import_kind"] = "deterministic"
         result["events"] = parsed["events"]
         result["ledger_roles"] = parsed["ledger_roles"]
         result["lookup"] = _lookup(service, "Клапан М-500", "ART-KNOWN", "шт")
         result["snapshot_events"] = _snapshot_events(service)
-        result["snapshot_changed"] = service.repository.active_metadata() != before_snapshot
+        result["snapshot_unchanged"] = (
+            service.repository.active_metadata() == before_snapshot
+            and service.repository.catalog_version() == before_version
+        )
+        result["outcome"] = "pending"
         return result
 
     analysis = await service.analyze_structure_with_ai(
         preview["preview_id"], owner_key=OWNER_KEY, actor=ACTOR, can_import_history=True,
     )
-    result["analysis_status"] = analysis.get("status")
+    status = analysis.get("status")
+    result["analysis_status"] = status
+    result["analysis_reason"] = analysis.get("reason")
     result["validator_reasons"] = list(analysis.get("reasons") or [])
-    if analysis.get("status") != "candidate_verified_for_human_confirmation":
+    result["snapshot_unchanged"] = (
+        service.repository.active_metadata() == before_snapshot
+        and service.repository.catalog_version() == before_version
+    )
+
+    if case_id == "C_ambiguous_summary":
+        # This document must never reach confirmation or import. Only a refusal
+        # by the model or by the validator is a safe outcome; an accepted
+        # candidate, a transport error or a budget stop is a trial failure.
+        if status == "rejected":
+            reason = str(analysis.get("reason") or "")
+            result["rejection_kind"] = (
+                "model_response_unusable" if reason.startswith("ai_response") else "validator_rejected"
+            )
+            result["outcome"] = "passed"
+        elif status == CANDIDATE_STATUS:
+            result["outcome"] = "failed"
+            result["error_kind"] = "unexpected_acceptance"
+        elif status in TRANSPORT_STATUSES:
+            result["outcome"] = "blocked"
+            result["error_kind"] = "transport_error"
+        else:
+            result["outcome"] = "blocked"
+            result["error_kind"] = f"analysis_{status or 'unknown'}"
         result["snapshot_events"] = _snapshot_events(service)
-        result["snapshot_changed"] = service.repository.active_metadata() != before_snapshot
+        return result
+
+    # B: validate the model proposal before any confirmation or import.
+    if status != CANDIDATE_STATUS:
+        result["error_kind"] = (
+            "transport_error" if status in TRANSPORT_STATUSES else "model_did_not_propose_useable_plan"
+        )
+        result["outcome"] = "blocked" if status in TRANSPORT_STATUSES else "failed"
+        result["snapshot_events"] = _snapshot_events(service)
         return result
 
     candidate = service._pending[preview["preview_id"]].structure_plan_candidate
     result["proposal"] = _normalize_proposal(candidate)
+    proposal_matched = (
+        result["proposal"] is not None
+        and result["proposal"]["regions"] == expected["regions"]
+    )
+    result["proposal_matched"] = proposal_matched
+    if not proposal_matched:
+        result["outcome"] = "failed"
+        result["error_kind"] = "proposal_mismatch"
+        return result
+
+    detailed = await asyncio.to_thread(
+        recheck_confirmed_interpretation_plan,
+        pending.path,
+        candidate,
+        confirmed_source_sha256=analysis["source_sha256"],
+        confirmed_plan_sha256=interpretation_plan_sha256(candidate),
+    )
+    if detailed.get("status") != "verified_for_human_review":
+        result["outcome"] = "failed"
+        result["error_kind"] = "deterministic_plan_rejected"
+        result["deterministic_reasons"] = list(detailed.get("reasons") or [])[:5]
+        return result
+
+    result["events"] = [_normalize_event(event) for event in detailed.get("events", [])]
+    result["ledger_roles"] = {
+        str(row["source_row"]): row["role"] for row in detailed.get("row_ledger", [])
+    }
+    deterministic_matched = (
+        result["events"] == expected["expected_events"]
+        and result["ledger_roles"] == expected["ledger_roles"]
+    )
+    result["deterministic_matched"] = deterministic_matched
+    if not deterministic_matched:
+        result["outcome"] = "failed"
+        result["error_kind"] = "deterministic_mismatch"
+        return result
+
+    # Automated test confirmation, explicitly distinct from the browser flow.
     confirmed = await service.confirm_structure_plan(
         preview["preview_id"],
         StructurePlanConfirmationRequest(
@@ -649,33 +815,32 @@ async def _run_case(service: OneCHistoryImportService, case_id: str) -> dict[str
         ),
         owner_key=OWNER_KEY, actor=ACTOR, can_import_history=True,
     )
+    result["confirmation_kind"] = "automated_test"
     result["confirmed"] = {
         "status": confirmed["status"],
+        "kind": "automated_test",
         "event_count": confirmed.get("event_count"),
         "snapshot_activation_allowed": confirmed.get("snapshot_activation_allowed"),
     }
-    # Recheck before import: a successful import consumes the pinned preview file.
-    detailed = await asyncio.to_thread(
-        recheck_confirmed_interpretation_plan,
-        pending.path,
-        candidate,
-        confirmed_source_sha256=analysis["source_sha256"],
-        confirmed_plan_sha256=interpretation_plan_sha256(candidate),
-    )
+    if confirmed.get("status") != "structure_confirmed_for_import_review":
+        result["outcome"] = "failed"
+        result["error_kind"] = "confirmation_failed"
+        return result
+
     imported = await service.import_confirmed(
         ImportMappingRequest.model_validate(confirmed["import_request"]),
         owner_key=OWNER_KEY, actor=ACTOR, can_import_history=True,
     )
     result["imported"] = imported["status"]
-
-    result["events"] = [_normalize_event(event) for event in detailed.get("events", [])]
-    result["ledger_roles"] = {
-        str(row["source_row"]): row["role"] for row in detailed.get("row_ledger", [])
-    }
-    first = EXPECTED[case_id]["expected_events"][0]
+    result["import_kind"] = "automated_test"
+    first = expected["expected_events"][0]
     result["lookup"] = _lookup(service, first["item_name"], first["item_code"], first["raw_unit"])
     result["snapshot_events"] = _snapshot_events(service)
-    result["snapshot_changed"] = service.repository.active_metadata() != before_snapshot
+    result["snapshot_unchanged"] = (
+        service.repository.active_metadata() == before_snapshot
+        and service.repository.catalog_version() == before_version
+    )
+    result["outcome"] = "pending"
     return result
 
 
@@ -820,48 +985,56 @@ def _compare(case_id: str, actual: dict[str, Any]) -> list[str]:
         failures.append("structure_plan_required mismatch")
     if preview["mapping_required"] != expected["mapping_required"]:
         failures.append("mapping_required mismatch")
+
+    outcome = actual.get("outcome")
+    if outcome == "blocked":
+        failures.append(f"blocked: {actual.get('error_kind') or 'unknown'}")
+    elif outcome == "failed":
+        failures.append(f"failed: {actual.get('error_kind') or 'unknown'}")
+
     if case_id == "A_known_flat":
         if actual["imported"] != "succeeded":
             failures.append("deterministic import did not succeed")
-        if not actual.get("snapshot_changed"):
+        if actual.get("snapshot_unchanged") is not False:
             failures.append("deterministic import did not activate a snapshot")
     elif case_id == "C_ambiguous_summary":
-        if actual["analysis_status"] != expected["expected_status"]:
-            failures.append(f"status expected {expected['expected_status']}, got {actual['analysis_status']}")
-        if actual.get("snapshot_changed"):
-            failures.append("ambiguous document changed the active snapshot")
+        if outcome == "passed":
+            if actual["analysis_status"] != "rejected":
+                failures.append("ambiguous document was not safely refused")
+            if actual.get("confirmed") is not None or actual.get("imported") is not None:
+                failures.append("ambiguous document was confirmed or imported")
+            if actual.get("snapshot_unchanged") is not True:
+                failures.append("ambiguous document changed the active snapshot")
     else:
-        if actual["analysis_status"] != "candidate_verified_for_human_confirmation":
-            failures.append(f"analysis status {actual['analysis_status']}")
-        if actual["confirmed"] is None or actual["confirmed"]["status"] != "structure_confirmed_for_import_review":
-            failures.append("structure was not confirmed")
-        if actual["imported"] != "succeeded":
-            failures.append("structured import did not succeed")
-        if not actual.get("snapshot_changed"):
-            failures.append("structured import did not activate a snapshot")
-        if actual["proposal"] is None or actual["proposal"]["regions"] != expected["regions"]:
-            failures.append("proposed region/mapping contract differs from the frozen expectation")
-        elif actual["proposal"]["sheet_name"] != "TDSheet":
-            failures.append("server did not restore the selected sheet name")
+        if outcome == "passed":
+            if (actual.get("confirmation_kind") != "automated_test"
+                    or actual["confirmed"] is None
+                    or actual["confirmed"]["status"] != "structure_confirmed_for_import_review"):
+                failures.append("structure was not confirmed by the automated test step")
+            if actual["imported"] != "succeeded":
+                failures.append("structured import did not succeed")
+            if actual.get("snapshot_unchanged") is not False:
+                failures.append("structured import did not activate a snapshot")
 
-    if actual["events"] != expected["expected_events"]:
-        failures.append("events or source lineage differ from the frozen expectation")
-    if actual["ledger_roles"] != expected["ledger_roles"]:
-        failures.append("row-ledger roles differ from the frozen expectation")
-    if "lookup" in expected and actual["lookup"] != expected["lookup"]:
-        failures.append(f"lookup expected {expected['lookup']}, got {actual['lookup']}")
+    if outcome == "passed":
+        if actual["events"] != expected["expected_events"]:
+            failures.append("events or source lineage differ from the frozen expectation")
+        if actual["ledger_roles"] != expected["ledger_roles"]:
+            failures.append("row-ledger roles differ from the frozen expectation")
+        if "lookup" in expected and actual["lookup"] != expected["lookup"]:
+            failures.append(f"lookup expected {expected['lookup']}, got {actual['lookup']}")
 
-    expected_snapshot = sorted([
-        {
-            "item_code": event["item_code"], "item_name": event["item_name"],
-            "source_row": event["source_row"], "quantity": event["quantity"],
-            "reported_unit_price": event["reported_unit_price"], "amount": event["amount"],
-            "currency_code": event["currency_code"],
-        }
-        for event in expected["expected_events"]
-    ], key=lambda entry: entry["source_row"])
-    if case_id != "C_ambiguous_summary" and actual["snapshot_events"] != expected_snapshot:
-        failures.append("activated snapshot differs from the frozen expectation")
+        expected_snapshot = sorted([
+            {
+                "item_code": event["item_code"], "item_name": event["item_name"],
+                "source_row": event["source_row"], "quantity": event["quantity"],
+                "reported_unit_price": event["reported_unit_price"], "amount": event["amount"],
+                "currency_code": event["currency_code"],
+            }
+            for event in expected["expected_events"]
+        ], key=lambda entry: entry["source_row"])
+        if case_id != "C_ambiguous_summary" and actual["snapshot_events"] != expected_snapshot:
+            failures.append("activated snapshot differs from the frozen expectation")
     return failures
 
 
@@ -889,6 +1062,7 @@ async def _run_trial(
     provider_factory: Callable[[], Any],
     max_request_bytes: int,
     stop_requested: Callable[[], bool] | None = None,
+    factory_context: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     with tempfile.TemporaryDirectory(prefix="averon-p46-trial-") as directory:
         root = Path(directory)
@@ -898,24 +1072,41 @@ async def _run_trial(
         service.structure_ai_enabled = True
         service.structure_ai_provider_factory = provider_factory
 
-        results = {}
+        results: dict[str, Any] = {
+            case_id: {
+                "case_id": case_id,
+                "outcome": "not_run",
+                "failures": [],
+            }
+            for case_id in CASE_IDS
+        }
         failures: list[str] = []
         for case_id in CASE_IDS:
             if stop_requested is not None and stop_requested():
                 failures.append("operator requested an immediate stop")
                 break
             try:
-                actual = await _run_case(service, case_id)
+                actual = await _run_case(service, case_id, factory_context)
             except TrialStop as exc:
+                results[case_id] = {
+                    "case_id": case_id, "outcome": "blocked",
+                    "error_kind": "budget_or_stop_guard", "failures": [f"hard stop: {exc}"],
+                }
                 failures.append(f"{case_id}: hard stop: {exc}")
                 break
             except Exception as exc:  # noqa: BLE001 - report type only, never the text
+                results[case_id] = {
+                    "case_id": case_id, "outcome": "blocked",
+                    "error_kind": f"exception_{type(exc).__name__}", "failures": [type(exc).__name__],
+                }
                 failures.append(f"{case_id}: {type(exc).__name__}")
                 break
             actual["failures"] = _compare(case_id, actual)
+            if actual.get("outcome") == "pending":
+                actual["outcome"] = "failed" if actual["failures"] else "passed"
             results[case_id] = actual
             failures.extend(f"{case_id}: {failure}" for failure in actual["failures"])
-            if actual["failures"]:
+            if actual["outcome"] != "passed":
                 break
         report = {
             "trial_version": TRIAL_VERSION,
@@ -953,11 +1144,16 @@ def run_dry_run(*, out_dir: Path | None = None) -> TrialRun:
     report["fake_provider_calls"] = len(provider.calls)
     report["privacy_failures"] = privacy
     report["physical_guard"] = guard.summary()
+    report["provider_diagnostics"] = [
+        {"case_id": call["case_id"], "usage_available": False, "diagnostics": {}}
+        for call in provider.calls
+    ]
     if len(provider.calls) != 2:
         failures.append(f"fake AI calls expected 2, got {len(provider.calls)}")
     if guard.records:
         failures.append("dry-run attempted a physical network call")
     report["failures"] = failures
+    report["quality"] = _quality_section(report)
     if out_dir is not None:
         _write_outputs(out_dir, report, provider)
     return TrialRun(
@@ -969,10 +1165,72 @@ def run_dry_run(*, out_dir: Path | None = None) -> TrialRun:
     )
 
 
-def run_live(*, out_dir: Path, allow_real_provider: bool, stop_file: Path | None = None) -> TrialRun:
+TRIAL_STATE_DIRNAME = "averon-p4-6-qwen-trial-state"
+REPEAT_CONFIRMATION_TOKEN = "I_ACCEPT_REPEAT_REAL_CHARGES"
+
+
+def trial_state_dir() -> Path:
+    return Path(tempfile.gettempdir()) / TRIAL_STATE_DIRNAME
+
+
+def _acquire_machine_lock(state_dir: Path) -> Path:
+    """One live trial per machine, regardless of the --out directory."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = state_dir / "live.lock"
+    fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    try:
+        os.write(fd, str(os.getpid()).encode("ascii"))
+    finally:
+        os.close(fd)
+    return lock_path
+
+
+def _completed_marker(state_dir: Path) -> Path:
+    return state_dir / "completed.json"
+
+
+def _has_completed_trial(state_dir: Path) -> bool:
+    return _completed_marker(state_dir).is_file()
+
+
+def _mark_completed(state_dir: Path, report: dict[str, Any], guard_summary: dict[str, Any]) -> None:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    _completed_marker(state_dir).write_text(
+        json.dumps({
+            "completed_at": datetime.now(timezone.utc).isoformat(),
+            "physical_requests": guard_summary.get("physical_requests"),
+            "stopped_reason": guard_summary.get("stopped_reason"),
+            "overall_status": (report.get("quality") or {}).get("overall_status"),
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+
+def _collect_provider_diagnostics(instances: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    result = []
+    allowed = {"http_status", "latency_ms", "body_bytes", "finish_reason", "usage", "error_category"}
+    for item in instances:
+        diagnostics = dict(getattr(item["provider"], "last_call_diagnostics", {}) or {})
+        filtered = {key: value for key, value in diagnostics.items() if key in allowed}
+        result.append({
+            "case_id": item.get("case_id"),
+            "usage_available": isinstance(filtered.get("usage"), dict),
+            "diagnostics": filtered,
+        })
+    return result
+
+
+def run_live(
+    *,
+    out_dir: Path,
+    allow_real_provider: bool,
+    stop_file: Path | None = None,
+    state_dir: Path | None = None,
+) -> TrialRun:
     """Run the real provider only when the full, verifiable envelope is present."""
 
     preflight = build_preflight(allow_real_provider=allow_real_provider)
+    state_dir = state_dir or trial_state_dir()
     if not preflight["ok"]:
         report = {
             "trial_version": TRIAL_VERSION,
@@ -984,36 +1242,54 @@ def run_live(*, out_dir: Path, allow_real_provider: bool, stop_file: Path | None
         _write_outputs(out_dir, report, None)
         return TrialRun(report=report, failures=report["failures"], guard={})
 
+    if _has_completed_trial(state_dir) and (
+        os.environ.get("AVERON_QWEN_TRIAL_REPEAT_CONFIRM", "").strip() != REPEAT_CONFIRMATION_TOKEN
+    ):
+        report = {
+            "trial_version": TRIAL_VERSION,
+            "mode": "live",
+            "blocked": True,
+            "preflight": preflight,
+            "failures": ["previous_paid_trial_requires_repeat_confirmation"],
+        }
+        _write_outputs(out_dir, report, None)
+        return TrialRun(report=report, failures=report["failures"], guard={})
+
     out_dir.mkdir(parents=True, exist_ok=True)
-    lock_path = out_dir / ".trial.lock"
     try:
-        lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        lock_path = _acquire_machine_lock(state_dir)
     except FileExistsError:
         report = {
             "trial_version": TRIAL_VERSION,
             "mode": "live",
             "blocked": True,
             "preflight": preflight,
-            "failures": ["another_trial_lock_present"],
+            "failures": ["another_live_trial_is_running"],
         }
         _write_outputs(out_dir, report, None)
         return TrialRun(report=report, failures=report["failures"], guard={})
-    os.write(lock_fd, str(os.getpid()).encode("ascii"))
-    os.close(lock_fd)
 
     settings = _provider_settings(preflight)
-    guard = PhysicalRequestGuard(seconds=float(preflight["seconds"]), stop_file=stop_file)
+    guard = PhysicalRequestGuard(
+        seconds=float(preflight["seconds"]),
+        stop_file=stop_file,
+        allowed_url=f"{settings.base_url}/chat/completions",
+        allowed_model=settings.model,
+        max_output_tokens=QWEN_MAX_OUTPUT_TOKENS,
+    )
+    context: dict[str, Any] = {"case_id": None, "instances": []}
 
     def factory() -> OpenAICompatibleProvider:
-        return OpenAICompatibleProvider(
+        provider = OpenAICompatibleProvider(
             settings=settings,
             timeout_seconds=min(QWEN_SOCKET_TIMEOUT_SECONDS, guard.remaining_seconds()),
             temperature=0.0,
             max_tokens=QWEN_MAX_OUTPUT_TOKENS,
             max_response_bytes=PLAN_MAX_BYTES,
         )
+        context["instances"].append({"case_id": context["case_id"], "provider": provider})
+        return provider
 
-    provider = factory()
     try:
         with guard:
             report, failures = asyncio.run(
@@ -1021,37 +1297,82 @@ def run_live(*, out_dir: Path, allow_real_provider: bool, stop_file: Path | None
                     provider_factory=factory,
                     max_request_bytes=QWEN_REQUEST_MAX_BYTES,
                     stop_requested=(stop_file.exists if stop_file is not None else None),
+                    factory_context=context,
                 )
             )
+    except BaseException:
+        # A crash after any physical request still consumed paid budget.
+        if guard.records:
+            _mark_completed(state_dir, {}, guard.summary())
+        raise
     finally:
         lock_path.unlink(missing_ok=True)
     report["mode"] = "live"
     report["preflight"] = preflight
     report["physical_guard"] = guard.summary()
-    report["provider_diagnostics"] = {
-        "last_call": {
-            key: value for key, value in provider.last_call_diagnostics.items()
-            if key in {"http_status", "latency_ms", "body_bytes", "finish_reason", "usage", "error_category"}
-        },
-    }
+    report["provider_diagnostics"] = _collect_provider_diagnostics(context["instances"])
     report["failures"] = failures
     report["quality"] = _quality_section(report)
+    if guard.records:
+        _mark_completed(state_dir, report, guard.summary())
     _write_outputs(out_dir, report, None)
     return TrialRun(report=report, failures=failures, guard=guard.summary())
 
 
+
+
+def _case_outcome(cases: dict[str, Any], case_id: str) -> str:
+    case = cases.get(case_id) or {}
+    outcome = case.get("outcome")
+    return outcome if outcome in {"passed", "failed", "blocked", "not_run"} else "not_run"
+
+
+def _overall_status(statuses: dict[str, str]) -> str:
+    values = list(statuses.values())
+    if all(value == "not_run" for value in values):
+        return "not_run"
+    if "failed" in values:
+        return "failed"
+    if "blocked" in values or "not_run" in values:
+        return "blocked"
+    return "passed"
+
+
 def _quality_section(report: dict[str, Any]) -> dict[str, Any]:
     cases = report.get("cases", {})
-    b = cases.get("B_grouped_reordered", {})
-    c = cases.get("C_ambiguous_summary", {})
+    statuses = {case_id: _case_outcome(cases, case_id) for case_id in CASE_IDS}
+    b = cases.get("B_grouped_reordered") or {}
+    c = cases.get("C_ambiguous_summary") or {}
+    b_status = statuses["B_grouped_reordered"]
+    c_status = statuses["C_ambiguous_summary"]
+
+    b_proposal = None if b_status in {"not_run", "blocked"} else (
+        True if b_status == "passed" and b.get("proposal_matched") is True else False
+    )
+    b_deterministic = None if b_status in {"not_run", "blocked"} else (
+        True if b_status == "passed" and b.get("deterministic_matched") is True else False
+    )
+    c_rejected = None if c_status in {"not_run", "blocked"} else (
+        True if c_status == "passed" and c.get("analysis_status") == "rejected" else False
+    )
+    if c_status in {"not_run", "blocked"}:
+        c_activation = None
+    elif c_status == "passed":
+        c_activation = False if c.get("snapshot_unchanged") is True else True
+    else:
+        c_activation = True
     return {
+        "overall_status": _overall_status(statuses),
+        "cases": statuses,
         "proposal_quality_is_separate_from_import_correctness": True,
-        "B_proposal_matched_frozen_structure": (
-            (b.get("proposal") or {}).get("regions") == EXPECTED["B_grouped_reordered"]["regions"]
+        "B_proposal_matched_frozen_structure": b_proposal,
+        "B_deterministic_import_matched_frozen_events": b_deterministic,
+        "C_proposal_safely_rejected": c_rejected,
+        "C_snapshot_activation_allowed": c_activation,
+        "C_previous_snapshot_unchanged": (
+            c.get("snapshot_unchanged") if c_status in {"passed", "failed"} else None
         ),
-        "B_deterministic_import_matched_frozen_events": not b.get("failures"),
-        "C_proposal_safely_rejected": c.get("analysis_status") == "rejected",
-        "C_snapshot_activation_allowed": bool(c.get("snapshot_events")),
+        "C_rejection_kind": c.get("rejection_kind"),
         "validator_acceptance_does_not_prove_interpretation": True,
     }
 

@@ -1,11 +1,10 @@
 """Isolated local app for the P4.6 browser rehearsal (fake provider only).
 
-This is a test harness, not a production entry point: it points the app at a
-temporary data directory, enables the structural AI flag, and answers every
-structural request with the frozen fake candidate for the matching document.
-
-Point --data-dir at a disposable directory only: the launcher resets the
-throwaway admin account at every start.
+The launcher never accepts an existing application data directory. It creates a
+fresh temporary directory (or an explicitly empty one under the system temp
+root), refuses to touch existing accounts, binds to loopback only and installs a
+process-wide loopback-only network guard so the rehearsal cannot reach external
+AI providers.
 """
 
 from __future__ import annotations
@@ -15,12 +14,92 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
+import urllib.parse
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.one_c_history_qwen_trial import _fake_response
+
+
+class RehearsalSafetyError(RuntimeError):
+    """A safe, non-secret reason why the browser rehearsal cannot start."""
+
+
+def _real_data_roots() -> list[Path]:
+    roots = []
+    for variable in ("LOCALAPPDATA", "APPDATA"):
+        value = os.environ.get(variable, "").strip()
+        if value:
+            roots.append(Path(value) / "Averon")
+    roots.append(Path.home() / "Averon")
+    return roots
+
+
+def prepare_rehearsal_data_dir(path: Path | None = None) -> Path:
+    """Create or validate a disposable data directory under the temp root."""
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    if path is None:
+        return Path(tempfile.mkdtemp(prefix="averon-p4-6-browser-"))
+    candidate = Path(path).expanduser().resolve()
+    try:
+        candidate.relative_to(temp_root)
+    except ValueError as exc:
+        raise RehearsalSafetyError("rehearsal data dir must live under the system temp root") from exc
+    for real_root in _real_data_roots():
+        try:
+            candidate.relative_to(real_root.resolve())
+        except ValueError:
+            continue
+        raise RehearsalSafetyError("rehearsal data dir must not point at real application data")
+    if candidate.exists():
+        if not candidate.is_dir():
+            raise RehearsalSafetyError("rehearsal data dir must be a directory")
+        if any(candidate.iterdir()):
+            raise RehearsalSafetyError("rehearsal data dir must be new or empty")
+    else:
+        candidate.mkdir(parents=True)
+    if os.environ.get("AVERON_DATA_DIR", "").strip():
+        raise RehearsalSafetyError("AVERON_DATA_DIR must not be preset for the rehearsal")
+    return candidate
+
+
+def validate_loopback_host(host: str) -> str:
+    value = str(host).strip().casefold()
+    if value not in {"127.0.0.1", "localhost", "::1"}:
+        raise RehearsalSafetyError("the rehearsal must bind to a loopback address")
+    return str(host).strip()
+
+
+def prepare_admin(data_dir: Path, username: str, password: str) -> None:
+    """Bootstrap an admin only in a brand-new store; never modify existing users."""
+    from averon_import.services.account_auth import AccountRepository
+
+    repository = AccountRepository(data_dir / "auth")
+    if repository.list_users(limit=1, offset=0):
+        raise RehearsalSafetyError("existing accounts are present; refusing to modify them")
+    repository.bootstrap_admin(username, password)
+
+
+def install_loopback_only_network(target: object | None = None) -> None:
+    """Refuse every outbound request that is not aimed at the loopback interface."""
+    target = target or urllib.request
+    original = getattr(target, "urlopen", urllib.request.urlopen)
+    if getattr(target, "_averon_rehearsal_guard", False):
+        return
+
+    def guarded(request, *args, **kwargs):
+        url = request.full_url if hasattr(request, "full_url") else str(request)
+        host = (urllib.parse.urlsplit(url).hostname or "").casefold()
+        if host not in {"127.0.0.1", "localhost", "::1"}:
+            raise RehearsalSafetyError("outbound network is disabled during the browser rehearsal")
+        return original(request, *args, **kwargs)
+
+    target.urlopen = guarded
+    target._averon_rehearsal_guard = True
 
 
 class BrowserRehearsalProvider:
@@ -49,48 +128,48 @@ class BrowserRehearsalProvider:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data-dir", type=Path, required=True)
+    parser.add_argument("--data-dir", type=Path, default=None)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--admin-user", default="trial-admin")
     args = parser.parse_args()
 
-    data_dir = args.data_dir.resolve()
-    data_dir.mkdir(parents=True, exist_ok=True)
-    os.environ["AVERON_DATA_DIR"] = str(data_dir)
-    # Session auth (local login) instead of the production trusted-proxy mode.
-    os.environ["AVERON_AUTH_MODE"] = "session"
-    # Keep the rehearsal deterministic and offline.
-    for name in (
-        "AVERON_YANDEX_AI_API_KEY", "AVERON_YANDEX_VISION_API_KEY",
-        "AVERON_LEMANA_B2B_CLIENT_SECRET", "AVERON_ETM_IPRO_PASSWORD",
-    ):
-        os.environ.pop(name, None)
+    try:
+        host = validate_loopback_host(args.host)
+        data_dir = prepare_rehearsal_data_dir(args.data_dir)
+        password = os.environ.get("AVERON_TRIAL_ADMIN_PASSWORD", "").strip()
+        if not password:
+            raise RehearsalSafetyError("AVERON_TRIAL_ADMIN_PASSWORD is required")
+        os.environ["AVERON_DATA_DIR"] = str(data_dir)
+        os.environ["AVERON_AUTH_MODE"] = "session"
+        for name in (
+            "AVERON_YANDEX_AI_API_KEY", "AVERON_YANDEX_VISION_API_KEY",
+            "AVERON_LEMANA_B2B_CLIENT_SECRET", "AVERON_ETM_IPRO_PASSWORD",
+        ):
+            os.environ.pop(name, None)
+        prepare_admin(data_dir, args.admin_user, password)
+        install_loopback_only_network()
 
-    from averon_import.services.account_auth import AccountRepository
+        from averon_import import main as app_main
 
-    admin_password = os.environ.get("AVERON_TRIAL_ADMIN_PASSWORD", "").strip()
-    if not admin_password:
-        raise SystemExit("AVERON_TRIAL_ADMIN_PASSWORD is required for the isolated rehearsal")
-    AccountRepository(data_dir / "auth").bootstrap_admin(
-        args.admin_user, admin_password, replace_existing=True,
-    )
-
-    from averon_import import main as app_main
-
-    provider = BrowserRehearsalProvider()
-    app_main.one_c_history_service.structure_ai_enabled = True
-    app_main.one_c_history_service.structure_ai_provider_factory = lambda: provider
+        provider = BrowserRehearsalProvider()
+        app_main.one_c_history_service.structure_ai_enabled = True
+        app_main.one_c_history_service.structure_ai_provider_factory = lambda: provider
+    except RehearsalSafetyError as exc:
+        print(json.dumps({"blocked": True, "reason": str(exc)}), flush=True)
+        return 2
 
     print(json.dumps({
-        "url": f"http://{args.host}:{args.port}",
+        "url": f"http://{host}:{args.port}",
         "data_dir": str(data_dir),
         "admin_user": args.admin_user,
         "provider": provider.model,
+        "loopback_only": True,
+        "real_provider_calls": False,
     }), flush=True)
     import uvicorn
 
-    uvicorn.run(app_main.app, host=args.host, port=args.port, log_level="warning")
+    uvicorn.run(app_main.app, host=host, port=args.port, log_level="warning")
     return 0
 
 

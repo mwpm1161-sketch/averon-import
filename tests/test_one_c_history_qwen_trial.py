@@ -194,7 +194,7 @@ def test_preflight_requires_explicit_opt_in_and_verifiable_money_limit():
 def test_live_mode_never_touches_network_without_envelope(tmp_path, monkeypatch):
     monkeypatch.delenv("AVERON_QWEN_TRIAL_API_KEY", raising=False)
     original = urllib.request.urlopen
-    run = run_live(out_dir=tmp_path, allow_real_provider=False)
+    run = run_live(out_dir=tmp_path, allow_real_provider=False, state_dir=tmp_path / "state")
     assert run.report["blocked"] is True
     assert urllib.request.urlopen is original
     assert run.guard == {}
@@ -207,11 +207,13 @@ def test_live_mode_never_touches_network_without_envelope(tmp_path, monkeypatch)
 def test_live_mode_refuses_a_second_concurrent_process(tmp_path, monkeypatch):
     for name, value in _complete_env().items():
         monkeypatch.setenv(name, value)
-    lock = tmp_path / ".trial.lock"
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    lock = state_dir / "live.lock"
     lock.write_text("other-pid", encoding="utf-8")
     original = urllib.request.urlopen
-    run = run_live(out_dir=tmp_path, allow_real_provider=True)
+    run = run_live(out_dir=tmp_path / "out", allow_real_provider=True, state_dir=state_dir)
     assert run.report["blocked"] is True
-    assert run.failures == ["another_trial_lock_present"]
+    assert run.failures == ["another_live_trial_is_running"]
     assert urllib.request.urlopen is original
     assert lock.exists()
