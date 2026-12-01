@@ -562,40 +562,77 @@ def build_preflight(
     if not isinstance(max_request_bytes, int) or max_request_bytes <= 0:
         blockers.append("invalid_max_request_bytes")
 
-    prices = {name: _money(env.get(name)) for name in PRICE_LIMIT_KEYS}
-    limit = prices[PRICE_LIMIT_KEYS[0]]
-    spent = prices[PRICE_LIMIT_KEYS[1]]
-    price_in = prices[PRICE_LIMIT_KEYS[2]]
-    price_out = prices[PRICE_LIMIT_KEYS[3]]
-    money_values_supported = True
-    for name, value in prices.items():
+    price_in = _money(env.get(PRICE_LIMIT_KEYS[2]))
+    price_out = _money(env.get(PRICE_LIMIT_KEYS[3]))
+    external_limit = _money(env.get(PRICE_LIMIT_KEYS[0]))
+    external_spent = _money(env.get(PRICE_LIMIT_KEYS[1]))
+    owner_budget = _money(env.get("AVERON_QWEN_TRIAL_OWNER_BUDGET_RUB"))
+    owner_confirm = env.get("AVERON_QWEN_TRIAL_OWNER_BUDGET_CONFIRM", "").strip()
+    external_cap_present = any(
+        str(env.get(name, "")).strip() for name in PRICE_LIMIT_KEYS[:2]
+    )
+
+    prices_ok = True
+    for name, value in ((PRICE_LIMIT_KEYS[2], price_in), (PRICE_LIMIT_KEYS[3], price_out)):
         if value is None or not value.is_finite():
             blockers.append(f"invalid_or_missing_{name.lower()}")
-            money_values_supported = False
-        elif value > MAX_SUPPORTED_MONEY or value < -MAX_SUPPORTED_MONEY:
+            prices_ok = False
+        elif value > MAX_SUPPORTED_MONEY:
             blockers.append(f"money_value_outside_supported_range_{name.lower()}")
-            money_values_supported = False
-    if limit is not None and limit <= 0:
-        blockers.append("invalid_external_key_limit")
-        money_values_supported = False
-    if spent is not None and spent < 0:
-        blockers.append("invalid_external_spent")
-        money_values_supported = False
-    for name, value in ((PRICE_LIMIT_KEYS[2], price_in), (PRICE_LIMIT_KEYS[3], price_out)):
-        if value is not None and value <= 0:
+            prices_ok = False
+        elif value <= 0:
             blockers.append(f"invalid_tariff_{name.lower()}")
-            money_values_supported = False
+            prices_ok = False
+
+    external_supported = True
+    if external_cap_present:
+        for name, value in (
+            (PRICE_LIMIT_KEYS[0], external_limit),
+            (PRICE_LIMIT_KEYS[1], external_spent),
+        ):
+            if value is None or not value.is_finite():
+                blockers.append(f"invalid_or_missing_{name.lower()}")
+                external_supported = False
+            elif value > MAX_SUPPORTED_MONEY or value < -MAX_SUPPORTED_MONEY:
+                blockers.append(f"money_value_outside_supported_range_{name.lower()}")
+                external_supported = False
+        if external_limit is not None and external_limit <= 0:
+            blockers.append("invalid_external_key_limit")
+            external_supported = False
+        if external_spent is not None and external_spent < 0:
+            blockers.append("invalid_external_spent")
+            external_supported = False
+
+    owner_authorized = False
+    remaining_base: Decimal | None = None
+    if external_cap_present and external_supported:
+        remaining_base = external_limit - external_spent
+        external_limit_role = "owner_attested_soft_limit_not_enforced_by_the_app"
+    elif not external_cap_present and owner_budget is not None:
+        if owner_confirm != OWNER_BUDGET_CONFIRMATION_TOKEN:
+            blockers.append("owner_authorized_budget_confirmation_missing")
+        elif not owner_budget.is_finite() or owner_budget <= 0:
+            blockers.append("invalid_owner_authorized_budget")
+        elif owner_budget > MAX_SUPPORTED_MONEY:
+            blockers.append("owner_authorized_budget_outside_supported_range")
+        else:
+            owner_authorized = True
+            remaining_base = owner_budget
+        external_limit_role = "owner_authorized_budget_without_provider_cap"
+    else:
+        external_limit_role = "owner_attested_soft_limit_not_enforced_by_the_app"
+        if not external_cap_present:
+            blockers.append("missing_external_money_envelope")
+            external_supported = False
 
     remaining = None
     worst_case = None
     remaining_exact = None
     worst_case_exact = None
-    if money_values_supported and all(
-        value is not None and value.is_finite() for value in (limit, spent, price_in, price_out)
-    ):
+    if prices_ok and remaining_base is not None:
         try:
             quantum = Decimal("0.000001")
-            remaining_exact = (limit - spent).quantize(quantum, rounding=ROUND_FLOOR)
+            remaining_exact = remaining_base.quantize(quantum, rounding=ROUND_FLOOR)
             # Tokens never outnumber UTF-8 bytes for byte-level BPE, so bytes are
             # a conservative upper bound for the input side. Round the budget up.
             worst_case_exact = (
@@ -617,6 +654,18 @@ def build_preflight(
                 blockers.append("external_money_limit_already_exhausted")
             elif worst_case_exact > remaining_exact:
                 blockers.append("worst_case_cost_exceeds_external_remaining_limit")
+    money_check = (
+        "The provider console spend cap is an owner-attested external limit; this app "
+        "cannot enforce or read it. Provide the key cap and current spend from the console. "
+        "The trial refuses to start unless the conservatively rounded worst-case cost fits "
+        "inside the remaining amount. After the run compare the console spend/usage with "
+        "the trial report. If the provider cap is only a notification, treat it as such."
+        if not owner_authorized else
+        "The owner explicitly authorized this single trial with a dedicated budget and no "
+        "provider hard cap. The app does not enforce or verify a provider limit; the "
+        "conservative worst-case cost must fit the authorized budget, and after the run "
+        "the actual usage/cost must be checked separately."
+    )
     return {
         "ok": not blockers,
         "blockers": blockers,
@@ -628,21 +677,17 @@ def build_preflight(
         "max_input_bytes": max_request_bytes,
         "max_output_tokens": QWEN_MAX_OUTPUT_TOKENS,
         "single_process_required": True,
-        "external_limit_rub": None if limit is None else float(limit),
-        "external_spent_rub": None if spent is None else float(spent),
+        "external_limit_rub": None if external_limit is None else float(external_limit),
+        "external_spent_rub": None if external_spent is None else float(external_spent),
+        "owner_authorized_budget": owner_authorized,
+        "owner_budget_rub": None if owner_budget is None else float(owner_budget),
         "remaining_rub": remaining,
         "worst_case_cost_rub": worst_case,
         "remaining_rub_exact": None if remaining_exact is None else str(remaining_exact),
         "worst_case_cost_rub_exact": None if worst_case_exact is None else str(worst_case_exact),
         "app_enforces_money_limit": False,
-        "external_limit_role": "owner_attested_soft_limit_not_enforced_by_the_app",
-        "money_check": (
-            "The provider console spend cap is an owner-attested external limit; this app "
-            "cannot enforce or read it. Provide the key cap and current spend from the console. "
-            "The trial refuses to start unless the conservatively rounded worst-case cost fits "
-            "inside the remaining amount. After the run compare the console spend/usage with "
-            "the trial report. If the provider cap is only a notification, treat it as such."
-        ),
+        "external_limit_role": external_limit_role,
+        "money_check": money_check,
     }
 
 
@@ -1294,6 +1339,7 @@ def run_dry_run(*, out_dir: Path | None = None) -> TrialRun:
 
 TRIAL_STATE_DIRNAME = "averon-p4-6-qwen-trial-state"
 REPEAT_CONFIRMATION_TOKEN = "I_ACCEPT_REPEAT_REAL_CHARGES"
+OWNER_BUDGET_CONFIRMATION_TOKEN = "I_ACCEPT_OWNER_AUTHORIZED_BUDGET"
 
 
 def trial_state_dir() -> Path:

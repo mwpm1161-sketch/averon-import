@@ -707,3 +707,49 @@ def test_correct_plan_with_other_region_ids_passes():
     assert report["cases"]["B_grouped_reordered"]["proposal_matched"] is True
     assert report["cases"]["B_grouped_reordered"]["deterministic_matched"] is True
     assert _quality_section(report)["overall_status"] == "passed"
+
+def _owner_budget_env(**updates):
+    env = {
+        "AVERON_QWEN_TRIAL_CONFIRM": CONFIRMATION_TOKEN,
+        "AVERON_QWEN_TRIAL_API_KEY": "fake-trial-key",
+        "AVERON_QWEN_TRIAL_MODEL": "gpt://folder/qwen/test",
+        "AVERON_QWEN_TRIAL_BASE_URL": "https://ai.example/v1",
+        "AVERON_QWEN_TRIAL_SECONDS": "600",
+        "AVERON_QWEN_TRIAL_PRICE_IN_RUB_PER_1K": "0.20",
+        "AVERON_QWEN_TRIAL_PRICE_OUT_RUB_PER_1K": "0.30",
+        "AVERON_QWEN_TRIAL_OWNER_BUDGET_RUB": "50",
+        "AVERON_QWEN_TRIAL_OWNER_BUDGET_CONFIRM": "I_ACCEPT_OWNER_AUTHORIZED_BUDGET",
+    }
+    env.update(updates)
+    return env
+
+
+def test_owner_authorized_budget_mode_is_not_a_provider_cap():
+    preflight = build_preflight(environ=_owner_budget_env(), allow_real_provider=True)
+    assert preflight["ok"] is True
+    assert preflight["owner_authorized_budget"] is True
+    assert preflight["external_limit_role"] == "owner_authorized_budget_without_provider_cap"
+    assert preflight["external_limit_rub"] is None
+    assert preflight["external_spent_rub"] is None
+    assert preflight["remaining_rub"] == 50.0
+    assert preflight["worst_case_cost_rub"] == 31.1296
+    assert preflight["app_enforces_money_limit"] is False
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"AVERON_QWEN_TRIAL_OWNER_BUDGET_CONFIRM": ""},
+        {"AVERON_QWEN_TRIAL_OWNER_BUDGET_CONFIRM": "wrong"},
+        {"AVERON_QWEN_TRIAL_OWNER_BUDGET_RUB": "NaN"},
+        {"AVERON_QWEN_TRIAL_OWNER_BUDGET_RUB": "Infinity"},
+        {"AVERON_QWEN_TRIAL_OWNER_BUDGET_RUB": "0"},
+        {"AVERON_QWEN_TRIAL_OWNER_BUDGET_RUB": "30"},
+        {"AVERON_QWEN_TRIAL_OWNER_BUDGET_RUB": "1e1000"},
+        {"AVERON_QWEN_TRIAL_PRICE_OUT_RUB_PER_1K": "0"},
+    ],
+)
+def test_owner_authorized_budget_mode_keeps_strict_checks(updates):
+    preflight = build_preflight(environ=_owner_budget_env(**updates), allow_real_provider=True)
+    assert preflight["ok"] is False
+    assert preflight["blockers"]
