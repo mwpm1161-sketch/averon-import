@@ -79,6 +79,9 @@ PRICE_LIMIT_KEYS = (
     "AVERON_QWEN_TRIAL_PRICE_IN_RUB_PER_1K",
     "AVERON_QWEN_TRIAL_PRICE_OUT_RUB_PER_1K",
 )
+# Reject absurd magnitudes before decimal quantisation can overflow. One
+# trillion rubles is already far beyond any legitimate trial budget.
+MAX_SUPPORTED_MONEY = Decimal("1000000000000")
 
 
 class TrialError(RuntimeError):
@@ -564,40 +567,56 @@ def build_preflight(
     spent = prices[PRICE_LIMIT_KEYS[1]]
     price_in = prices[PRICE_LIMIT_KEYS[2]]
     price_out = prices[PRICE_LIMIT_KEYS[3]]
+    money_values_supported = True
     for name, value in prices.items():
         if value is None or not value.is_finite():
             blockers.append(f"invalid_or_missing_{name.lower()}")
+            money_values_supported = False
+        elif value > MAX_SUPPORTED_MONEY or value < -MAX_SUPPORTED_MONEY:
+            blockers.append(f"money_value_outside_supported_range_{name.lower()}")
+            money_values_supported = False
     if limit is not None and limit <= 0:
         blockers.append("invalid_external_key_limit")
+        money_values_supported = False
     if spent is not None and spent < 0:
         blockers.append("invalid_external_spent")
+        money_values_supported = False
     for name, value in ((PRICE_LIMIT_KEYS[2], price_in), (PRICE_LIMIT_KEYS[3], price_out)):
         if value is not None and value <= 0:
             blockers.append(f"invalid_tariff_{name.lower()}")
+            money_values_supported = False
 
     remaining = None
     worst_case = None
     remaining_exact = None
     worst_case_exact = None
-    if all(value is not None and value.is_finite() for value in (limit, spent, price_in, price_out)):
-        quantum = Decimal("0.000001")
-        remaining_exact = (limit - spent).quantize(quantum, rounding=ROUND_FLOOR)
-        # Tokens never outnumber UTF-8 bytes for byte-level BPE, so bytes are a
-        # conservative upper bound for the input side. Round the budget up.
-        worst_case_exact = (
-            Decimal(MAX_PHYSICAL_REQUESTS) * (
-                (Decimal(max_request_bytes) / Decimal(1000)) * price_in
-                + (Decimal(QWEN_MAX_OUTPUT_TOKENS) / Decimal(1000)) * price_out
-            )
-        ).quantize(quantum, rounding=ROUND_CEILING)
-        remaining = float(remaining_exact)
-        worst_case = float(worst_case_exact)
-        if not math.isfinite(remaining) or not math.isfinite(worst_case):
-            blockers.append("non_finite_money_envelope")
-        elif remaining <= 0:
-            blockers.append("external_money_limit_already_exhausted")
-        elif worst_case_exact > remaining_exact:
-            blockers.append("worst_case_cost_exceeds_external_remaining_limit")
+    if money_values_supported and all(
+        value is not None and value.is_finite() for value in (limit, spent, price_in, price_out)
+    ):
+        try:
+            quantum = Decimal("0.000001")
+            remaining_exact = (limit - spent).quantize(quantum, rounding=ROUND_FLOOR)
+            # Tokens never outnumber UTF-8 bytes for byte-level BPE, so bytes are
+            # a conservative upper bound for the input side. Round the budget up.
+            worst_case_exact = (
+                Decimal(MAX_PHYSICAL_REQUESTS) * (
+                    (Decimal(max_request_bytes) / Decimal(1000)) * price_in
+                    + (Decimal(QWEN_MAX_OUTPUT_TOKENS) / Decimal(1000)) * price_out
+                )
+            ).quantize(quantum, rounding=ROUND_CEILING)
+        except (InvalidOperation, OverflowError, ValueError):
+            blockers.append("invalid_money_arithmetic")
+            remaining_exact = None
+            worst_case_exact = None
+        if remaining_exact is not None and worst_case_exact is not None:
+            remaining = float(remaining_exact)
+            worst_case = float(worst_case_exact)
+            if not math.isfinite(remaining) or not math.isfinite(worst_case):
+                blockers.append("non_finite_money_envelope")
+            elif remaining <= 0:
+                blockers.append("external_money_limit_already_exhausted")
+            elif worst_case_exact > remaining_exact:
+                blockers.append("worst_case_cost_exceeds_external_remaining_limit")
     return {
         "ok": not blockers,
         "blockers": blockers,
@@ -741,10 +760,15 @@ async def _run_case(
         # candidate, a transport error or a budget stop is a trial failure.
         if status == "rejected":
             reason = str(analysis.get("reason") or "")
-            result["rejection_kind"] = (
-                "model_response_unusable" if reason.startswith("ai_response") else "validator_rejected"
-            )
-            result["outcome"] = "passed"
+            if reason.startswith("ai_response"):
+                # An unusable answer does not prove that the model understood
+                # the ambiguous document, so it is inconclusive, not a pass.
+                result["rejection_kind"] = "model_response_unusable"
+                result["outcome"] = "blocked"
+                result["error_kind"] = "model_response_unusable"
+            else:
+                result["rejection_kind"] = "validator_rejected"
+                result["outcome"] = "passed"
         elif status == CANDIDATE_STATUS:
             result["outcome"] = "failed"
             result["error_kind"] = "unexpected_acceptance"
@@ -992,13 +1016,19 @@ def _compare(case_id: str, actual: dict[str, Any]) -> list[str]:
     elif outcome == "failed":
         failures.append(f"failed: {actual.get('error_kind') or 'unknown'}")
 
+    # A scenario that reached the evaluation stage is checked unconditionally,
+    # even while its outcome is still "pending": pending must never hide wrong
+    # events, ledger, lookup or snapshot results.
+    completed = outcome in {"pending", "passed"}
+
     if case_id == "A_known_flat":
-        if actual["imported"] != "succeeded":
-            failures.append("deterministic import did not succeed")
-        if actual.get("snapshot_unchanged") is not False:
-            failures.append("deterministic import did not activate a snapshot")
+        if completed:
+            if actual["imported"] != "succeeded":
+                failures.append("deterministic import did not succeed")
+            if actual.get("snapshot_unchanged") is not False:
+                failures.append("deterministic import did not activate a snapshot")
     elif case_id == "C_ambiguous_summary":
-        if outcome == "passed":
+        if completed:
             if actual["analysis_status"] != "rejected":
                 failures.append("ambiguous document was not safely refused")
             if actual.get("confirmed") is not None or actual.get("imported") is not None:
@@ -1006,7 +1036,7 @@ def _compare(case_id: str, actual: dict[str, Any]) -> list[str]:
             if actual.get("snapshot_unchanged") is not True:
                 failures.append("ambiguous document changed the active snapshot")
     else:
-        if outcome == "passed":
+        if completed:
             if (actual.get("confirmation_kind") != "automated_test"
                     or actual["confirmed"] is None
                     or actual["confirmed"]["status"] != "structure_confirmed_for_import_review"):
@@ -1016,7 +1046,7 @@ def _compare(case_id: str, actual: dict[str, Any]) -> list[str]:
             if actual.get("snapshot_unchanged") is not False:
                 failures.append("structured import did not activate a snapshot")
 
-    if outcome == "passed":
+    if completed:
         if actual["events"] != expected["expected_events"]:
             failures.append("events or source lineage differ from the frozen expectation")
         if actual["ledger_roles"] != expected["ledger_roles"]:
@@ -1102,8 +1132,13 @@ async def _run_trial(
                 failures.append(f"{case_id}: {type(exc).__name__}")
                 break
             actual["failures"] = _compare(case_id, actual)
-            if actual.get("outcome") == "pending":
-                actual["outcome"] = "failed" if actual["failures"] else "passed"
+            if actual["failures"]:
+                # Any concrete error must override pending/passed. Blocked stays
+                # blocked because the cause is inconclusive rather than wrong.
+                if actual.get("outcome") != "blocked":
+                    actual["outcome"] = "failed"
+            elif actual.get("outcome") == "pending":
+                actual["outcome"] = "passed"
             results[case_id] = actual
             failures.extend(f"{case_id}: {failure}" for failure in actual["failures"])
             if actual["outcome"] != "passed":
@@ -1114,6 +1149,7 @@ async def _run_trial(
             "max_request_bytes": max_request_bytes,
             "cases": results,
             "failures": failures,
+            "global_failures": [],
         }
         return report, failures
 
@@ -1140,7 +1176,12 @@ def run_dry_run(*, out_dir: Path | None = None) -> TrialRun:
             _run_trial(provider_factory=lambda: provider, max_request_bytes=QWEN_REQUEST_MAX_BYTES)
         )
     privacy = _privacy_failures(provider)
-    failures.extend(privacy)
+    global_failures = list(privacy)
+    if len(provider.calls) != 2:
+        global_failures.append(f"fake AI calls expected 2, got {len(provider.calls)}")
+    if guard.records:
+        global_failures.append("dry-run attempted a physical network call")
+    failures.extend(global_failures)
     report["fake_provider_calls"] = len(provider.calls)
     report["privacy_failures"] = privacy
     report["physical_guard"] = guard.summary()
@@ -1148,11 +1189,8 @@ def run_dry_run(*, out_dir: Path | None = None) -> TrialRun:
         {"case_id": call["case_id"], "usage_available": False, "diagnostics": {}}
         for call in provider.calls
     ]
-    if len(provider.calls) != 2:
-        failures.append(f"fake AI calls expected 2, got {len(provider.calls)}")
-    if guard.records:
-        failures.append("dry-run attempted a physical network call")
     report["failures"] = failures
+    report["global_failures"] = global_failures
     report["quality"] = _quality_section(report)
     if out_dir is not None:
         _write_outputs(out_dir, report, provider)
@@ -1193,11 +1231,25 @@ def _has_completed_trial(state_dir: Path) -> bool:
     return _completed_marker(state_dir).is_file()
 
 
+def _mark_started(state_dir: Path) -> None:
+    """Persist the intent to spend before the first paid connection."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    _completed_marker(state_dir).write_text(
+        json.dumps({
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "status": "started",
+            "physical_requests": None,
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+
 def _mark_completed(state_dir: Path, report: dict[str, Any], guard_summary: dict[str, Any]) -> None:
     state_dir.mkdir(parents=True, exist_ok=True)
     _completed_marker(state_dir).write_text(
         json.dumps({
             "completed_at": datetime.now(timezone.utc).isoformat(),
+            "status": "completed",
             "physical_requests": guard_summary.get("physical_requests"),
             "stopped_reason": guard_summary.get("stopped_reason"),
             "overall_status": (report.get("quality") or {}).get("overall_status"),
@@ -1227,7 +1279,12 @@ def run_live(
     stop_file: Path | None = None,
     state_dir: Path | None = None,
 ) -> TrialRun:
-    """Run the real provider only when the full, verifiable envelope is present."""
+    """Run the real provider only when the full, verifiable envelope is present.
+
+    The machine lock covers the previous-trial check, the repeat confirmation,
+    the run itself and the durable spend marker, so a crash cannot silently
+    enable a second paid attempt.
+    """
 
     preflight = build_preflight(allow_real_provider=allow_real_provider)
     state_dir = state_dir or trial_state_dir()
@@ -1238,19 +1295,6 @@ def run_live(
             "blocked": True,
             "preflight": preflight,
             "failures": list(preflight["blockers"]),
-        }
-        _write_outputs(out_dir, report, None)
-        return TrialRun(report=report, failures=report["failures"], guard={})
-
-    if _has_completed_trial(state_dir) and (
-        os.environ.get("AVERON_QWEN_TRIAL_REPEAT_CONFIRM", "").strip() != REPEAT_CONFIRMATION_TOKEN
-    ):
-        report = {
-            "trial_version": TRIAL_VERSION,
-            "mode": "live",
-            "blocked": True,
-            "preflight": preflight,
-            "failures": ["previous_paid_trial_requires_repeat_confirmation"],
         }
         _write_outputs(out_dir, report, None)
         return TrialRun(report=report, failures=report["failures"], guard={})
@@ -1269,54 +1313,71 @@ def run_live(
         _write_outputs(out_dir, report, None)
         return TrialRun(report=report, failures=report["failures"], guard={})
 
-    settings = _provider_settings(preflight)
-    guard = PhysicalRequestGuard(
-        seconds=float(preflight["seconds"]),
-        stop_file=stop_file,
-        allowed_url=f"{settings.base_url}/chat/completions",
-        allowed_model=settings.model,
-        max_output_tokens=QWEN_MAX_OUTPUT_TOKENS,
-    )
-    context: dict[str, Any] = {"case_id": None, "instances": []}
-
-    def factory() -> OpenAICompatibleProvider:
-        provider = OpenAICompatibleProvider(
-            settings=settings,
-            timeout_seconds=min(QWEN_SOCKET_TIMEOUT_SECONDS, guard.remaining_seconds()),
-            temperature=0.0,
-            max_tokens=QWEN_MAX_OUTPUT_TOKENS,
-            max_response_bytes=PLAN_MAX_BYTES,
-        )
-        context["instances"].append({"case_id": context["case_id"], "provider": provider})
-        return provider
-
     try:
-        with guard:
-            report, failures = asyncio.run(
-                _run_trial(
-                    provider_factory=factory,
-                    max_request_bytes=QWEN_REQUEST_MAX_BYTES,
-                    stop_requested=(stop_file.exists if stop_file is not None else None),
-                    factory_context=context,
-                )
+        if _has_completed_trial(state_dir) and (
+            os.environ.get("AVERON_QWEN_TRIAL_REPEAT_CONFIRM", "").strip() != REPEAT_CONFIRMATION_TOKEN
+        ):
+            report = {
+                "trial_version": TRIAL_VERSION,
+                "mode": "live",
+                "blocked": True,
+                "preflight": preflight,
+                "failures": ["previous_paid_trial_requires_repeat_confirmation"],
+            }
+            _write_outputs(out_dir, report, None)
+            return TrialRun(report=report, failures=report["failures"], guard={})
+
+        # Persist the spend intent before any provider instance or request exists.
+        _mark_started(state_dir)
+
+        settings = _provider_settings(preflight)
+        guard = PhysicalRequestGuard(
+            seconds=float(preflight["seconds"]),
+            stop_file=stop_file,
+            allowed_url=f"{settings.base_url}/chat/completions",
+            allowed_model=settings.model,
+            max_output_tokens=QWEN_MAX_OUTPUT_TOKENS,
+        )
+        context: dict[str, Any] = {"case_id": None, "instances": []}
+
+        def factory() -> OpenAICompatibleProvider:
+            provider = OpenAICompatibleProvider(
+                settings=settings,
+                timeout_seconds=min(QWEN_SOCKET_TIMEOUT_SECONDS, guard.remaining_seconds()),
+                temperature=0.0,
+                max_tokens=QWEN_MAX_OUTPUT_TOKENS,
+                max_response_bytes=PLAN_MAX_BYTES,
             )
-    except BaseException:
-        # A crash after any physical request still consumed paid budget.
-        if guard.records:
+            context["instances"].append({"case_id": context["case_id"], "provider": provider})
+            return provider
+
+        try:
+            with guard:
+                report, failures = asyncio.run(
+                    _run_trial(
+                        provider_factory=factory,
+                        max_request_bytes=QWEN_REQUEST_MAX_BYTES,
+                        stop_requested=(stop_file.exists if stop_file is not None else None),
+                        factory_context=context,
+                    )
+                )
+        except BaseException:
+            # A crash after a physical request still consumed paid budget.
             _mark_completed(state_dir, {}, guard.summary())
-        raise
+            raise
+
+        report["mode"] = "live"
+        report["preflight"] = preflight
+        report["physical_guard"] = guard.summary()
+        report["provider_diagnostics"] = _collect_provider_diagnostics(context["instances"])
+        report["failures"] = failures
+        report.setdefault("global_failures", [])
+        report["quality"] = _quality_section(report)
+        _mark_completed(state_dir, report, guard.summary())
+        _write_outputs(out_dir, report, None)
+        return TrialRun(report=report, failures=failures, guard=guard.summary())
     finally:
         lock_path.unlink(missing_ok=True)
-    report["mode"] = "live"
-    report["preflight"] = preflight
-    report["physical_guard"] = guard.summary()
-    report["provider_diagnostics"] = _collect_provider_diagnostics(context["instances"])
-    report["failures"] = failures
-    report["quality"] = _quality_section(report)
-    if guard.records:
-        _mark_completed(state_dir, report, guard.summary())
-    _write_outputs(out_dir, report, None)
-    return TrialRun(report=report, failures=failures, guard=guard.summary())
 
 
 
@@ -1361,8 +1422,13 @@ def _quality_section(report: dict[str, Any]) -> dict[str, Any]:
         c_activation = False if c.get("snapshot_unchanged") is True else True
     else:
         c_activation = True
+    overall = _overall_status(statuses)
+    if report.get("global_failures") and overall != "failed":
+        # Privacy failures, request-count errors and other global failures are
+        # never masked by a green per-case outcome.
+        overall = "failed"
     return {
-        "overall_status": _overall_status(statuses),
+        "overall_status": overall,
         "cases": statuses,
         "proposal_quality_is_separate_from_import_correctness": True,
         "B_proposal_matched_frozen_structure": b_proposal,

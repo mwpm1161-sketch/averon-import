@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import math
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import threading
@@ -448,3 +449,228 @@ def test_quality_marks_partial_and_rejected_outcomes_distinctly():
     assert failed["B_proposal_matched_frozen_structure"] is False
     assert failed["B_deterministic_import_matched_frozen_events"] is False
     assert failed["C_proposal_safely_rejected"] is None
+
+from copy import deepcopy
+import scripts.one_c_history_qwen_trial as trial_module
+
+
+def _expected_snapshot(case_id):
+    return sorted([
+        {
+            "item_code": event["item_code"], "item_name": event["item_name"],
+            "source_row": event["source_row"], "quantity": event["quantity"],
+            "reported_unit_price": event["reported_unit_price"],
+            "amount": event["amount"], "currency_code": event["currency_code"],
+        }
+        for event in EXPECTED[case_id]["expected_events"]
+    ], key=lambda entry: entry["source_row"])
+
+
+def _base_actual(case_id):
+    expected = EXPECTED[case_id]
+    actual = {
+        "case_id": case_id,
+        "outcome": "pending",
+        "error_kind": None,
+        "preview": {
+            "structure_plan_required": expected["structure_plan_required"],
+            "mapping_required": expected["mapping_required"],
+        },
+        "analysis_status": None,
+        "proposal_matched": None,
+        "deterministic_matched": None,
+        "confirmation_kind": None,
+        "confirmed": None,
+        "imported": None,
+        "events": deepcopy(expected["expected_events"]),
+        "ledger_roles": dict(expected["ledger_roles"]),
+        "lookup": deepcopy(expected.get("lookup")),
+        "snapshot_events": _expected_snapshot(case_id),
+        "snapshot_unchanged": False,
+    }
+    if case_id == "A_known_flat":
+        actual["imported"] = "succeeded"
+    elif case_id == "B_grouped_reordered":
+        actual.update({
+            "analysis_status": "candidate_verified_for_human_confirmation",
+            "proposal_matched": True,
+            "deterministic_matched": True,
+            "confirmation_kind": "automated_test",
+            "confirmed": {"status": "structure_confirmed_for_import_review", "kind": "automated_test"},
+            "imported": "succeeded",
+        })
+    else:
+        actual.update({
+            "analysis_status": "rejected",
+            "snapshot_events": [],
+            "snapshot_unchanged": True,
+        })
+    return actual
+
+
+@pytest.mark.parametrize(
+    "case_id,mutation",
+    [
+        ("A_known_flat", "events"),
+        ("A_known_flat", "financial"),
+        ("A_known_flat", "ledger"),
+        ("A_known_flat", "lookup"),
+        ("A_known_flat", "snapshot"),
+        ("B_grouped_reordered", "import_failed"),
+        ("B_grouped_reordered", "no_activation"),
+        ("B_grouped_reordered", "events"),
+        ("B_grouped_reordered", "ledger"),
+        ("C_ambiguous_summary", "snapshot_changed"),
+    ],
+)
+def test_pending_results_are_fully_evaluated_before_passed(case_id, mutation, monkeypatch):
+    scenario = _base_actual(case_id)
+    if mutation == "events":
+        scenario["events"] = scenario["events"][:-1]
+    elif mutation == "financial":
+        scenario["events"][0]["reported_unit_price"] = "999"
+    elif mutation == "ledger":
+        scenario["ledger_roles"]["1"] = "event"
+    elif mutation == "lookup":
+        scenario["lookup"] = {"outcome": "NO_MATCH", "price": None}
+    elif mutation == "snapshot":
+        scenario["snapshot_events"] = []
+    elif mutation == "import_failed":
+        scenario["imported"] = "failed"
+    elif mutation == "no_activation":
+        scenario["snapshot_unchanged"] = True
+    elif mutation == "snapshot_changed":
+        scenario["snapshot_unchanged"] = False
+
+    calls = {case: _base_actual(case) for case in ("A_known_flat", "B_grouped_reordered", "C_ambiguous_summary")}
+    calls[case_id] = scenario
+
+    async def fake_run_case(service, requested_case, factory_context=None):
+        if factory_context is not None:
+            factory_context["case_id"] = requested_case
+        return deepcopy(calls[requested_case])
+
+    monkeypatch.setattr(trial_module, "_run_case", fake_run_case)
+    report, failures = asyncio.run(
+        trial_module._run_trial(
+            provider_factory=lambda: None,
+            max_request_bytes=65536,
+            factory_context={"case_id": None, "instances": []},
+        )
+    )
+
+    assert report["cases"][case_id]["outcome"] == "failed"
+    assert report["cases"][case_id]["failures"]
+    assert failures
+    quality = _quality_section(report)
+    assert quality["overall_status"] == "failed"
+    # The trial stops at the first failed document.
+    later = [case for case in ("A_known_flat", "B_grouped_reordered", "C_ambiguous_summary")]
+    index = later.index(case_id)
+    for case in later[index + 1:]:
+        assert report["cases"][case]["outcome"] == "not_run"
+
+
+def test_global_failures_override_a_green_quality_report():
+    report = {
+        "cases": {case: _base_actual(case) for case in ("A_known_flat", "B_grouped_reordered", "C_ambiguous_summary")},
+        "global_failures": ["privacy: provider request leaks a document hash"],
+    }
+    for case in report["cases"].values():
+        case["outcome"] = "passed"
+    quality = _quality_section(report)
+    assert quality["overall_status"] == "failed"
+
+
+def test_model_response_unusable_is_not_proof_of_safe_understanding():
+    scenario = _base_actual("C_ambiguous_summary")
+    scenario["analysis_status"] = "rejected"
+    scenario["rejection_kind"] = "model_response_unusable"
+    scenario["outcome"] = "blocked"
+    quality = _quality_section({"cases": {"C_ambiguous_summary": scenario}})
+    assert quality["C_proposal_safely_rejected"] is not True
+    assert quality["C_snapshot_activation_allowed"] is None
+    assert quality["overall_status"] == "blocked"
+
+
+def test_marker_and_lock_are_held_for_the_whole_live_attempt(tmp_path, monkeypatch):
+    for name, value in _env().items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("AVERON_QWEN_TRIAL_REPEAT_CONFIRM", raising=False)
+    state_dir = tmp_path / "state"
+    observed = {}
+
+    async def fake_run_trial(**kwargs):
+        observed["marker_during_run"] = (state_dir / "completed.json").exists()
+        observed["lock_during_run"] = (state_dir / "live.lock").exists()
+        return {"cases": {}, "failures": []}, []
+
+    monkeypatch.setattr(trial_module, "_run_trial", fake_run_trial)
+    first = run_live(out_dir=tmp_path / "out-a", allow_real_provider=True, state_dir=state_dir)
+    assert first.failures == []
+    assert observed == {"marker_during_run": True, "lock_during_run": True}
+    assert not (state_dir / "live.lock").exists()
+    assert (state_dir / "completed.json").exists()
+
+    second = run_live(out_dir=tmp_path / "out-b", allow_real_provider=True, state_dir=state_dir)
+    assert second.report["blocked"] is True
+    assert second.failures == ["previous_paid_trial_requires_repeat_confirmation"]
+    assert not (state_dir / "live.lock").exists()
+
+
+@pytest.mark.parametrize("value", ["1e1000", "-1e1000", "1e400", "1e999999999999999999"])
+def test_preflight_rejects_absurd_decimal_money_without_raising(value):
+    preflight = build_preflight(
+        environ=_env(AVERON_QWEN_TRIAL_KEY_LIMIT_RUB=value), allow_real_provider=True,
+    )
+    assert preflight["ok"] is False
+    assert preflight["blockers"]
+    assert preflight["remaining_rub"] is None or math.isfinite(preflight["remaining_rub"])
+
+def test_c_broken_model_answer_is_blocked_not_treated_as_understanding(tmp_path):
+    class BrokenProvider:
+        configured = True
+        key = "fake-yandex"
+        model = "fake-qwen-structural"
+
+        def complete(self, messages, **kwargs):
+            return "{broken json"
+
+    service = _service(tmp_path)
+    service.structure_ai_provider_factory = lambda: BrokenProvider()
+    actual = asyncio.run(_run_case(service, "C_ambiguous_summary"))
+    assert actual["analysis_status"] == "rejected"
+    assert actual["rejection_kind"] == "model_response_unusable"
+    assert actual["outcome"] == "blocked"
+    assert actual["confirmed"] is None and actual["imported"] is None
+    assert service.repository.active_metadata() is None
+
+def test_dry_run_privacy_failure_is_a_global_report_failure(tmp_path, monkeypatch):
+    from scripts.one_c_history_qwen_trial import run_dry_run
+
+    monkeypatch.setattr(trial_module, "_privacy_failures", lambda provider: ["leaked sentinel"])
+    run = run_dry_run(out_dir=tmp_path)
+    assert "leaked sentinel" in run.failures
+    assert run.report["global_failures"] == ["leaked sentinel"]
+    assert run.report["quality"]["overall_status"] == "failed"
+
+
+def test_explicit_repeat_confirmation_allows_a_second_paid_attempt(tmp_path, monkeypatch):
+    for name, value in _env().items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("AVERON_QWEN_TRIAL_REPEAT_CONFIRM", "I_ACCEPT_REPEAT_REAL_CHARGES")
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "completed.json").write_text('{"status": "completed"}', encoding="utf-8")
+    calls = {"n": 0}
+
+    async def fake_run_trial(**kwargs):
+        calls["n"] += 1
+        return {"cases": {}, "failures": [], "global_failures": []}, []
+
+    monkeypatch.setattr(trial_module, "_run_trial", fake_run_trial)
+    run = run_live(out_dir=tmp_path / "out", allow_real_provider=True, state_dir=state_dir)
+    assert calls["n"] == 1
+    assert not run.report.get("blocked")
+    assert not (state_dir / "live.lock").exists()
+    assert (state_dir / "completed.json").exists()
