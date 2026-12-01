@@ -616,6 +616,20 @@ def _qwen_analyze(main, preview, user):
     ))
 
 
+def test_structure_ai_is_disabled_by_default_without_any_provider_call(api, tmp_path):
+    main, service, current = api
+    main._p44_test_user = current["user"]
+    source = _unknown_workbook(tmp_path / "default-disabled.xlsx")
+    preview = _upload(main, source)
+    assert preview["structure_plan_required"] is True
+    assert preview["structure_ai"] == {"enabled": False, "available": False, "status": "disabled"}
+    assert service.structure_ai_provider_factory is None
+    result = _qwen_analyze(main, preview, current["user"])
+    assert result["status"] == "disabled"
+    assert result["snapshot_activation_allowed"] is False
+    assert service.repository.active_metadata() is None
+
+
 def test_known_format_keeps_zero_qwen_calls(api, tmp_path):
     main, service, current = api
     main._p44_test_user = current["user"]
