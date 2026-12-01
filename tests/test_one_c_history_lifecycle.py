@@ -1023,6 +1023,22 @@ def test_qwen_context_replaces_confidential_sheet_title_with_deterministic_ident
     assert result["sheet_name"] == title
 
 
+def test_qwen_context_contains_no_raw_source_strings_at_all(tmp_path):
+    """F2.1 guard: no source string survives, regardless of blacklist wording."""
+    sentinels = ["ZZSECRET-ALPHA", "ZZSECRET-BETA", "ZZSECRET-GAMMA", "ZZSECRET-DELTA"]
+    title = "ZZSECRET-TITLE"
+    source = _header_probe_workbook(
+        tmp_path / "all-strings-sentinel.xlsx",
+        sheet_title=title,
+        headers=[sentinels[0], sentinels[1], sentinels[2], sentinels[3]],
+    )
+    result = _context_for(source, tmp_path, "all-strings-sentinel")
+    serialized = json.dumps(result["context"], ensure_ascii=False)
+    for sentinel in [*sentinels, title]:
+        assert sentinel not in serialized
+    assert result["context"]["sheet_identifier"] == qwen_sheet_identifier(title)
+
+
 def test_qwen_serialized_request_contains_only_structural_evidence(api, tmp_path):
     main, service, current = api
     main._p44_test_user = current["user"]
