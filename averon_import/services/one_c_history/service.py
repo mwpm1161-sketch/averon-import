@@ -795,7 +795,11 @@ class OneCHistoryImportService:
                 return {"status": "unavailable", "snapshot_activation_allowed": False}
             messages = [
                 {"role": "system", "content": QWEN_STRUCTURE_SYSTEM_PROMPT},
-                {"role": "user", "content": "Структурный контракт и производные признаки исходной книги (исходные значения ячеек не передаются):\n" + context_text},
+                {"role": "user", "content": (
+                    "Структурный контракт и производные признаки исходной книги "
+                    "(исходные значения ячеек, исходные заголовки и имена листов не передаются):\n"
+                    + context_text
+                )},
             ]
             if len(json.dumps(messages, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > QWEN_REQUEST_MAX_BYTES:
                 return {"status": "review", "reason": "bounded_provider_input_exceeded", "snapshot_activation_allowed": False}
@@ -824,7 +828,12 @@ class OneCHistoryImportService:
                 candidate = json.loads(raw)
             except (json.JSONDecodeError, TypeError):
                 return {"status": "rejected", "reason": "ai_response_invalid_json", "snapshot_activation_allowed": False}
-            candidate = complete_qwen_structure_candidate(candidate, pending.file_sha256)
+            candidate = complete_qwen_structure_candidate(
+                candidate,
+                pending.file_sha256,
+                sheet_identifier=context_result["context"]["sheet_identifier"],
+                selected_sheet_name=context_result["sheet_name"],
+            )
             if candidate is None:
                 return {"status": "rejected", "reason": "ai_response_invalid_contract", "snapshot_activation_allowed": False}
             with self._lock:

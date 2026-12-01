@@ -1637,7 +1637,7 @@ function updateOneCHistoryStructureAI(preview) {
       : ai.enabled !== true
       ? "Анализ через Qwen отключён администратором. Можно продолжить ручное сопоставление."
       : ai.available === true
-        ? "Формат документа не распознан. Qwen будет предложен только после нажатия этой кнопки."
+        ? "Формат документа не распознан. Qwen будет предложен только после нажатия этой кнопки: передаются лишь координаты, типы ячеек и структурные признаки; значения, заголовки и имена листов не отправляются."
         : "Qwen недоступен. Проверьте настройки; ручное сопоставление остаётся доступным.";
     status.className = ai.available === true ? "mode-status warning" : "mode-status";
     confirm.disabled = state.oneCHistory.busy || state.oneCHistory.structurePlanInspection?.status !== "candidate_verified_for_human_confirmation";
