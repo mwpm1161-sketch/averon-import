@@ -88,7 +88,11 @@ from averon_import.services.one_c_history.models import (
     StructurePlanCandidateRequest,
     StructurePlanConfirmationRequest,
 )
-from averon_import.services.one_c_history.structure_plan import PLAN_MAX_BYTES
+from averon_import.services.one_c_history.structure_plan import (
+    PLAN_MAX_BYTES,
+    QWEN_MAX_OUTPUT_TOKENS,
+    QWEN_SOCKET_TIMEOUT_SECONDS,
+)
 from averon_import.services.one_c_history.xlsx_import import OneCImportError
 from averon_import.services.manual_tenders import (
     TenderActivityConflict,
@@ -321,9 +325,10 @@ def _one_c_structure_ai_provider():
     configured_provider = sourcing_service.ai.ai_service.ensure_provider("yandex")
     return OpenAICompatibleProvider(
         settings=configured_provider.settings,
-        timeout_seconds=min(float(configured_provider.timeout_seconds), 60.0),
+        # urllib's timeout is a per-socket inactivity timeout, not a hard total deadline.
+        timeout_seconds=min(float(configured_provider.timeout_seconds), QWEN_SOCKET_TIMEOUT_SECONDS),
         temperature=0.0,
-        max_tokens=8192,
+        max_tokens=QWEN_MAX_OUTPUT_TOKENS,
         max_response_bytes=PLAN_MAX_BYTES,
     )
 

@@ -57,6 +57,7 @@ class OpenAICompatibleProvider:
         response_format: dict[str, Any] | None = None,
         reasoning_effort: str | None = None,
     ) -> str:
+        """Make one bounded request; timeout_seconds is urllib's socket timeout, not a wall-clock deadline."""
         with self._diagnostics_lock:
             return self._complete_locked(
                 messages,
@@ -103,6 +104,9 @@ class OpenAICompatibleProvider:
             request = urllib.request.Request(url, data=payload, headers=headers, method="POST")
             started = time.perf_counter()
             try:
+                # urllib applies this to connect/read inactivity. Slow streaming
+                # responses can exceed it in total; callers must not treat it as
+                # a hard operation deadline.
                 with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
                     raw_body = response.read(
                         self.max_response_bytes + 1
@@ -131,6 +135,10 @@ class OpenAICompatibleProvider:
                 return _extract_message_content(body)
             except urllib.error.HTTPError as exc:
                 last_error = exc
+                try:
+                    exc.close()
+                except Exception:
+                    pass
                 # Yandex AI Studio supports OpenAI-compatible clients. Depending
                 # on credential type/configuration, Bearer or Api-Key can be used.
                 self.last_call_diagnostics = {

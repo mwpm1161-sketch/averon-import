@@ -49,7 +49,7 @@ const state = {
   aiProvider: "off",
   reviewFilter: "",
   settings: null,
-  oneCHistory: {status:null, preview:null, analysisReady:false, busy:false, requestGeneration:0, structurePlanInspection:null, structureImportRequest:null},
+  oneCHistory: {status:null, preview:null, analysisReady:false, busy:false, requestGeneration:0, structurePlanInspection:null, structureImportRequest:null, structurePlanCandidateOnServer:false},
   sourcing: createSourcingState(),
   sourcingHealth: null,
   currentUser: null,
@@ -277,7 +277,7 @@ function clearSourcingProtectedState() {
 
 function clearOneCHistoryProtectedState() {
   const generation = (state.oneCHistory?.requestGeneration || 0) + 1;
-  state.oneCHistory = {status:null, preview:null, analysisReady:false, busy:false, requestGeneration:generation, structurePlanInspection:null, structureImportRequest:null};
+  state.oneCHistory = {status:null, preview:null, analysisReady:false, busy:false, requestGeneration:generation, structurePlanInspection:null, structureImportRequest:null, structurePlanCandidateOnServer:false};
   const file = $("#one-c-history-file");
   if (file) file.value = "";
   const status = $("#one-c-history-status");
@@ -292,6 +292,12 @@ function clearOneCHistoryProtectedState() {
   });
   const previewPanel = $("#one-c-history-preview-panel");
   if (previewPanel) previewPanel.hidden = true;
+  const structureReview = $("#one-c-history-structure-ai-review");
+  if (structureReview) structureReview.hidden = true;
+  const structureSections = $("#one-c-history-structure-ai-sections");
+  if (structureSections) structureSections.replaceChildren();
+  const structureStatus = $("#one-c-history-structure-ai-status");
+  if (structureStatus) { structureStatus.textContent = ""; structureStatus.className = "mode-status"; }
   const sheet = $("#one-c-history-sheet");
   if (sheet) sheet.replaceChildren();
   ["#one-c-history-header-row", "#one-c-history-group-header-row"].forEach((selector) => {
@@ -1676,7 +1682,7 @@ function renderOneCHistoryStructurePlan(result) {
 
 function oneCHistoryStructureAIMessage(status) {
   return ({
-    timeout: "Qwen не ответил вовремя. Предпросмотр сохранён; повторите запрос или используйте ручное сопоставление.",
+    timeout: "Сетевое ожидание провайдера завершилось. Предпросмотр сохранён; повторите запрос или используйте ручное сопоставление.",
     unavailable: "Qwen сейчас недоступен. Предпросмотр сохранён; используйте ручное сопоставление.",
     disabled: "Анализ через Qwen отключён администратором.",
     expired: "Время предпросмотра истекло. Загрузите файл повторно.",
@@ -1684,8 +1690,29 @@ function oneCHistoryStructureAIMessage(status) {
     rejected: "Предложение Qwen не прошло независимую проверку. Используйте ручное сопоставление; активная история не изменилась.",
     review: "Не удалось надёжно подготовить контекст. Продолжите ручное сопоставление.",
     already_running: "Анализ структуры уже выполняется.",
+    provider_busy: "Другой структурный запрос уже выполняется. Повторите позже; второй запрос не отправлялся.",
+    attempt_limit: "Лимит попыток для этого предпросмотра исчерпан. Для новой попытки загрузите XLSX заново.",
+    configuration_changed: "Настройки Qwen изменились во время запроса. Предложение отброшено; начните новый предпросмотр.",
+    structure_already_confirmed: "Структура уже подтверждена. Проверьте предпросмотр и отдельно подтвердите импорт.",
     candidate_already_available: "Кандидат уже подготовлен. Проверьте его и подтвердите структурную интерпретацию.",
   })[status] || "Не удалось надёжно определить структуру документа. Продолжите ручное сопоставление.";
+}
+
+function invalidateOneCHistoryStructureAIReviewForManualEdit() {
+  const preview = state.oneCHistory.preview;
+  if (!preview) return;
+  const hadCandidate = state.oneCHistory.structurePlanInspection?.status === "candidate_verified_for_human_confirmation";
+  state.oneCHistory.structureImportRequest = null;
+  state.oneCHistory.analysisReady = false;
+  if (hadCandidate) {
+    state.oneCHistory.structurePlanCandidateOnServer = true;
+    state.oneCHistory.structurePlanInspection = null;
+    $("#one-c-history-structure-ai-review").hidden = true;
+    $("#one-c-history-structure-ai-sections").replaceChildren();
+    $("#one-c-history-structure-ai-confirm").disabled = true;
+    $("#one-c-history-structure-ai-status").textContent = "Для ручного сопоставления после проверки предложения загрузите этот XLSX заново через «Предпросмотр».";
+    $("#one-c-history-structure-ai-status").className = "mode-status warning";
+  }
 }
 
 function renderOneCHistorySummary(preview) {
@@ -1734,6 +1761,7 @@ async function startOneCHistoryPreview() {
   state.oneCHistory.analysisReady = false;
   state.oneCHistory.structurePlanInspection = null;
   state.oneCHistory.structureImportRequest = null;
+  state.oneCHistory.structurePlanCandidateOnServer = false;
   $("#one-c-history-structure-ai-review").hidden = true;
   $("#one-c-history-structure-ai-sections").replaceChildren();
   $("#one-c-history-structure-ai-confirm").disabled = true;
@@ -1796,6 +1824,9 @@ async function inspectOneCHistorySheet() {
     renderOneCHistoryMapping(result.headers, result.event_field_mapping || result.field_mapping);
     state.oneCHistory.analysisReady = false;
     renderOneCHistorySummary({...preview, mapping_required:true, summary:{warnings:[]}, sample:[]});
+    if (state.oneCHistory.structurePlanCandidateOnServer) {
+      setOneCHistoryMessage("Для ручного сопоставления после проверки предложения загрузите этот XLSX заново через «Предпросмотр».", "warning");
+    }
   } catch (error) {
     if (!isCurrentOneCHistoryRequest(generation)) return;
     setOneCHistoryMessage(error.message, "warning");
@@ -1805,6 +1836,11 @@ async function inspectOneCHistorySheet() {
 async function analyzeOneCHistoryMapping() {
   const preview = state.oneCHistory.preview;
   if (!preview) return;
+  if (state.oneCHistory.structurePlanCandidateOnServer) {
+    setOneCHistoryMessage("Для ручного сопоставления после проверки предложения загрузите этот XLSX заново через «Предпросмотр».", "warning");
+    return;
+  }
+  state.oneCHistory.structureImportRequest = null;
   const generation = state.oneCHistory.requestGeneration;
   state.oneCHistory.busy = true;
   state.oneCHistory.analysisReady = false;
@@ -1825,6 +1861,7 @@ async function analyzeOneCHistoryMapping() {
       }),
     });
     if (!isCurrentOneCHistoryRequest(generation)) return;
+    state.oneCHistory.preview = analyzed;
     renderOneCHistoryPreview(analyzed);
     state.oneCHistory.analysisReady = true;
     updateOneCHistoryImportButton();
@@ -1845,10 +1882,9 @@ async function analyzeOneCHistoryStructureWithAI() {
   if (!preview?.structure_plan_required || preview.structure_plan_confirmed === true || state.oneCHistory.busy || preview.structure_ai?.available !== true) return;
   const generation = state.oneCHistory.requestGeneration;
   state.oneCHistory.busy = true;
-  state.oneCHistory.structurePlanInspection = null;
-  $("#one-c-history-structure-ai-review").hidden = true;
   $("#one-c-history-structure-ai-run").disabled = true;
-  $("#one-c-history-structure-ai-status").textContent = "ИИ изучает структуру таблицы… Финансовые значения из источника замаскированы.";
+  $("#one-c-history-structure-ai-confirm").disabled = true;
+  $("#one-c-history-structure-ai-status").textContent = "ИИ анализирует признаки структуры таблицы… Значения ячеек не отправляются.";
   $("#one-c-history-structure-ai-status").className = "mode-status";
   updateOneCHistoryImportButton();
   try {
@@ -1856,6 +1892,7 @@ async function analyzeOneCHistoryStructureWithAI() {
     if (!isCurrentOneCHistoryRequest(generation)) return;
     if (result.status === "candidate_verified_for_human_confirmation") {
       state.oneCHistory.structurePlanInspection = result;
+      state.oneCHistory.structurePlanCandidateOnServer = true;
       renderOneCHistoryStructurePlan(result);
       $("#one-c-history-structure-ai-status").textContent = "Предложение прошло структурную проверку. Проверьте заголовки, назначения столбцов и примеры перед подтверждением.";
       $("#one-c-history-structure-ai-status").className = "mode-status warning";
@@ -1898,6 +1935,7 @@ async function confirmOneCHistoryStructurePlan() {
       throw new Error("Структурный план не подтверждён.");
     }
     state.oneCHistory.structureImportRequest = confirmed.import_request;
+    state.oneCHistory.structurePlanCandidateOnServer = true;
     preview.sheet_name = confirmed.import_request.sheet_name;
     preview.header_row = confirmed.import_request.header_row;
     preview.group_header_row = confirmed.import_request.group_header_row;
@@ -1984,6 +2022,7 @@ async function importOneCHistory() {
     state.oneCHistory.analysisReady = false;
     state.oneCHistory.structurePlanInspection = null;
     state.oneCHistory.structureImportRequest = null;
+    state.oneCHistory.structurePlanCandidateOnServer = false;
     $("#one-c-history-preview-panel").hidden = true;
     await Promise.all([loadOneCHistoryStatus(), loadSourcingHistoryStatus()]);
   } catch (error) {
@@ -7199,15 +7238,17 @@ function setupEvents() {
   $("#one-c-history-structure-ai-confirm").addEventListener("click",confirmOneCHistoryStructurePlan);
   $("#one-c-history-import").addEventListener("click",importOneCHistory);
   $("#one-c-history-sheet").addEventListener("change",() => {
+    invalidateOneCHistoryStructureAIReviewForManualEdit();
     $("#one-c-history-header-row").value = "";
     $("#one-c-history-group-header-row").value = "";
     inspectOneCHistorySheet();
   });
-  $("#one-c-history-header-row").addEventListener("change",inspectOneCHistorySheet);
-  $("#one-c-history-group-header-row").addEventListener("change",inspectOneCHistorySheet);
+  $("#one-c-history-header-row").addEventListener("change",() => { invalidateOneCHistoryStructureAIReviewForManualEdit(); inspectOneCHistorySheet(); });
+  $("#one-c-history-group-header-row").addEventListener("change",() => { invalidateOneCHistoryStructureAIReviewForManualEdit(); inspectOneCHistorySheet(); });
   ["#one-c-history-layout", "#one-c-history-name-strategy", "#one-c-history-mappings", "#one-c-history-group-mappings"].forEach((selector) => {
     $(selector).addEventListener("change",() => {
       if (!state.oneCHistory.preview) return;
+      invalidateOneCHistoryStructureAIReviewForManualEdit();
       if (selector === "#one-c-history-layout") {
         state.oneCHistory.preview.layout_type = $(selector).value;
         const grouped = $(selector).value === "hierarchical_grouped";
@@ -7218,7 +7259,12 @@ function setupEvents() {
       }
       state.oneCHistory.analysisReady = false;
       $("#one-c-history-import").disabled = true;
-      setOneCHistoryMessage("Сопоставление изменено. Проверьте предпросмотр перед импортом.", "warning");
+      setOneCHistoryMessage(
+        state.oneCHistory.structurePlanCandidateOnServer
+          ? "Для ручного сопоставления после проверки предложения загрузите этот XLSX заново через «Предпросмотр»."
+          : "Сопоставление изменено. Проверьте предпросмотр перед импортом.",
+        "warning",
+      );
     });
   });
   $("#save-settings").addEventListener("click",saveSettings);

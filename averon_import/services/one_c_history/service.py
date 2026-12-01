@@ -31,10 +31,12 @@ from averon_import.services.one_c_history.xlsx_import import (
     MAX_UPLOAD_BYTES,
     PARSER_VERSION,
     SUPPORTED_PROFILE_PARSER_VERSIONS,
+    _HEADER_ALIAS_FIELDS,
     OneCImportError,
     ParsedWorkbook,
     detect_workbook,
     header_signature,
+    _header_key,
     inspect_sheet_mapping,
     parse_workbook,
 )
@@ -42,11 +44,14 @@ from averon_import.services.one_c_history.structure_plan import (
     PLAN_SCHEMA_VERSION,
     PLAN_VALIDATOR_REVISION,
     PLAN_MAX_BYTES,
+    QWEN_REQUEST_MAX_BYTES,
     QWEN_STRUCTURE_SYSTEM_PROMPT,
     build_qwen_structure_context,
+    complete_qwen_structure_candidate,
     inspect_interpretation_plan_source,
     interpretation_plan_sha256,
     plan_review_summary,
+    qwen_plan_contract,
     reparse_confirmed_interpretation_plan,
 )
 
@@ -56,6 +61,7 @@ MAX_PENDING_PREVIEWS = 3  # Compatibility name for the per-user limit.
 MAX_PENDING_PREVIEWS_PER_USER = 3
 MAX_PENDING_PREVIEWS_TOTAL = 20
 UPLOAD_CHUNK_BYTES = 1024 * 1024
+MAX_QWEN_ATTEMPTS_PER_PREVIEW = 2
 GROUP_MAPPING_FIELDS = frozenset({
     "item_code", "item_name", "unit", "article", "manufacturer", "characteristic",
     "supplier_code", "supplier_inn", "vat_rate", "currency", "organization",
@@ -97,6 +103,7 @@ class _PendingPreview:
         self.structure_plan_required = False
         self.structure_plan_candidate: dict | None = None
         self.structure_plan_sha256: str | None = None
+        self.structure_ai_attempts = 0
         self.structure_confirmation: _TrustedStructureConfirmation | None = None
         self.analysis_key: str | None = None
         self.analysis_lock = threading.Lock()
@@ -143,6 +150,7 @@ class OneCHistoryImportService:
         self.structure_ai_enabled = structure_ai_enabled
         self._lock = threading.RLock()
         self._import_lock = threading.Lock()
+        self._structure_ai_provider_lock = threading.Lock()
         self.activity_registry = activity_registry or OneCHistoryActivityRegistry()
         self._remove_stale_temp_files(include_normalized=True)
 
@@ -321,7 +329,22 @@ class OneCHistoryImportService:
             ) or (detected.get("warehouse_header_ambiguous") and event_mapping.get("warehouse") is None) or (
                 has_ambiguous_headers and not trusted_ambiguous_profile
             )
-            structure_plan_required = not any(event_mapping.values()) and profile_to_apply is None
+            has_any_mapping = any(value is not None for value in (*group_mapping.values(), *event_mapping.values()))
+            structure_ai_conflict = has_ambiguous_headers or bool(detected.get("warehouse_header_ambiguous"))
+            has_recognized_headers = any(
+                _HEADER_ALIAS_FIELDS.get(_header_key(value))
+                for value in (*detected.get("group_headers", ()), *detected.get("headers", ()))
+            )
+            structure_plan_required = bool(
+                profile_to_apply is None
+                and not profile_selection_required
+                and not incompatible_profile
+                and not structure_ai_conflict
+                and (
+                    not any(value is not None for value in event_mapping.values())
+                    or (mapping_required and (has_any_mapping or has_recognized_headers))
+                )
+            )
             parsed = None
             if not mapping_required:
                 parsed = await asyncio.to_thread(
@@ -728,16 +751,23 @@ class OneCHistoryImportService:
                 "status": "already_running", "snapshot_activation_allowed": False,
                 "message": "Анализ структуры уже выполняется.",
             }
+        provider_slot = False
         try:
+            if not pending.structure_plan_required:
+                return {"status": "not_required", "snapshot_activation_allowed": False}
+            if pending.structure_confirmation is not None:
+                return {"status": "structure_already_confirmed", "snapshot_activation_allowed": False}
+            if pending.structure_plan_candidate is not None:
+                return await self._inspect_structure_plan_candidate_locked(
+                    preview_id, pending, deepcopy(pending.structure_plan_candidate),
+                )
+            if pending.structure_ai_attempts >= MAX_QWEN_ATTEMPTS_PER_PREVIEW:
+                return {"status": "attempt_limit", "snapshot_activation_allowed": False}
             status = self.structure_ai_status()
             if status.get("enabled") is not True:
                 return {"status": "disabled", "snapshot_activation_allowed": False}
             if status.get("available") is not True or self.structure_ai_provider_factory is None:
                 return {"status": "unavailable", "snapshot_activation_allowed": False}
-            if not pending.structure_plan_required:
-                return {"status": "not_required", "snapshot_activation_allowed": False}
-            if pending.structure_plan_candidate is not None or pending.structure_confirmation is not None:
-                return {"status": "candidate_already_available", "snapshot_activation_allowed": False}
             if pending.base_detected.get("sheet_names") != [pending.base_detected.get("sheet_name")]:
                 return {
                     "status": "unsupported", "reason": "multi_sheet_scope_not_supported",
@@ -755,17 +785,24 @@ class OneCHistoryImportService:
                     "snapshot_activation_allowed": False,
                 }
             context_text = json.dumps(
-                context_result["context"], ensure_ascii=False, separators=(",", ":"),
+                {"contract": qwen_plan_contract(), "context": context_result["context"]},
+                ensure_ascii=False, separators=(",", ":"),
             )
-            if len(context_text.encode("utf-8")) > 48 * 1024:
-                return {"status": "review", "reason": "bounded_structural_context_exceeded", "snapshot_activation_allowed": False}
+            if len(context_text.encode("utf-8")) > QWEN_REQUEST_MAX_BYTES:
+                return {"status": "review", "reason": "bounded_provider_input_exceeded", "snapshot_activation_allowed": False}
             provider = self.structure_ai_provider_factory()
             if not bool(getattr(provider, "configured", False)):
                 return {"status": "unavailable", "snapshot_activation_allowed": False}
             messages = [
                 {"role": "system", "content": QWEN_STRUCTURE_SYSTEM_PROMPT},
-                {"role": "user", "content": "Структурный контекст исходной книги (значения финансовых полей замаскированы):\n" + context_text},
+                {"role": "user", "content": "Структурный контракт и производные признаки исходной книги (исходные значения ячеек не передаются):\n" + context_text},
             ]
+            if len(json.dumps(messages, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > QWEN_REQUEST_MAX_BYTES:
+                return {"status": "review", "reason": "bounded_provider_input_exceeded", "snapshot_activation_allowed": False}
+            if not self._structure_ai_provider_lock.acquire(blocking=False):
+                return {"status": "provider_busy", "snapshot_activation_allowed": False}
+            provider_slot = True
+            pending.structure_ai_attempts += 1
             call = asyncio.create_task(asyncio.to_thread(
                 provider.complete,
                 messages,
@@ -787,14 +824,22 @@ class OneCHistoryImportService:
                 candidate = json.loads(raw)
             except (json.JSONDecodeError, TypeError):
                 return {"status": "rejected", "reason": "ai_response_invalid_json", "snapshot_activation_allowed": False}
-            if not isinstance(candidate, dict):
+            candidate = complete_qwen_structure_candidate(candidate, pending.file_sha256)
+            if candidate is None:
                 return {"status": "rejected", "reason": "ai_response_invalid_contract", "snapshot_activation_allowed": False}
             with self._lock:
                 current = self._pending.get(preview_id)
             if current is not pending or time.monotonic() >= pending.expires_at:
                 return {"status": "expired", "snapshot_activation_allowed": False}
-            if self.structure_ai_status().get("enabled") is not True:
+            current_status = self.structure_ai_status()
+            if current_status.get("enabled") is not True:
                 return {"status": "disabled", "snapshot_activation_allowed": False}
+            if (
+                current_status.get("available") is not True
+                or current_status.get("provider") != getattr(provider, "key", "yandex")
+                or current_status.get("model") != getattr(provider, "model", "")
+            ):
+                return {"status": "configuration_changed", "snapshot_activation_allowed": False}
             result = await self._inspect_structure_plan_candidate_locked(preview_id, pending, candidate)
             if result.get("status") == "candidate_verified_for_human_confirmation":
                 result["provider"] = str(getattr(provider, "key", "yandex"))
@@ -809,6 +854,8 @@ class OneCHistoryImportService:
             status = "timeout" if category == "timeout" or isinstance(exc, TimeoutError) else "unavailable"
             return {"status": status, "snapshot_activation_allowed": False}
         finally:
+            if provider_slot:
+                self._structure_ai_provider_lock.release()
             pending.analysis_lock.release()
 
     async def confirm_structure_plan(

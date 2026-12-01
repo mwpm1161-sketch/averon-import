@@ -220,8 +220,9 @@ async function main() {
   state.oneCHistory.preview = unknownPreview;
   state.oneCHistory.structurePlanInspection = null;
   state.oneCHistory.structureImportRequest = null;
+  state.oneCHistory.structurePlanCandidateOnServer = false;
   state.oneCHistory.analysisReady = false;
-  responses.push({
+  const candidateAnswer = {
     status: "candidate_verified_for_human_confirmation",
     source_sha256: "s".repeat(64), plan_sha256: "p".repeat(64), snapshot_activation_allowed: false,
     review_sections: [{
@@ -229,10 +230,17 @@ async function main() {
       mappings: [{ role: "event", label: "Цена из источника", header_cell: "E1", column_label: "E", column_index: 5, header_text: "Unit cost" }],
       sample_rows: [{ source_row: 2, cells: [{ coordinate: "E2", value: "10" }] }],
     }],
-  });
+  };
+  responses.push(candidateAnswer);
   await context.analyzeOneCHistoryStructureWithAI();
   assert.equal(state.oneCHistory.structurePlanInspection.status, "candidate_verified_for_human_confirmation");
+  assert.equal(state.oneCHistory.structurePlanCandidateOnServer, true);
   assert.equal(node("#one-c-history-structure-ai-confirm").disabled, false, "a verified plan needs a separate explicit confirmation");
+  const firstInspection = state.oneCHistory.structurePlanInspection;
+  responses.push({ ...candidateAnswer });
+  await context.analyzeOneCHistoryStructureWithAI();
+  assert.equal(state.oneCHistory.structurePlanInspection.plan_sha256, firstInspection.plan_sha256, "retry retrieves the same server-checked candidate");
+  assert.equal(node("#one-c-history-structure-ai-confirm").disabled, false, "cached review remains confirmable");
   const qwenCall = calls.find((call) => call.path.endsWith("/structure-plan/qwen"));
   assert.equal(qwenCall.options.method, "POST");
   assert.equal(qwenCall.options.body, undefined, "the client cannot submit a plan or financial values to Qwen endpoint");
@@ -262,16 +270,41 @@ async function main() {
   assert.equal(state.oneCHistory.preview, null, "final import consumes the structurally confirmed preview");
   assert.equal(state.oneCHistory.busy, false);
 
+  state.oneCHistory.preview = { ...unknownPreview, preview_id: "manual-fallback-preview" };
+  state.oneCHistory.structurePlanInspection = candidateAnswer;
+  state.oneCHistory.structurePlanCandidateOnServer = true;
+  state.oneCHistory.structureImportRequest = { structure_plan_sha256: "stale" };
+  context.invalidateOneCHistoryStructureAIReviewForManualEdit();
+  assert.equal(state.oneCHistory.structureImportRequest, null, "manual edits discard any stale import binding");
+  assert.equal(state.oneCHistory.structurePlanInspection, null, "manual edits hide the old AI review");
+  assert.match(node("#one-c-history-structure-ai-status").textContent, /заново через «Предпросмотр»/i);
+  const callsBeforeManualFallback = calls.length;
+  await context.analyzeOneCHistoryMapping();
+  assert.equal(calls.length, callsBeforeManualFallback, "manual fallback requires a fresh preview after a server candidate exists");
+
+  state.oneCHistory.preview = { ...unknownPreview, preview_id: "lost-response-preview" };
+  state.oneCHistory.preview.structure_plan_confirmed = false;
+  state.oneCHistory.structurePlanInspection = null;
+  state.oneCHistory.structurePlanCandidateOnServer = false;
+  responses.push(new Error("simulated lost HTTP response"));
+  await context.analyzeOneCHistoryStructureWithAI();
+  assert.equal(state.oneCHistory.structurePlanInspection, null, "a lost response does not manufacture a client candidate");
+  responses.push({ ...candidateAnswer });
+  await context.analyzeOneCHistoryStructureWithAI();
+  assert.equal(state.oneCHistory.structurePlanInspection.status, "candidate_verified_for_human_confirmation", "retry restores a candidate already held by the server");
+
   const stalePreview = { ...unknownPreview, preview_id: "stale-qwen-preview", structure_plan_confirmed: false };
   state.oneCHistory.preview = stalePreview;
   state.oneCHistory.analysisReady = false;
   state.oneCHistory.structurePlanInspection = null;
+  state.oneCHistory.structurePlanCandidateOnServer = false;
   let finishStaleRequest;
   responses.push(() => new Promise((resolve) => { finishStaleRequest = resolve; }));
   const stalePromise = context.analyzeOneCHistoryStructureWithAI();
   await new Promise((resolve) => setImmediate(resolve));
-  state.oneCHistory.requestGeneration += 1;
-  state.oneCHistory.preview = { ...unknownPreview, preview_id: "replacement-preview", structure_plan_confirmed: false };
+  responses.push({ ...preview, preview_id: "replacement-preview", structure_plan_required: true, structure_plan_confirmed: false, structure_ai: { enabled: true, available: true } });
+  const replacePromise = context.startOneCHistoryPreview();
+  await replacePromise;
   finishStaleRequest({ status: "candidate_verified_for_human_confirmation", plan_sha256: "stale" });
   await stalePromise;
   assert.equal(state.oneCHistory.preview.preview_id, "replacement-preview");
@@ -280,7 +313,7 @@ async function main() {
 
   responses.push({ status: "timeout" });
   await context.analyzeOneCHistoryStructureWithAI();
-  assert.match(node("#one-c-history-structure-ai-status").textContent, /не ответил вовремя/i);
+  assert.match(node("#one-c-history-structure-ai-status").textContent, /сетевое ожидание/i);
   assert.equal(state.oneCHistory.preview.preview_id, "replacement-preview", "AI failure keeps the current preview for manual mapping or retry");
 
   assert(calls.some((call) => call.path === "/api/one-c-history/previews"));

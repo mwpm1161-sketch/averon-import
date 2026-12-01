@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import io
+import urllib.error
 
 import pytest
 
@@ -322,3 +324,44 @@ def test_provider_enforces_optional_response_byte_limit(monkeypatch):
     with pytest.raises(AiProviderError, match="ответ превышает допустимый размер"):
         provider.complete([{"role": "user", "content": "bounded"}])
     assert response.read_limit == 65
+
+
+def test_provider_closes_http_error_without_reading_unbounded_error_body(monkeypatch):
+    settings = ProviderSettings(
+        key="yandex", label="Yandex", base_url="https://ai.example/v1",
+        model="gpt://folder/qwen/test", api_key="key", auth_schemes=("Api-Key",),
+    )
+    body = io.BytesIO(b"x" * (1024 * 1024))
+    error = urllib.error.HTTPError("https://ai.example/v1/chat/completions", 502, "bad", {}, body)
+    provider = OpenAICompatibleProvider(
+        settings, timeout_seconds=3, temperature=0, max_tokens=20, max_response_bytes=64,
+    )
+    monkeypatch.setattr("urllib.request.urlopen", lambda request, timeout: (_ for _ in ()).throw(error))
+    with pytest.raises(AiProviderError) as raised:
+        provider.complete([{"role": "user", "content": "bounded"}])
+    assert raised.value.category == "response_error"
+    assert "x" * 100 not in str(raised.value)
+    assert body.closed
+
+
+def test_provider_auth_fallback_is_at_most_one_bounded_retry(monkeypatch):
+    settings = ProviderSettings(
+        key="yandex", label="Yandex", base_url="https://ai.example/v1",
+        model="gpt://folder/qwen/test", api_key="key", auth_schemes=("Bearer", "Api-Key"),
+    )
+    failed_body = io.BytesIO(b"private upstream detail" * 1000)
+    error = urllib.error.HTTPError("https://ai.example/v1/chat/completions", 401, "denied", {}, failed_body)
+    calls = []
+
+    def fake_urlopen(request, timeout):
+        calls.append((request, timeout))
+        if len(calls) == 1:
+            raise error
+        return FakeHTTPResponse({"choices": [{"message": {"content": "{}"}}]})
+
+    provider = OpenAICompatibleProvider(settings, timeout_seconds=7, temperature=0, max_tokens=20, max_response_bytes=64)
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    assert provider.complete([{"role": "user", "content": "bounded"}]) == "{}"
+    assert len(calls) == 2
+    assert [call[1] for call in calls] == [7, 7]
+    assert failed_body.closed
