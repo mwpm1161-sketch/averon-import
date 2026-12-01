@@ -50,6 +50,7 @@ _PROVENANCE_FIELDS = {
     "warehouse", "warehouse_truncated", "counterparty_truncated",
     "normalizer_revision", "normalized_name_signature",
     "manual_integrity_valid",
+    "manual_identity_integrity_valid",
 }
 _MATCH_FIELDS = {
     "decision", "offer_id", "matched_attributes", "supporting_attributes",

@@ -116,7 +116,11 @@ def human_history_identity_gate(
     if require_manual_integrity and offer.get("retrieval_classification") == "MANUAL_HISTORY_SEARCH":
         # This flag is produced only by exact server-side rematerialization and
         # is bound into the durable evidence fingerprint.
-        if provenance.get("manual_integrity_valid") is not True:
+        integrity_key = "manual_integrity_valid" if strict_semantic else "manual_identity_integrity_valid"
+        integrity_ok = provenance.get(integrity_key)
+        if integrity_ok is None:
+            integrity_ok = provenance.get("manual_integrity_valid")
+        if integrity_ok is not True:
             return "HISTORY_CANDIDATE_PROVENANCE_INVALID"
     if match.get("offer_id") != offer.get("offer_id"):
         return "HISTORY_CANDIDATE_EVIDENCE_INVALID"
@@ -141,6 +145,11 @@ def human_history_commercial_gate(
     )
     if identity_reason is not None:
         return identity_reason
+    if (
+        offer.get("retrieval_classification") == "MANUAL_HISTORY_SEARCH"
+        and provenance.get("manual_integrity_valid") is not True
+    ):
+        return "HISTORY_CANDIDATE_PROVENANCE_INVALID"
     price = _decimal(offer.get("price"))
     effective_price = _decimal(provenance.get("effective_unit_price_gross"))
     if price is None or effective_price is None or price <= 0 or price != effective_price:

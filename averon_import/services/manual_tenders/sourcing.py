@@ -48,6 +48,7 @@ _PRICE_PROVENANCE_FIELDS = {
         "effective_unit_price_gross", "currency_basis", "currency_default_applied", "unit_family",
         "normalizer_revision", "normalized_name_signature", "warehouse",
         "warehouse_truncated", "counterparty", "counterparty_truncated",
+        "manual_integrity_valid", "manual_identity_integrity_valid",
     ),
     "lemana_b2b": ("source", "product_item", "mirror_revision"),
 }

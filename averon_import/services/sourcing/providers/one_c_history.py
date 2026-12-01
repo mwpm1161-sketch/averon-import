@@ -619,17 +619,25 @@ class OneCHistoryProvider:
                 self._annotate_unit_query(intent, intent, self._to_offer(projection, retrieved), retrieved),
             )
             match = self.matcher.match(intent, [offer])[0]
-            integrity_valid = bool(
+            identity_integrity_valid = bool(
                 indexed.item.provenance_valid
                 and not indexed.item.integrity_conflicts
                 and variant.provenance_valid
                 and event is not None
                 and event.item_id == indexed.item.item_id
             )
+            integrity_valid = bool(
+                identity_integrity_valid
+                and _history_price_source_eligible(event)
+                and _unit_basis_comparability(intent.unit, variant.raw_unit, event.raw_unit)["status"] in {"exact", "equivalent"}
+                and _currency_query_match(intent, event.currency_code) is not False
+                and not _later_event_requires_review(indexed.item.events, event)
+            )
             offer = offer.model_copy(update={
                 "data_provenance": {
                     **offer.data_provenance,
                     "manual_integrity_valid": integrity_valid,
+                    "manual_identity_integrity_valid": identity_integrity_valid,
                 },
             })
             result = {
@@ -680,17 +688,25 @@ class OneCHistoryProvider:
             self._annotate_unit_query(intent, intent, self._to_offer(projection, retrieved), retrieved),
         )
         match = self.matcher.match(intent, [offer])[0]
-        integrity_valid = bool(
+        identity_integrity_valid = bool(
             indexed.item.provenance_valid
             and not indexed.item.integrity_conflicts
             and variant.provenance_valid
             and event is not None
             and event.item_id == indexed.item.item_id
         )
+        integrity_valid = bool(
+            identity_integrity_valid
+            and _history_price_source_eligible(event)
+            and unit_comparability["status"] in {"exact", "equivalent"}
+            and _currency_query_match(intent, event.currency_code) is not False
+            and not _later_event_requires_review(indexed.item.events, event)
+        )
         offer = offer.model_copy(update={
             "data_provenance": {
                 **offer.data_provenance,
                 "manual_integrity_valid": integrity_valid,
+                "manual_identity_integrity_valid": identity_integrity_valid,
             },
         })
         return {
