@@ -698,6 +698,7 @@ async def _run_case(
         "validator_reasons": [],
         "proposal": None,
         "proposal_matched": None,
+        "region_ids_canonicalized": None,
         "deterministic_matched": None,
         "confirmation_kind": None,
         "confirmed": None,
@@ -792,11 +793,16 @@ async def _run_case(
 
     candidate = service._pending[preview["preview_id"]].structure_plan_candidate
     result["proposal"] = _normalize_proposal(candidate)
+    canonical = _canonicalize_proposal(result["proposal"], expected["regions"])
     proposal_matched = (
-        result["proposal"] is not None
-        and result["proposal"]["regions"] == expected["regions"]
+        canonical is not None
+        and canonical["regions"] == expected["regions"]
     )
     result["proposal_matched"] = proposal_matched
+    result["region_ids_canonicalized"] = (
+        canonical is not None
+        and canonical["regions"] != result["proposal"]["regions"]
+    )
     if not proposal_matched:
         result["outcome"] = "failed"
         result["error_kind"] = "proposal_mismatch"
@@ -819,8 +825,18 @@ async def _run_case(
     result["ledger_roles"] = {
         str(row["source_row"]): row["role"] for row in detailed.get("row_ledger", [])
     }
+    # Region ids are arbitrary model labels; compare events by their matching
+    # region geometry while preserving group membership and lineage.
+    event_region_mapping = _region_id_mapping(candidate.get("regions", []), expected["regions"]) or {}
+    canonical_events = [
+        {
+            **event,
+            "region_id": event_region_mapping.get(event.get("region_id"), event.get("region_id")),
+        }
+        for event in result["events"]
+    ]
     deterministic_matched = (
-        result["events"] == expected["expected_events"]
+        canonical_events == expected["expected_events"]
         and result["ledger_roles"] == expected["ledger_roles"]
     )
     result["deterministic_matched"] = deterministic_matched
@@ -945,6 +961,69 @@ def _normalize_event(event: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+REGION_COORDINATE_KEYS = ("start_row", "end_row", "start_column", "end_column")
+
+
+def _region_coordinate_key(region: dict[str, Any]) -> tuple[Any, ...]:
+    return tuple(region.get(key) for key in REGION_COORDINATE_KEYS)
+
+
+def _region_id_mapping(
+    actual_regions: list[dict[str, Any]],
+    expected_regions: list[dict[str, Any]],
+) -> dict[str, str] | None:
+    """Map actual region ids to frozen ids using unambiguous coordinates.
+
+    Region ids are arbitrary model labels; only the region geometry is semantic.
+    The mapping fails when either side has duplicate ids/coordinates or when the
+    correspondence is not one-to-one.
+    """
+    if not isinstance(actual_regions, list) or not isinstance(expected_regions, list):
+        return None
+    if len(actual_regions) != len(expected_regions) or not actual_regions:
+        return None
+    actual_ids = [region.get("region_id") for region in actual_regions]
+    if any(not isinstance(region_id, str) for region_id in actual_ids):
+        return None
+    if len(set(actual_ids)) != len(actual_ids):
+        return None
+    expected_by_coordinates: dict[tuple[Any, ...], str] = {}
+    for region in expected_regions:
+        key = _region_coordinate_key(region)
+        if key in expected_by_coordinates:
+            return None
+        expected_by_coordinates[key] = region["region_id"]
+    mapping: dict[str, str] = {}
+    used_expected: set[str] = set()
+    for region in actual_regions:
+        expected_id = expected_by_coordinates.get(_region_coordinate_key(region))
+        if expected_id is None or expected_id in used_expected:
+            return None
+        used_expected.add(expected_id)
+        mapping[region["region_id"]] = expected_id
+    if len(used_expected) != len(expected_regions):
+        return None
+    return mapping
+
+
+def _canonicalize_proposal(
+    proposal: dict[str, Any] | None,
+    expected_regions: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Trial-only comparison form; the model candidate and its hash stay untouched."""
+    if not isinstance(proposal, dict) or not isinstance(proposal.get("regions"), list):
+        return None
+    mapping = _region_id_mapping(proposal["regions"], expected_regions)
+    if mapping is None:
+        return None
+    regions = []
+    for region in proposal["regions"]:
+        canonical = dict(region)
+        canonical["region_id"] = mapping[region["region_id"]]
+        regions.append(canonical)
+    return {"sheet_name": proposal.get("sheet_name"), "regions": regions}
+
+
 def _normalize_proposal(candidate: dict[str, Any] | None) -> dict[str, Any] | None:
     if not isinstance(candidate, dict):
         return None
@@ -1047,7 +1126,17 @@ def _compare(case_id: str, actual: dict[str, Any]) -> list[str]:
                 failures.append("structured import did not activate a snapshot")
 
     if completed:
-        if actual["events"] != expected["expected_events"]:
+        actual_events = actual["events"]
+        if case_id == "B_grouped_reordered" and actual.get("proposal"):
+            region_mapping = _region_id_mapping(
+                actual["proposal"].get("regions", []), expected["regions"],
+            )
+            if region_mapping is not None:
+                actual_events = [
+                    {**event, "region_id": region_mapping.get(event.get("region_id"), event.get("region_id"))}
+                    for event in actual_events
+                ]
+        if actual_events != expected["expected_events"]:
             failures.append("events or source lineage differ from the frozen expectation")
         if actual["ledger_roles"] != expected["ledger_roles"]:
             failures.append("row-ledger roles differ from the frozen expectation")

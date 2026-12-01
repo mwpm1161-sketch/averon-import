@@ -113,8 +113,17 @@ def _service(tmp_path: Path) -> OneCHistoryImportService:
 
 def test_trial_stops_before_confirmation_when_proposal_differs(tmp_path, monkeypatch):
     response = _fake_response("B_grouped_reordered", "")
-    response["regions"][0]["region_id"] = "unexpected-a"
-    response["regions"][1]["region_id"] = "unexpected-b"
+    # A semantic error that the structural validator still accepts: swap the
+    # quantity and unit-price columns inside the first region.
+    mappings = {
+        item["field"]: item for item in response["regions"][0]["event_field_mappings"]
+    }
+    quantity = mappings["quantity"]
+    price = mappings["reported_unit_price_gross"]
+    quantity["column_index"], price["column_index"] = price["column_index"], quantity["column_index"]
+    quantity["evidence_cell_refs"], price["evidence_cell_refs"] = (
+        price["evidence_cell_refs"], quantity["evidence_cell_refs"],
+    )
     provider = FakeTrialProvider(
         {"B_grouped_reordered": response}, case_ids=["B_grouped_reordered"],
     )
@@ -674,3 +683,27 @@ def test_explicit_repeat_confirmation_allows_a_second_paid_attempt(tmp_path, mon
     assert not run.report.get("blocked")
     assert not (state_dir / "live.lock").exists()
     assert (state_dir / "completed.json").exists()
+
+def test_correct_plan_with_other_region_ids_passes():
+    response = _fake_response("B_grouped_reordered", "")
+    response["regions"][0]["region_id"] = "section-1"
+    response["regions"][1]["region_id"] = "section-2"
+    provider = FakeTrialProvider(
+        {
+            "B_grouped_reordered": response,
+            "C_ambiguous_summary": _fake_response("C_ambiguous_summary", ""),
+        },
+        case_ids=["B_grouped_reordered", "C_ambiguous_summary"],
+    )
+    report, failures = asyncio.run(
+        trial_module._run_trial(
+            provider_factory=lambda: provider,
+            max_request_bytes=65536,
+            factory_context={"case_id": None, "instances": []},
+        )
+    )
+    assert failures == []
+    assert {case["outcome"] for case in report["cases"].values()} == {"passed"}
+    assert report["cases"]["B_grouped_reordered"]["proposal_matched"] is True
+    assert report["cases"]["B_grouped_reordered"]["deterministic_matched"] is True
+    assert _quality_section(report)["overall_status"] == "passed"
