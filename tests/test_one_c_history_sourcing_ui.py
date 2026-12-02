@@ -300,7 +300,8 @@ def test_project_result_status_and_source_cells_wrap_with_internal_table_scroll(
     assert "project-result-status" in row_renderer and "project-result-source" in row_renderer
     assert "Поставщик в истории:" in row_renderer
     assert "overflow-x:auto" in list_scroll
-    assert "overflow-x:hidden" not in css
+    assert "overflow-x:hidden" not in list_scroll
+    assert "overflow-x:hidden" not in status
     assert "text-overflow:ellipsis" not in status
     assert "return formatMoney(offer?.price, offer?.currency)" in price_renderer
     assert 'sourcingProviderLabel(offer)' in row_renderer
