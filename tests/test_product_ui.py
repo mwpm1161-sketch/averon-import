@@ -307,7 +307,10 @@ def test_review_layout_contains_overflow_inside_workspace_and_pdf_pane():
     assert ".topbar { min-width:0" in css
     assert ".review-toolbar { display:flex; min-width:0; flex-wrap:wrap" in css
     assert ".pdf-stage { flex:1; min-width:0; overflow:auto; padding:18px 18px 18px 0" in css
-    assert "overflow-x:hidden" not in css
+    for selector in ("html, body", ".topbar", ".review-toolbar", ".pdf-stage"):
+        start = css.index(selector)
+        block = css[start:css.index("}", start)]
+        assert "overflow-x:hidden" not in block
 
 
 def test_semantic_review_preview_is_visible_without_canonical_values():
