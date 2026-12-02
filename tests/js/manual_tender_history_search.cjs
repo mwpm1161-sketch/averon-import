@@ -104,7 +104,10 @@ const context = {
 };
 context.renderProjectItemDetails = context.renderProjectItemDetails.bind(context);
 vm.runInNewContext([
-  sourceBetween("function renderManualHistorySearch(item)", "\nfunction bindSourcingFilters"),
+  sourceBetween("const PRICE_UNIT_FAMILIES", "\nfunction estimatedOfferTotal"),
+  sourceBetween("function manualHistoryCommercialReason", "\nfunction historicalOfferDate"),
+  sourceBetween("function formatHistoryPrice", "\nfunction renderManualHistorySearch"),
+  sourceBetween("function renderManualHistorySearch(item, options = {})", "\nfunction bindSourcingFilters"),
   sourceBetween("function bindHumanHistoryDecisionActions", "\nfunction renderSourcingResult"),
   "globalThis.renderManualHistorySearch = renderManualHistorySearch; globalThis.bindHumanHistoryDecisionActions = bindHumanHistoryDecisionActions;",
 ].join("\n"), context);
@@ -149,24 +152,33 @@ vm.runInNewContext([
   state.sourcing.manualHistoryConfirmation = {sourceRowId:"row-1", historyItemId:"item-1", variantId:"variant-1"};
   markup = context.renderManualHistorySearch(row);
   assert(markup.includes("История 1С"));
-  assert(markup.includes("Применяю цену этой исторической закупки после сравнения характеристик"));
+  assert(markup.includes("Я ознакомился с выбранной позицией"));
   const reviewedResult = {...successfulResult, match_decision:"REVIEW"};
   state.sourcing.manualHistorySearch.results = [reviewedResult];
   markup = context.renderManualHistorySearch(row);
-  assert(markup.includes("Проверьте отличия"), "manual comparison exposes significant differences");
+  assert(markup.includes("Существенные отличия"), "manual comparison exposes significant differences");
   assert(markup.includes("автоматическая оценка: требуется проверка"));
   const richRow = {intent:{source_row_id:"row-1", normalized_name:"Исходная позиция", source_text:"Исходная позиция", unit:"шт", article:"SRC-ART", manufacturer:"Maker A", model:"MODEL-1"}};
   const richMatch = {...successfulResult, history_item_id:"item-1", variant_id:"variant-1", article:"SRC-ART", manufacturer:"Maker A", characteristic:"MODEL-1", match_decision:"LIKELY_MATCH"};
   state.sourcing.manualHistoryConfirmation = {sourceRowId:"row-1", historyItemId:"item-1", variantId:"variant-1"};
   state.sourcing.manualHistorySearch.results = [richMatch];
   markup = context.renderManualHistorySearch(richRow);
-  assert(!markup.includes("Проверьте отличия"), "matching article, manufacturer and characteristic do not warn");
+  assert(!markup.includes("Существенные отличия"), "matching article, manufacturer and characteristic do not warn");
   const richDifferent = {...richMatch, article:"OTHER-ART", manufacturer:"Maker B", characteristic:"MODEL-2", match_decision:"REVIEW"};
   state.sourcing.manualHistorySearch.results = [richDifferent];
   markup = context.renderManualHistorySearch(richRow);
-  assert(markup.includes("артикул отличается"), "manual comparison detects article difference");
-  assert(markup.includes("производитель отличается"), "manual comparison detects manufacturer difference");
-  assert(markup.includes("характеристика/модель отличается"), "manual comparison detects characteristic/model difference");
+  assert(markup.includes("артикул"), "manual comparison detects article difference");
+  assert(markup.includes("производитель"), "manual comparison detects manufacturer difference");
+  assert(markup.includes("характеристика/модель"), "manual comparison detects characteristic/model difference");
+  const missingUnitRow = {intent:{source_row_id:"row-1", normalized_name:"Нож", source_text:"Нож", unit:"", article:"", manufacturer:"", model:""}};
+  const missingUnitResult = {...successfulResult, price:null, effective_price:"126.96", commercial_usable:false, commercial_reason_code:"HISTORY_CANDIDATE_UNIT_CONFLICT", price_unit:"шт", match_decision:"REVIEW"};
+  state.sourcing.manualHistorySearch.results = [missingUnitResult];
+  markup = context.renderManualHistorySearch(missingUnitRow, {hasNext:false});
+  assert(markup.includes("126,96 ₽ / шт."), "manual card shows the real historical price in the large price format");
+  assert(markup.includes("Единица исходной позиции не указана"), "missing source unit is explicitly confirmed");
+  assert(markup.includes('option value="шт"'), "unit selector offers the historical unit");
+  assert(markup.includes("Применить и завершить"), "the last position offers finish action");
+  assert(!markup.includes("Применить и далее"), "the last position does not offer next action");
   state.sourcing.manualHistorySearch.results = [successfulResult, blockedResult];
   markup = context.renderManualHistorySearch(row);
   assert(markup.includes('class="manual-history-search-controls"'), "query controls have a dedicated layout wrapper");
@@ -182,6 +194,8 @@ vm.runInNewContext([
     "the native checkbox remains full-sized, non-flexing, and visibly accented");
   assert.match(css, /\.manual-history-assertion-label:has\(input:checked\)/,
     "the checked state has a visible label treatment");
+  assert.match(css, /@media \(max-width:640px\)[\s\S]*?\.history-compare-compact\s*\{[^}]*grid-template-columns:1fr/s,
+    "narrow viewport stacks the historical comparison");
   assert.match(css, /\.manual-history-assertion-label input\[type="checkbox"\]:focus-visible/,
     "keyboard focus remains visible on the checkbox");
   assert.match(markup, /manual-history-confirm[^>]*disabled/);

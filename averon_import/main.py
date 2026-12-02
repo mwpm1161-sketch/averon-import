@@ -129,7 +129,7 @@ from averon_import.services.manual_tenders.history_decisions import (
     manual_search_candidate,
 )
 from averon_import.services.manual_tenders.history_projection import bounded_utf8_text
-from averon_import.services.manual_tenders.parser import MAX_UPLOAD_BYTES as MAX_MANUAL_TENDER_UPLOAD_BYTES
+from averon_import.services.manual_tenders.parser import MAX_UPLOAD_BYTES as MAX_MANUAL_TENDER_UPLOAD_BYTES, parse_unit_basis
 from averon_import.services.document_mutation import DocumentMutationLocks
 from averon_import.services.document_lifecycle import (
     DocumentActivityRegistry,
@@ -2876,6 +2876,7 @@ class ManualTenderHistoryConfirmationRequest(BaseModel):
     confirmation_mode: Literal["EXPLICIT_FUZZY_IDENTITY", "EXPLICIT_MANUAL_HISTORY_SEARCH"] | None = None
     explicit_identity_assertion: StrictBool | None = None
     manual_history_ref: ManualTenderHistoryRef | None = None
+    source_unit_override: StrictStr | None = Field(default=None, max_length=80)
 
     @model_validator(mode="after")
     def _validate_confirmation_mode(self):
@@ -2884,6 +2885,8 @@ class ManualTenderHistoryConfirmationRequest(BaseModel):
                 raise ValueError("manual history confirmation requires only a stable item/variant reference and assertion")
         elif self.manual_history_ref is not None or self.candidate_offer_id is None:
             raise ValueError("existing history confirmation requires a candidate offer id")
+        if self.source_unit_override is not None and self.confirmation_mode != "EXPLICIT_MANUAL_HISTORY_SEARCH":
+            raise ValueError("source unit confirmation is only available for manual history selection")
         return self
 
 
@@ -3724,15 +3727,22 @@ def confirm_manual_tender_history_candidate(
             )
             provider = sourcing_runtime.one_c_history_provider
             reference = request.manual_history_ref
+            materialization_source = source
+            if request.source_unit_override:
+                materialization_source = {
+                    **source,
+                    "raw_unit": request.source_unit_override.strip(),
+                    "unit_basis": parse_unit_basis(request.source_unit_override),
+                }
             if reference is not None and reference.variant_id:
                 materialized = provider.materialize_manual_ref(
-                    build_fallback_intent(TenderSourcingRowAdapter.convert(source)),
+                    build_fallback_intent(TenderSourcingRowAdapter.convert(materialization_source)),
                     history_item_id=reference.history_item_id,
                     variant_id=reference.variant_id,
                 ) if provider is not None else None
             elif reference is not None and reference.title:
                 materialized = provider.materialize_displayed_history(
-                    build_fallback_intent(TenderSourcingRowAdapter.convert(source)),
+                    build_fallback_intent(TenderSourcingRowAdapter.convert(materialization_source)),
                     history_item_id=reference.history_item_id,
                     title=reference.title,
                     article=reference.article,
@@ -3754,6 +3764,7 @@ def confirm_manual_tender_history_candidate(
                 candidate=candidate,
                 actor_username=user.username,
                 actor_role=user.role.value,
+                source_unit_override=request.source_unit_override,
             )
         return tender_history_decisions.confirm(
             workspace_path, workspace, run,

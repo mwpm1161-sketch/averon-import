@@ -3,9 +3,11 @@ const vm = require("vm");
 const source = fs.readFileSync(process.argv[2], "utf8");
 const applyStart = source.indexOf("function applyTenderHistoryDecisionSnapshot(result, snapshot) {");
 const applyEnd = source.indexOf("async function openExcelTenderRunDetail", applyStart);
-const actionRenderStart = source.indexOf("function renderHumanHistoryDecisionAction(item, candidate) {");
+const actionRenderStart = source.indexOf("function formatHistoryPrice");
 const actionBindStart = source.indexOf("function bindHumanHistoryDecisionActions(projectResult, item) {");
 const actionEnd = source.indexOf("function renderSourcingResult(result, row = null) {", actionBindStart);
+const unitFamilyStart = source.indexOf("const PRICE_UNIT_FAMILIES = {");
+const unitFamilyEnd = source.indexOf("function estimatedOfferTotal", unitFamilyStart);
 const projectCandidatesStart = source.indexOf("function projectReviewCandidates(item) {");
 const historyPresentationStart = source.indexOf("function historyReviewPresentation(candidates, route = null) {");
 const historyPresentationEnd = source.indexOf("function projectHasReviewCandidates(item) {", historyPresentationStart);
@@ -13,8 +15,8 @@ const projectSequenceStart = source.indexOf("function projectReviewSequence(resu
 const provenanceStart = source.indexOf("function historicalOfferProvenance(value) {");
 const provenanceEnd = source.indexOf("function renderHistoricalOfferCard", provenanceStart);
 const cardEnd = source.indexOf("function sourcingRouteExplanation", provenanceEnd);
-if ([applyStart, applyEnd, actionRenderStart, actionBindStart, actionEnd, projectCandidatesStart, historyPresentationStart, historyPresentationEnd, projectSequenceStart, provenanceStart, provenanceEnd, cardEnd].some(index => index < 0)) throw new Error("Human history decision UI functions were not found");
-const snippet = [source.slice(applyStart, applyEnd), source.slice(provenanceStart, cardEnd), source.slice(actionRenderStart, actionBindStart), source.slice(projectSequenceStart, actionEnd), source.slice(projectCandidatesStart, historyPresentationStart), source.slice(historyPresentationStart, historyPresentationEnd)].join("\n");
+if ([applyStart, applyEnd, actionRenderStart, actionBindStart, actionEnd, unitFamilyStart, unitFamilyEnd, projectCandidatesStart, historyPresentationStart, historyPresentationEnd, projectSequenceStart, provenanceStart, provenanceEnd, cardEnd].some(index => index < 0)) throw new Error("Human history decision UI functions were not found");
+const snippet = [source.slice(applyStart, applyEnd), source.slice(provenanceStart, cardEnd), source.slice(unitFamilyStart, unitFamilyEnd), source.slice(actionRenderStart, actionBindStart), source.slice(projectSequenceStart, actionEnd), source.slice(projectCandidatesStart, historyPresentationStart), source.slice(historyPresentationStart, historyPresentationEnd)].join("\n");
 const actionStart = source.indexOf("function bindHumanHistoryDecisionActions(projectResult, item) {");
 const actionBindEnd = source.indexOf("function renderSourcingResult(result, row = null) {", actionStart);
 const actionSource = source.slice(actionStart, actionBindEnd);
@@ -139,14 +141,14 @@ if (matchingDurable.includes("Проверьте отличия")) throw new Err
 const differentOffer = {...durableOffer, article:"A-2", manufacturer:"Maker B", history_characteristic:"M-2"};
 const differentDurable = {...durableEligible, candidate_offer_id:differentOffer.offer_id, offer:differentOffer, confirmable:false, reason_code:"HISTORY_CANDIDATE_SOURCE_CONFLICT"};
 const differentMarkup = context.renderAction({...item, historyDecisionCandidates:[differentDurable]}, {offer:differentOffer, decision:"REVIEW"});
-for (const label of ["артикул отличается", "производитель отличается", "характеристика/модель отличается"]) {
+for (const label of ["Существенные отличия", "артикул", "производитель", "характеристика/модель"]) {
   if (!differentMarkup.includes(label)) throw new Error(`Direct comparison is missing ${label}`);
 }
 const blockedFuzzy = context.renderAction({...item, historyDecisionCandidates:[{...fuzzyEligible, confirmable_for_explicit_fuzzy:false, reason_code:"HISTORY_CANDIDATE_SOURCE_CONFLICT"}]}, {offer:fuzzyOffer, decision:"REVIEW"});
 if (!blockedFuzzy.includes("history-direct-choice-details") || !blockedFuzzy.includes("history-direct-select")) throw new Error("Blocked fuzzy candidate must still expose conscious alternative selection");
 item.historyDecisionCandidates = [eligible];
 const unprojectedFuzzyMarkup = context.renderAction(item, {offer:{...candidate.offer,provider:"one_c_history",source_item_id:"item-1",offer_id:"fuzzy",history_retrieval_classification:"FUZZY"},decision:"REVIEW"});
-if (!unprojectedFuzzyMarkup.includes("history-direct-select") || !unprojectedFuzzyMarkup.includes("Применяю цену")) throw new Error("A displayed historical record without durable state must offer a direct explicit selection");
+if (!unprojectedFuzzyMarkup.includes("history-direct-select") || !unprojectedFuzzyMarkup.includes("Я ознакомился с выбранной позицией")) throw new Error("A displayed historical record without durable state must offer a direct explicit selection");
 for (const decision of ["MATCH", "LIKELY_MATCH"]) {
   const actionable = {...fuzzyEligible,match:{...fuzzyEligible.match,decision},confirmable_for_explicit_fuzzy:true};
   const markup = context.renderAction({...item,historyDecisionCandidates:[actionable]}, {offer:fuzzyOffer,decision});
@@ -233,7 +235,7 @@ async function runUiLifecycle() {
   if (postCount !== 2 || item.historyEffectiveDecision?.confirmation_basis !== "FUZZY_MANUAL_CONFIRMATION") throw new Error("Fuzzy confirmation must use the explicit server mode and show the human-confirmed badge");
   if (context.state.sourcing.reviewDetailNavigation.sourceRowId !== sourceRowId || !context.state.sourcing.reviewDetailNavigation.showCompletion) throw new Error("Confirm-and-next must advance only after successful POST");
   markup = context.renderAction(item, {offer:fuzzyOffer,decision:"REVIEW"});
-  if (!markup.includes("Подтверждено пользователем") || !markup.includes("Отменить подтверждение")) throw new Error("Successful fuzzy confirmation badge/revoke action is missing");
+  if (!markup.includes("Цена применена") || !markup.includes("Цена готова к экспорту") || !markup.includes("Отменить подтверждение")) throw new Error("Successful fuzzy confirmation badge/revoke action is missing");
   if (!markup.includes("Склад: Склад из подтвержденного журнала… (значение сокращено)")) throw new Error("Confirmed state must display persisted warehouse evidence");
 
   const revoke = makeNode(["history-revoke-confirmation"], {decisionId:"e".repeat(32)});
@@ -258,12 +260,15 @@ async function runUiLifecycle() {
 
   item.historyEffectiveDecision = null;
   item.historyDecisionCandidates = [{...directEligible, confirmable:false, reason_code:"HISTORY_CANDIDATE_SOURCE_CONFLICT"}];
+  const directItem = {...item, intent:{...item.intent, unit:""}};
   context.state.sourcing.reviewDetailNavigation = {sourceRowId,requestPending:false,showCompletion:false,showEarlierActionableHint:false};
   const directAssertion = makeNode(["history-direct-assertion"], {offerId:directOffer.offer_id});
+  const directUnit = makeNode(["history-source-unit","history-direct-source-unit"], {offerId:directOffer.offer_id});
+  directUnit.value = "шт";
   const directSelect = makeNode(["history-direct-select"], {rowId:sourceRowId,offerId:directOffer.offer_id,historyItemId:"item-1",title:directOffer.title,article:directOffer.article,manufacturer:directOffer.manufacturer,characteristic:directOffer.history_characteristic});
   directSelect.disabled = true;
-  nodePool = [directAssertion,directSelect];
-  context.bind(result,item);
+  nodePool = [directAssertion,directUnit,directSelect];
+  context.bind(result,directItem);
   const beforeDirect = postCount;
   await directSelect.handlers.click();
   if (postCount !== beforeDirect) throw new Error("Conscious alternative selection must not POST before the assertion checkbox");
@@ -274,6 +279,7 @@ async function runUiLifecycle() {
   if (postCount !== beforeDirect + 1) throw new Error("Conscious alternative selection must POST exactly once");
   const directBody = postBodies.at(-1);
   if (directBody.confirmation_mode !== "EXPLICIT_MANUAL_HISTORY_SEARCH" || directBody.manual_history_ref.title !== directOffer.title || directBody.manual_history_ref.article !== directOffer.article) throw new Error("Conscious alternative selection must bind the displayed historical record");
+  if (directBody.source_unit_override !== "шт") throw new Error("Conscious alternative selection must send the explicitly confirmed source unit");
   if (item.historyEffectiveDecision?.confirmation_basis !== "MANUAL_SEARCH_CONFIRMATION" || item.historyEffectiveDecision?.selection_kind !== "CONSCIOUS_ALTERNATIVE_HISTORY_PURCHASE") throw new Error("Conscious alternative selection must persist the manual-search authority");
   process.stdout.write("PASS: strong confirmation unchanged; fuzzy compare/assertion/two-step, no first-click POST, cancel, next-after-success, revoke, stale refresh, ambiguity wording, REJECT exclusion, direct alternative selection, no polling/storage\n");
 }

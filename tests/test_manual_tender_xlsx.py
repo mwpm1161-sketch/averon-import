@@ -4180,6 +4180,255 @@ def test_d4c_direct_card_choice_applies_blocked_durable_candidate(tender_api, tm
     assert revoked.json()["effective"] == {}
 
 
+@pytest.mark.parametrize("override", [None, "шт", "кг"])
+def test_d4c_missing_source_unit_override_controls_export(tender_api, tmp_path, monkeypatch, override):
+    from dataclasses import replace
+    from averon_import.services.manual_tenders.history_decisions import TenderHistoryDecisionStore
+    from averon_import.services.one_c_history.activity import OneCHistoryActivityRegistry
+    from averon_import.services.one_c_history.repository import OneCHistoryRepository
+    from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
+
+    main, repository = tender_api
+    source_name = "Нож строительный 18мм биметалл"
+    workspace = _confirm_ivy_history_tender(
+        main, repository, tmp_path, source_name=source_name, source_unit="", source_model="",
+    )
+    source = next(item for item in workspace["rows"] if item["row_type"] == "item")
+    assert not str(source.get("raw_unit") or "").strip()
+    history_repository = OneCHistoryRepository(tmp_path / f"unit-override-{override}")
+    pinned_version = _activate_d4c_history(
+        history_repository, item_name=source_name, unit="шт", price="126.96",
+    )
+    history_item = history_repository.read_catalog_snapshot().items[0]
+    history_event = history_item.events[0]
+    main.one_c_history_repository = history_repository
+    main.one_c_history_activity = OneCHistoryActivityRegistry()
+    monkeypatch.setattr(main, "sourcing_runtime", replace(
+        main.sourcing_runtime, one_c_history_provider=OneCHistoryProvider(history_repository),
+    ))
+    run_id = _persist_history_review_run(
+        main, repository, workspace,
+        classification="EXACT_NAME_UNIT",
+        candidate_specs=[{
+            "item_id": history_item.item_id,
+            "event_id": history_event.event_id,
+            "decision": "REVIEW",
+            "offer_overrides": {
+                "title": history_item.display_name,
+                "article": history_item.article or "",
+                "manufacturer": history_item.manufacturer or "",
+                "price": Decimal("126.96"),
+                "currency": "RUB",
+                "price_unit": "шт",
+            },
+            "provenance_overrides": {
+                "snapshot_version": pinned_version,
+                "history_item_id": history_item.item_id,
+                "selected_event_id": history_event.event_id,
+                "effective_unit_price_gross": Decimal("126.96"),
+                "currency_basis": history_event.currency_basis or "source",
+                "price_basis": history_event.price_basis,
+                "unit_family": history_event.unit_family,
+            },
+        }],
+    )
+    workspace_path = repository.workspace_root / workspace["tender_id"]
+    run_path = main.tender_sourcing_runs._path(workspace_path, run_id)
+    run_data = json.loads(run_path.read_text(encoding="utf-8"))
+    run_data["catalog_version"] = pinned_version
+    run_data["history_catalog_version"] = pinned_version
+    run_data["rows"][0]["route"]["history_catalog_version"] = pinned_version
+    run_path.write_text(json.dumps(run_data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+
+    base = f"/api/manual-tenders/{workspace['tender_id']}/runs/{run_id}/history-decisions"
+    headers = {**_auth_headers(), "Content-Type":"application/json"}
+    displayed = _api_request(main.app, "GET", base, headers=_auth_headers()).json()["rows"][0]["candidates"][0]
+    confirm_body = {
+        "decision":"CONFIRM_HISTORY_CANDIDATE", "source_row_id":source["source_row_id"],
+        "expected_revision":0, "confirmation_mode":"EXPLICIT_MANUAL_HISTORY_SEARCH",
+        "explicit_identity_assertion":True,
+        "manual_history_ref":{
+            "history_item_id":displayed["offer"]["source_item_id"],
+            "title":displayed["offer"]["title"],
+            "article":displayed["offer"].get("article", ""),
+            "manufacturer":displayed["offer"].get("manufacturer", ""),
+            "characteristic":displayed["offer"].get("history_characteristic", ""),
+        },
+    }
+    if override is not None:
+        confirm_body["source_unit_override"] = override
+    confirmed = _api_request(main.app, "POST", base, headers=headers, body=json.dumps(confirm_body).encode())
+    assert confirmed.status_code == 200, confirmed.text
+    saved = confirmed.json()
+    effective = saved["effective"][source["source_row_id"]]
+    expected_usable = override == "шт"
+    assert effective["commercial_usable"] is expected_usable
+    if override is not None:
+        assert saved["events"][0]["manual_search_candidate"]["source_unit_override"] == override
+
+    main.tender_history_decisions = TenderHistoryDecisionStore(repository)
+    restored = _api_request(main.app, "GET", base, headers=_auth_headers()).json()
+    assert restored["effective"][source["source_row_id"]]["commercial_usable"] is expected_usable
+
+    run = main.tender_sourcing_runs.get_public(workspace_path, workspace["tender_id"], run_id)
+    resolved = main.tender_price_resolver.resolve_run(
+        workspace, run, tender_id=workspace["tender_id"], run_id=run_id,
+        include_historical_prices=True, human_history_decisions=restored["effective"],
+    )
+    if expected_usable:
+        assert resolved[0].eligible
+        assert resolved[0].source_unit_price == Decimal("126.96")
+        assert resolved[0].audit_summary["source_unit_override"] == "шт"
+        export = _api_request(
+            main.app, "POST", f"/api/manual-tenders/{workspace['tender_id']}/runs/{run_id}/export",
+            headers=headers, body=b'{"include_historical_prices":true,"allow_partial":false}',
+        )
+        assert export.status_code == 202, export.text
+        completed = _wait_tender_job(main, export.json()["id"])
+        assert completed["status"] == "completed", completed
+        export_path = next((workspace_path / "exports").glob("*.xlsx"))
+        workbook = load_workbook(export_path)
+        try:
+            assert workbook[TEMPLATE_SHEET]["H2"].value == 126.96
+        finally:
+            workbook.close()
+    else:
+        assert resolved[0].eligible is False
+        assert resolved[0].source_unit_price is None
+        assert resolved[0].reason_code == "HISTORY_CANDIDATE_UNIT_CONFLICT"
+        export = _api_request(
+            main.app, "POST", f"/api/manual-tenders/{workspace['tender_id']}/runs/{run_id}/export",
+            headers=headers, body=b'{"include_historical_prices":true,"allow_partial":true}',
+        )
+        assert export.status_code == 409, export.text
+
+
+def test_d4c_source_unit_override_rejects_present_or_invalid_unit(tender_api, tmp_path, monkeypatch):
+    from dataclasses import replace
+    from averon_import.services.one_c_history.activity import OneCHistoryActivityRegistry
+    from averon_import.services.one_c_history.repository import OneCHistoryRepository
+    from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
+
+    main, repository = tender_api
+    workspace = _confirm_ivy_history_tender(
+        main, repository, tmp_path, source_name="Нож строительный 18мм биметалл", source_unit="шт",
+    )
+    source = next(item for item in workspace["rows"] if item["row_type"] == "item")
+    history_repository = OneCHistoryRepository(tmp_path / "unit-override-present")
+    pinned_version = _activate_d4c_history(history_repository, item_name="Нож строительный 18мм биметалл", unit="шт")
+    history_item = history_repository.read_catalog_snapshot().items[0]
+    history_event = history_item.events[0]
+    main.one_c_history_repository = history_repository
+    main.one_c_history_activity = OneCHistoryActivityRegistry()
+    monkeypatch.setattr(main, "sourcing_runtime", replace(
+        main.sourcing_runtime, one_c_history_provider=OneCHistoryProvider(history_repository),
+    ))
+    run_id = _persist_history_review_run(
+        main, repository, workspace, classification="EXACT_NAME_UNIT",
+        candidate_specs=[{
+            "item_id":history_item.item_id, "event_id":history_event.event_id,
+            "offer_overrides":{
+                "title":history_item.display_name, "price":Decimal("123.45"), "currency":"RUB", "price_unit":"шт",
+            },
+            "provenance_overrides":{
+                "snapshot_version":pinned_version, "history_item_id":history_item.item_id,
+                "selected_event_id":history_event.event_id, "effective_unit_price_gross":Decimal("123.45"),
+                "currency_basis":history_event.currency_basis or "source", "price_basis":history_event.price_basis,
+                "unit_family":history_event.unit_family,
+            },
+        }],
+    )
+    workspace_path = repository.workspace_root / workspace["tender_id"]
+    run_path = main.tender_sourcing_runs._path(workspace_path, run_id)
+    run_data = json.loads(run_path.read_text(encoding="utf-8"))
+    run_data["catalog_version"] = pinned_version
+    run_data["history_catalog_version"] = pinned_version
+    run_data["rows"][0]["route"]["history_catalog_version"] = pinned_version
+    run_path.write_text(json.dumps(run_data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    base = f"/api/manual-tenders/{workspace['tender_id']}/runs/{run_id}/history-decisions"
+    headers = {**_auth_headers(), "Content-Type":"application/json"}
+    displayed = _api_request(main.app, "GET", base, headers=_auth_headers()).json()["rows"][0]["candidates"][0]
+    confirm_body = {
+        "decision":"CONFIRM_HISTORY_CANDIDATE", "source_row_id":source["source_row_id"],
+        "expected_revision":0, "confirmation_mode":"EXPLICIT_MANUAL_HISTORY_SEARCH",
+        "explicit_identity_assertion":True,
+        "manual_history_ref":{
+            "history_item_id":displayed["offer"]["source_item_id"],
+            "title":displayed["offer"]["title"],
+            "article":displayed["offer"].get("article", ""),
+            "manufacturer":displayed["offer"].get("manufacturer", ""),
+            "characteristic":displayed["offer"].get("history_characteristic", ""),
+        },
+        "source_unit_override":"шт",
+    }
+    present = _api_request(main.app, "POST", base, headers=headers, body=json.dumps(confirm_body).encode())
+    assert present.status_code == 409
+    assert present.json()["detail"]["code"] == "TENDER_SOURCE_UNIT_ALREADY_PRESENT"
+
+
+def test_d4c_source_unit_override_rejects_invalid_unit(tender_api, tmp_path, monkeypatch):
+    from dataclasses import replace
+    from averon_import.services.one_c_history.activity import OneCHistoryActivityRegistry
+    from averon_import.services.one_c_history.repository import OneCHistoryRepository
+    from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
+
+    main, repository = tender_api
+    workspace = _confirm_ivy_history_tender(
+        main, repository, tmp_path, source_name="Нож строительный 18мм биметалл", source_unit="",
+    )
+    source = next(item for item in workspace["rows"] if item["row_type"] == "item")
+    history_repository = OneCHistoryRepository(tmp_path / "unit-override-invalid")
+    pinned_version = _activate_d4c_history(history_repository, item_name="Нож строительный 18мм биметалл", unit="шт")
+    history_item = history_repository.read_catalog_snapshot().items[0]
+    history_event = history_item.events[0]
+    main.one_c_history_repository = history_repository
+    main.one_c_history_activity = OneCHistoryActivityRegistry()
+    monkeypatch.setattr(main, "sourcing_runtime", replace(
+        main.sourcing_runtime, one_c_history_provider=OneCHistoryProvider(history_repository),
+    ))
+    run_id = _persist_history_review_run(
+        main, repository, workspace, classification="EXACT_NAME_UNIT",
+        candidate_specs=[{
+            "item_id":history_item.item_id, "event_id":history_event.event_id,
+            "offer_overrides":{
+                "title":history_item.display_name, "price":Decimal("126.96"), "currency":"RUB", "price_unit":"шт",
+            },
+            "provenance_overrides":{
+                "snapshot_version":pinned_version, "history_item_id":history_item.item_id,
+                "selected_event_id":history_event.event_id, "effective_unit_price_gross":Decimal("126.96"),
+                "currency_basis":history_event.currency_basis or "source", "price_basis":history_event.price_basis,
+                "unit_family":history_event.unit_family,
+            },
+        }],
+    )
+    workspace_path = repository.workspace_root / workspace["tender_id"]
+    run_path = main.tender_sourcing_runs._path(workspace_path, run_id)
+    run_data = json.loads(run_path.read_text(encoding="utf-8"))
+    run_data["catalog_version"] = pinned_version
+    run_data["history_catalog_version"] = pinned_version
+    run_data["rows"][0]["route"]["history_catalog_version"] = pinned_version
+    run_path.write_text(json.dumps(run_data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    base = f"/api/manual-tenders/{workspace['tender_id']}/runs/{run_id}/history-decisions"
+    headers = {**_auth_headers(), "Content-Type":"application/json"}
+    displayed = _api_request(main.app, "GET", base, headers=_auth_headers()).json()["rows"][0]["candidates"][0]
+    confirm_body = {
+        "decision":"CONFIRM_HISTORY_CANDIDATE", "source_row_id":source["source_row_id"],
+        "expected_revision":0, "confirmation_mode":"EXPLICIT_MANUAL_HISTORY_SEARCH",
+        "explicit_identity_assertion":True,
+        "manual_history_ref":{
+            "history_item_id":displayed["offer"]["source_item_id"],
+            "title":displayed["offer"]["title"],
+            "article":displayed["offer"].get("article", ""),
+            "manufacturer":displayed["offer"].get("manufacturer", ""),
+            "characteristic":displayed["offer"].get("history_characteristic", ""),
+        },
+        "source_unit_override":"неведомая",
+    }
+    invalid = _api_request(main.app, "POST", base, headers=headers, body=json.dumps(confirm_body).encode())
+    assert invalid.status_code == 422
+    assert invalid.json()["detail"]["code"] == "TENDER_SOURCE_UNIT_INVALID"
+
+
 def test_d4c_manual_search_is_available_for_unresolved_review_rows(tender_api, tmp_path, monkeypatch):
     from dataclasses import replace
     from averon_import.services.one_c_history.activity import OneCHistoryActivityRegistry

@@ -324,6 +324,20 @@ def manual_search_candidate(offer: Any, match: Any, variant_id: str) -> dict[str
     }
 
 
+def _source_with_confirmed_unit(source: dict[str, Any], override: Any) -> tuple[dict[str, Any] | None, str | None]:
+    if override in (None, ""):
+        return source, None
+    if not isinstance(override, str) or len(override) > 80:
+        return None, "HISTORY_CANDIDATE_UNIT_CONFLICT"
+    if str(source.get("raw_unit") or "").strip():
+        # Only a genuinely missing source unit may be explicitly confirmed.
+        return None, "HISTORY_CANDIDATE_UNIT_CONFLICT"
+    basis = parse_unit_basis(override)
+    if basis.get("trusted") is not True:
+        return None, "HISTORY_CANDIDATE_UNIT_CONFLICT"
+    return {**source, "raw_unit": override.strip(), "unit_basis": basis}, None
+
+
 def _candidate_fingerprint(
     *, tender_id: str, workspace: dict[str, Any], run: dict[str, Any], source: dict[str, Any],
     canonical: dict[str, Any], candidate: dict[str, Any],
@@ -449,10 +463,16 @@ def _candidate_gate(
             return "HISTORY_CANDIDATE_EVIDENCE_INVALID", None
     if manual_candidate:
         expected_candidate_keys.add("manual_variant_id")
+        if "source_unit_override" in candidate:
+            expected_candidate_keys.add("source_unit_override")
         if not isinstance(candidate.get("manual_variant_id"), str) or not candidate["manual_variant_id"] or len(candidate["manual_variant_id"]) > 180:
             return "HISTORY_CANDIDATE_EVIDENCE_INVALID", None
     if set(candidate) != expected_candidate_keys:
         return "HISTORY_CANDIDATE_EVIDENCE_INVALID", None
+    if manual_candidate and candidate.get("source_unit_override") is not None:
+        source, override_reason = _source_with_confirmed_unit(source, candidate["source_unit_override"])
+        if override_reason is not None:
+            return override_reason, None
     provenance = candidate.get("price_provenance")
     match = _safe_match_projection(candidate.get("match"))
     if set(offer) - _OFFER_FIELDS:
@@ -767,7 +787,18 @@ class TenderHistoryDecisionStore:
                                 set(event) not in (allowed_manual, allowed_manual | {"warehouse_evidence"})
                                 or event.get("identity_assertion") != "SAME_PRODUCT_V1"
                                 or not isinstance(event.get("manual_search_candidate"), dict)
-                                or set(event["manual_search_candidate"]) != {"offer", "price_provenance", "match", "manual_variant_id"}
+                                or set(event["manual_search_candidate"]) not in (
+                                    {"offer", "price_provenance", "match", "manual_variant_id"},
+                                    {"offer", "price_provenance", "match", "manual_variant_id", "source_unit_override"},
+                                )
+                                or (
+                                    "source_unit_override" in event["manual_search_candidate"]
+                                    and (
+                                        not isinstance(event["manual_search_candidate"]["source_unit_override"], str)
+                                        or not event["manual_search_candidate"]["source_unit_override"].strip()
+                                        or len(event["manual_search_candidate"]["source_unit_override"]) > 80
+                                    )
+                                )
                                 or len(_canonical_json(event["manual_search_candidate"])) > 6000
                             )
                         )
@@ -1132,6 +1163,7 @@ class TenderHistoryDecisionStore:
         self, workspace_path: Path, workspace: dict[str, Any], run: dict[str, Any], *,
         tender_id: str, run_id: str, source_row_id: str, expected_revision: int,
         candidate: dict[str, Any], actor_username: str, actor_role: str,
+        source_unit_override: str | None = None,
     ) -> dict[str, Any]:
         ledger_path = self._path(workspace_path, tender_id, run_id)
         with self.repository._lock, self._lock:
@@ -1146,6 +1178,14 @@ class TenderHistoryDecisionStore:
             source, canonical, _revision = self.manual_search_context(
                 workspace_path, workspace, run, tender_id, run_id, source_row_id,
             )
+            if source_unit_override is not None:
+                if not isinstance(source_unit_override, str) or not source_unit_override.strip() or len(source_unit_override) > 80:
+                    raise TenderWorkspaceError("Недопустимая единица измерения исходной позиции.", 422, "TENDER_SOURCE_UNIT_INVALID")
+                if str(source.get("raw_unit") or "").strip():
+                    raise TenderWorkspaceError("Единица измерения уже указана в исходной позиции.", 409, "TENDER_SOURCE_UNIT_ALREADY_PRESENT")
+                if parse_unit_basis(source_unit_override).get("trusted") is not True:
+                    raise TenderWorkspaceError("Недопустимая единица измерения исходной позиции.", 422, "TENDER_SOURCE_UNIT_INVALID")
+                candidate = {**candidate, "source_unit_override": source_unit_override.strip()}
             reason, fingerprint = _candidate_gate(
                 tender_id, workspace, run, source, canonical, candidate,
                 confirmation_mode="EXPLICIT_MANUAL_HISTORY_SEARCH",

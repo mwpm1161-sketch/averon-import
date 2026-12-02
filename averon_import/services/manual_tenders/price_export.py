@@ -126,6 +126,19 @@ class TenderPriceDecision:
         }
 
 
+def _source_with_confirmed_unit(source: dict[str, Any], override: Any) -> tuple[dict[str, Any] | None, str | None]:
+    if override in (None, ""):
+        return source, None
+    if not isinstance(override, str) or len(override) > 80:
+        return None, "UNIT_BASIS_UNPROVEN"
+    if str(source.get("raw_unit") or "").strip():
+        return None, "UNIT_BASIS_UNPROVEN"
+    basis = parse_unit_basis(override)
+    if basis.get("trusted") is not True:
+        return None, "UNIT_BASIS_UNPROVEN"
+    return {**source, "raw_unit": override.strip(), "unit_basis": basis}, None
+
+
 def _reason(
     code: str,
     row: dict[str, Any],
@@ -407,6 +420,14 @@ class TenderPriceResolver:
         audit.update(_durable_history_display(provenance))
         confirmation_basis = confirmation.get("confirmation_basis")
         manual_confirmation = confirmation_basis == "MANUAL_SEARCH_CONFIRMATION"
+        if manual_confirmation:
+            unit_override = candidate.get("source_unit_override")
+            if unit_override:
+                confirmed_source, unit_error = _source_with_confirmed_unit(source, unit_override)
+                if unit_error or confirmed_source is None:
+                    return _reason(unit_error or "UNIT_BASIS_UNPROVEN", source, historical=True, human_confirmed=True, audit=audit)
+                source = confirmed_source
+                audit["source_unit_override"] = unit_override.strip()
         if (
             run.get("source_mode") != "one_c_only"
             or route.get("source_mode") != "one_c_only"

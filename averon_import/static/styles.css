@@ -482,6 +482,36 @@ button { cursor: pointer; }
 .project-review-navigation > span { text-align:center; font-weight:600; }
 .project-review-navigation button:disabled { opacity:.45; cursor:default; }
 .project-review-completion { margin:10px 0; padding:10px 12px; border-radius:10px; background:#eff6ff; color:#1e3a5f; font-size:13px; }
+.project-review-completion { display:grid; gap:4px; }
+.history-decision-card { display:grid; gap:10px; min-width:0; padding:14px; border:1px solid #dbe3ee; border-radius:14px; background:#fff; box-shadow:0 1px 2px rgba(15,23,42,.04); }
+.history-decision-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.history-source-badge,.history-status-badge,.history-export-badge { display:inline-flex; align-items:center; gap:4px; width:fit-content; padding:3px 8px; border-radius:999px; font-size:11px; font-weight:650; letter-spacing:.01em; }
+.history-source-badge { background:#eef2ff; color:#3730a3; }
+.history-status-review { background:#fff7ed; color:#9a3412; }
+.history-status-ready { background:#ecfdf5; color:#047857; }
+.history-status-blocked { background:#fef2f2; color:#b91c1c; }
+.history-price-large { font-size:clamp(20px,3.2vw,28px); line-height:1.1; font-weight:800; letter-spacing:-.02em; color:#0f172a; }
+.history-meta-secondary { margin:0; color:#64748b; font-size:12px; line-height:1.4; }
+.history-compare-compact { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; min-width:0; }
+.history-compare-compact > section { min-width:0; padding:10px 11px; border:1px solid #e2e8f0; border-radius:10px; background:#f8fafc; }
+.history-compare-compact h5 { margin:0 0 4px; color:#64748b; font-size:11px; font-weight:650; text-transform:uppercase; letter-spacing:.04em; }
+.history-compare-compact b { display:block; font-size:13px; line-height:1.35; overflow-wrap:anywhere; }
+.history-compare-compact small { display:block; margin-top:4px; color:#64748b; font-size:12px; line-height:1.35; overflow-wrap:anywhere; }
+.history-differences { margin:0; padding:8px 10px; border-radius:9px; background:#fff7ed; color:#9a3412; font-size:12px; line-height:1.4; }
+.history-short-warning { margin:0; padding:8px 10px; border-radius:9px; background:#fef2f2; color:#991b1b; font-size:12px; line-height:1.4; }
+.history-unit-note { margin:0; padding:8px 10px; border-radius:9px; background:#ecfdf5; color:#047857; font-size:12px; line-height:1.4; }
+.history-source-unit-field { display:grid; gap:6px; padding:9px 10px; border:1px solid #fde68a; border-radius:10px; background:#fffbeb; color:#92400e; font-size:12px; line-height:1.4; }
+.history-source-unit-field select { width:100%; max-width:320px; min-height:36px; padding:6px 9px; border:1px solid #d6b36a; border-radius:8px; background:#fff; color:#0f172a; font:inherit; }
+.history-tech-details { border-top:1px dashed #e2e8f0; padding-top:8px; color:#64748b; font-size:12px; }
+.history-tech-details summary { cursor:pointer; color:#475569; font-weight:600; }
+.history-tech-details p { margin:6px 0 0; line-height:1.45; }
+.history-export-badge { margin-top:4px; }
+.history-applied-state { border-color:#bbf7d0; background:#f0fdf4; }
+@media (max-width:640px) {
+  .history-compare-compact { grid-template-columns:1fr; }
+  .history-price-large { font-size:22px; }
+  .history-decision-card { padding:12px; }
+}
 .history-confirmation-blocked { margin:8px 0; padding:10px 12px; border-radius:10px; background:#fff7ed; color:#9a3412; font-size:12px; }
 .sourcing-project-summary .human-history-count { border-color:#cbd5e1; background:#f8fafc; }
 .tender-sourcing-toolbar { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }

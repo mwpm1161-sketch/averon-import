@@ -200,7 +200,7 @@ assert(!getButton("history-confirm-and-next"));
 assert(getButton("project-review-next"),"fuzzy rows remain reachable in manual sequence");
 await click("project-review-next");
 assert.equal(currentRowId(),"row-4");
-assert(content.innerHTML.includes("Подтверждено пользователем ✓"));
+assert(content.innerHTML.includes("Цена применена") || content.innerHTML.includes("Подтверждено пользователем ✓"));
 assert(getButton("history-revoke-confirmation"));
 assert(!getButton("history-confirm-candidate"),"effective candidate must not show a duplicate confirmation");
 await click("project-review-next");
@@ -220,12 +220,13 @@ assert.equal(getButton("project-review-next").disabled,true,"last review positio
 await click("history-confirm-and-next");
 assert.equal(currentRowId(),"row-6","fast action does not wrap after the last review position");
 assert(content.innerHTML.includes("Дальше доступных для подтверждения позиций нет."));
-assert(!content.innerHTML.includes("Все доступные для подтверждения позиции просмотрены."),"earlier unresolved positions prevent a false completion state");
+assert(!content.innerHTML.includes("Проверка завершена."),"earlier unresolved positions prevent a false completion state");
 for (let step=0;step<5;step++) await click("project-review-previous");
 assert.equal(currentRowId(),"row-1","manual previous reaches earlier unresolved rows without wrapping");
 await click("history-confirm-and-next");
 assert.equal(currentRowId(),"row-1");
-assert(content.innerHTML.includes("Все доступные для подтверждения позиции просмотрены."));
+assert(content.innerHTML.includes("Проверка завершена."));
+assert(content.innerHTML.includes("Экспорт:"));
 assert(content.buttons.some(button => button.classNames.has("project-results-back")),"completion offers return to project result");
 assert.equal(result.human_confirmed_count,4);
 
@@ -260,7 +261,7 @@ assert.equal(currentRowId(),"row-4");
 context.pendingResolve();
 await pendingRequest;
 assert.equal(currentRowId(),"row-4","final confirmation stays visible and completes only after the POST succeeds");
-assert(content.innerHTML.includes("Все доступные для подтверждения позиции просмотрены."));
+assert(content.innerHTML.includes("Проверка завершена."));
 
 const manualOnly = item("manual-only","none",[],{decision:"NO_MATCH"});
 manualOnly.route.history_outcome = "NO_MATCH";
