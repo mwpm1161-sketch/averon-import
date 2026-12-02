@@ -5461,7 +5461,7 @@ function historyPriceCurrency(offer = null, provenance = null) {
   if (!code) return {symbol: "", note: "валюта не указана"};
   if (code === "RUB") {
     if (confirmed || (!status && !basis)) {
-      return {symbol: "₽", note: basis === "company_default" ? "валюта организации" : ""};
+      return {symbol: "₽", note: ""};
     }
     return {symbol: "", note: "валюта не подтверждена"};
   }
@@ -5476,8 +5476,26 @@ function formatHistoryPrice(amount, unit, offer = null, provenance = null) {
   const formatted = new Intl.NumberFormat("ru-RU", {minimumFractionDigits:2, maximumFractionDigits:2}).format(value);
   const currency = historyPriceCurrency(offer, provenance);
   const amountText = currency.symbol ? `${formatted} ${currency.symbol}` : formatted;
-  const unitText = unit ? ` / ${String(unit).trim()}.` : "";
+  const unitText = unit ? ` / ${String(unit).trim()}` : "";
   return `${amountText}${unitText}${currency.note ? ` · ${currency.note}` : ""}`;
+}
+
+function formatHistoryDate(value) {
+  const raw = String(value || "").trim();
+  const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return match ? `${match[3]}.${match[2]}.${match[1]}` : raw;
+}
+
+function historyCurrencyDetail(offer = null, provenance = null) {
+  const source = provenance && typeof provenance === "object" ? provenance : (offer?.data_provenance || {});
+  const code = String(offer?.currency || source?.currency_code || "").trim().toUpperCase();
+  const status = String(source?.currency_status || "").trim();
+  const basis = String(source?.currency_basis || "").trim();
+  if (!code) return "Валюта: не указана";
+  if (code === "RUB" && (status === "confirmed" || ["source", "company_default"].includes(basis))) {
+    return basis === "company_default" ? "Валюта: RUB · валюта организации" : "Валюта: RUB · источник";
+  }
+  return status === "confirmed" || basis ? `Валюта: ${code}` : `Валюта: ${code} · не подтверждена`;
 }
 
 function historySourceUnitOptions(priceUnit, currentUnit = "") {
@@ -5548,7 +5566,7 @@ function renderManualHistorySearch(item, options = {}) {
       const warehouse = result.warehouse
         ? `Склад: ${result.warehouse}${result.warehouse_truncated === true ? "… (значение сокращено)" : ""}`
         : "";
-      const meta = [result.purchase_date, counterparty, warehouse].filter(Boolean);
+      const meta = [formatHistoryDate(result.purchase_date), counterparty, warehouse].filter(Boolean);
       const matchLabel = result.match_decision ? `Оценка: ${result.match_decision}` : "";
       const diffItems = historyDifferenceItems(item, {
         article: result.article,
@@ -5575,7 +5593,7 @@ function renderManualHistorySearch(item, options = {}) {
         : selected ? `<section class="manual-history-comparison history-decision-card" aria-label="Сравнение позиции с историей 1С">
             <div class="history-decision-head"><span class="history-source-badge">История 1С</span>${status}</div>
             <h4>${escape(result.title || "Историческая позиция")}</h4>
-            <div class="history-price-large">${priceText}</div>
+            <div class="history-price-large">${escape(priceText)}</div>
             ${meta.length ? `<p class="history-meta-secondary">${escape(meta.join(" · "))}</p>` : ""}
             ${comparison}
             ${diffItems.length ? `<p class="history-differences" role="status">Существенные отличия: ${escape(diffItems.join(", "))}.</p>` : ""}
@@ -5583,10 +5601,10 @@ function renderManualHistorySearch(item, options = {}) {
             ${result.commercial_usable === false ? `<p class="history-short-warning" role="status">Цена не будет использована: ${escape(manualHistoryCommercialReason(result.commercial_reason_code))}.</p>` : ""}
             <label class="manual-history-assertion-label"><input type="checkbox" class="manual-history-assertion" data-variant-id="${escape(result.variant_id)}"> Я ознакомился с выбранной позицией</label>
             <div class="history-confirmation-actions"><button type="button" class="button secondary manual-history-cancel">Отмена</button><button type="button" class="button secondary manual-history-confirm" data-row-id="${escape(sourceRowId)}" data-history-item-id="${escape(result.history_item_id)}" data-variant-id="${escape(result.variant_id)}" data-offer-id="one_c_history:${escape(result.history_item_id)}" disabled>Применить цену</button><button type="button" class="button primary manual-history-confirm-and-next" data-row-id="${escape(sourceRowId)}" data-history-item-id="${escape(result.history_item_id)}" data-variant-id="${escape(result.variant_id)}" data-offer-id="one_c_history:${escape(result.history_item_id)}" disabled>${hasNext ? "Применить и далее" : "Применить и завершить"}</button></div>
-            <details class="history-tech-details"><summary>Подробнее о записи</summary><p>${escape([matchLabel, result.unit_compatible === false ? "единица несовместима" : "", result.commercial_reason_code ? manualHistoryCommercialReason(result.commercial_reason_code) : "", result.warehouse ? `Склад: ${result.warehouse}` : ""].filter(Boolean).join(" · ") || "Дополнительных сведений нет.")}</p></details>
+            <details class="history-tech-details"><summary>Подробнее о записи</summary><p>${escape([matchLabel, historyCurrencyDetail({currency: result.currency}, {currency_code: result.currency_code, currency_status: result.currency_status, currency_basis: result.currency_basis}), result.unit_compatible === false ? "единица несовместима" : "", result.commercial_reason_code ? manualHistoryCommercialReason(result.commercial_reason_code) : "", result.warehouse ? `Склад: ${result.warehouse}${result.warehouse_truncated === true ? "… (значение сокращено)" : ""}` : ""].filter(Boolean).join(" · ") || "Дополнительных сведений нет.")}</p></details>
           </section>`
         : `<button type="button" class="button secondary manual-history-compare" data-row-id="${escape(sourceRowId)}" data-history-item-id="${escape(result.history_item_id)}" data-variant-id="${escape(result.variant_id)}" data-offer-id="one_c_history:${escape(result.history_item_id)}">Сравнить и подтвердить</button>${result.commercial_usable === false ? `<p class="history-short-warning" role="status">Цена не будет использована: ${escape(manualHistoryCommercialReason(result.commercial_reason_code))}.</p>` : ""}`;
-      return `<article class="manual-history-result-card history-result-compact"><div class="history-decision-head"><span class="history-fuzzy-badge">Найдено вручную в истории 1С</span>${status}</div><h4>${escape(result.title || "Историческая позиция")}</h4><div class="history-price-large">${priceText}</div>${meta.length ? `<p class="history-meta-secondary">${escape(meta.join(" · "))}</p>` : ""}<span class="manual-history-decision">${escape(matchLabel)}</span>${blocked}</article>`;
+      return `<article class="manual-history-result-card history-result-compact"><div class="history-decision-head"><span class="history-fuzzy-badge">Найдено вручную в истории 1С</span>${status}</div><h4>${escape(result.title || "Историческая позиция")}</h4><div class="history-price-large">${escape(priceText)}</div>${meta.length ? `<p class="history-meta-secondary">${escape(meta.join(" · "))}</p>` : ""}<span class="manual-history-decision">${escape(matchLabel)}</span>${blocked}</article>`;
     }).join("")}</div>`;
   return `<section class="manual-history-search" aria-label="Ручной поиск в истории 1С">
     <p class="manual-history-search-prompt">Нужной записи нет?</p>
@@ -5712,7 +5730,7 @@ function renderHistoryCardSummary(item, offer, candidate, {statusKind = "review"
   const provenance = offer.data_provenance || candidate?.price_provenance || {};
   const priceAmount = offer.price ?? provenance.effective_unit_price_gross ?? null;
   const priceText = formatHistoryPrice(priceAmount, offer.price_unit, offer, provenance);
-  const meta = [provenance.purchase_date, provenance.counterparty].filter(Boolean);
+  const meta = [formatHistoryDate(provenance.purchase_date), provenance.counterparty].filter(Boolean);
   const differences = historyDifferenceItems(item, offer, candidate?.decision || candidate?.match?.decision || "");
   const conflicts = (candidate?.match?.conflicting_attributes || candidate?.conflicting_attributes || []);
   if (conflicts.length) differences.push(`отличаются признаки: ${conflicts.join(", ")}`);
@@ -5725,7 +5743,7 @@ function renderHistoryCardSummary(item, offer, candidate, {statusKind = "review"
   </div>`;
   return `<div class="history-decision-head"><span class="history-source-badge">История 1С</span>${historyStatusBadge(statusKind, statusLabel)}</div>
     <h4>${escapeHtml(offer.title || "Историческая позиция")}</h4>
-    <div class="history-price-large">${priceText}</div>
+    <div class="history-price-large">${escapeHtml(priceText)}</div>
     ${meta.length ? `<p class="history-meta-secondary">${escapeHtml(meta.join(" · "))}</p>` : ""}
     ${comparison}
     ${differences.length ? `<p class="history-differences" role="status">Существенные отличия: ${escapeHtml(differences.join(", "))}.</p>` : ""}
@@ -5748,7 +5766,7 @@ function renderDirectHistoryChoice(item, offer, candidate, {open = false, commer
       ${unitField}
       <label class="manual-history-assertion-label"><input type="checkbox" class="history-direct-assertion" data-offer-id="${escapeHtml(offer.offer_id || "")}"> Я ознакомился с выбранной позицией</label>
       <div class="history-confirmation-actions"><button type="button" class="button secondary history-direct-cancel">Отмена</button><button type="button" class="button secondary history-direct-select" data-row-id="${escapeHtml(item.intent?.source_row_id || "")}" data-offer-id="${escapeHtml(offer.offer_id || "")}" data-history-item-id="${escapeHtml(offer.source_item_id || "")}" data-title="${escapeHtml(offer.title || "")}" data-article="${escapeHtml(offer.article || "")}" data-manufacturer="${escapeHtml(offer.manufacturer || "")}" data-characteristic="${escapeHtml(characteristic)}" disabled>Применить цену</button><button type="button" class="button primary history-direct-select-and-next" data-row-id="${escapeHtml(item.intent?.source_row_id || "")}" data-offer-id="${escapeHtml(offer.offer_id || "")}" data-history-item-id="${escapeHtml(offer.source_item_id || "")}" data-title="${escapeHtml(offer.title || "")}" data-article="${escapeHtml(offer.article || "")}" data-manufacturer="${escapeHtml(offer.manufacturer || "")}" data-characteristic="${escapeHtml(characteristic)}" disabled>${hasNext ? "Применить и далее" : "Применить и завершить"}</button></div>
-      <details class="history-tech-details"><summary>Подробнее о записи</summary><p>${escapeHtml([candidate?.decision ? `Оценка: ${candidate.decision}` : "", commercialReason ? manualHistoryCommercialReason(commercialReason) : "", offer.data_provenance?.warehouse ? `Склад: ${offer.data_provenance.warehouse}${offer.data_provenance.warehouse_truncated === true ? "… (значение сокращено)" : ""}` : ""].filter(Boolean).join(" · ") || "Дополнительных сведений нет.")}</p></details>`;
+      <details class="history-tech-details"><summary>Подробнее о записи</summary><p>${escapeHtml([candidate?.decision ? `Оценка: ${candidate.decision}` : "", historyCurrencyDetail(offer, offer.data_provenance || candidate?.price_provenance), commercialReason ? manualHistoryCommercialReason(commercialReason) : "", offer.data_provenance?.warehouse ? `Склад: ${offer.data_provenance.warehouse}${offer.data_provenance.warehouse_truncated === true ? "… (значение сокращено)" : ""}` : ""].filter(Boolean).join(" · ") || "Дополнительных сведений нет.")}</p></details>`;
   if (embedded) {
     return `<details class="history-direct-choice-details"><summary>Применить как альтернативную историческую закупку</summary><section class="history-direct-choice history-direct-choice-embedded" aria-label="Альтернативное применение цены">${actions}</section></details>`;
   }
@@ -5778,7 +5796,7 @@ function renderHumanHistoryDecisionAction(item, candidate, options = {}) {
     const commercialNote = ready
       ? ""
       : `<p class="history-short-warning" role="status">Цена не используется: ${escapeHtml(manualHistoryCommercialReason(effective.commercial_reason_code))}.</p>`;
-    return `<div class="history-human-confirmation history-applied-state" role="status"><div class="history-decision-head"><span class="history-source-badge">История 1С</span>${status}</div><b>${ready ? "Цена применена" : "Запись выбрана, цена недоступна"}</b><div class="history-price-large">${formatHistoryPrice(chosenAmount, offer.price_unit, offer, candidate.price_provenance)}</div><p class="history-meta-secondary">${escapeHtml(historicalOfferDate(candidate))} · Склад: ${escapeHtml(historicalOfferWarehouse({...candidate, warehouse_evidence: effective.warehouse_evidence}))}</p>${commercialNote}<button type="button" class="button text history-revoke-confirmation" data-decision-id="${escapeHtml(effective.decision_id)}">Отменить подтверждение</button></div>`;
+    return `<div class="history-human-confirmation history-applied-state" role="status"><div class="history-decision-head"><span class="history-source-badge">История 1С</span>${status}</div><b>${ready ? "Цена применена" : "Запись выбрана, цена недоступна"}</b><div class="history-price-large">${escapeHtml(formatHistoryPrice(chosenAmount, offer.price_unit, offer, candidate.price_provenance))}</div><p class="history-meta-secondary">${escapeHtml(formatHistoryDate(historicalOfferDate(candidate)))} · Склад: ${escapeHtml(historicalOfferWarehouse({...candidate, warehouse_evidence: effective.warehouse_evidence}))}</p>${commercialNote}<details class="history-tech-details"><summary>Подробнее о записи</summary><p>${escapeHtml(historyCurrencyDetail(offer, candidate.price_provenance))}</p></details><button type="button" class="button text history-revoke-confirmation" data-decision-id="${escapeHtml(effective.decision_id)}">Отменить подтверждение</button></div>`;
   }
   if (fuzzy) {
     if (!stateForCandidate.confirmable_for_explicit_fuzzy) {

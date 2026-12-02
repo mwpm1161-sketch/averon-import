@@ -5733,9 +5733,29 @@ def test_excel_quantity_expression_normalizes_text_decimal_comma():
     assert _excel_quantity_expression(numeric, "D2") == "D2"
     text_comma = SimpleNamespace(data_type="s", value="3,5")
     expression = _excel_quantity_expression(text_comma, "D2")
-    assert expression == 'NUMBERVALUE(SUBSTITUTE(SUBSTITUTE(D2,",",".")," ",""),".",",")'
+    assert expression == '_xlfn.NUMBERVALUE(SUBSTITUTE(SUBSTITUTE(D2,",",".")," ",""),".",",")'
     formula = SimpleNamespace(data_type="f", value="=1+2")
     assert _excel_quantity_expression(formula, "D2") == "D2"
+
+
+def test_text_comma_formula_serializes_with_xlfn_prefix(tmp_path):
+    import zipfile
+    from openpyxl import Workbook
+    from averon_import.services.manual_tenders.price_export import _excel_quantity_expression
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet["D2"] = "3,5"
+    sheet["H2"] = 5.029333
+    expression = _excel_quantity_expression(sheet["D2"], "D2")
+    sheet["I2"] = f"=ROUND({expression}*H2,0)"
+    path = tmp_path / "text-comma-formula.xlsx"
+    workbook.save(path)
+    workbook.close()
+    with zipfile.ZipFile(path) as archive:
+        xml = archive.read("xl/worksheets/sheet1.xml").decode("utf-8")
+    assert "_xlfn.NUMBERVALUE" in xml
+    assert "NUMBERVALUE(SUBSTITUTE" not in xml.replace("_xlfn.NUMBERVALUE", "")
 
 
 def test_excel_round_total_control_examples():

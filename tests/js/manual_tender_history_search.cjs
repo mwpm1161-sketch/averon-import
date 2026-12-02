@@ -175,11 +175,17 @@ vm.runInNewContext([
   const missingUnitResult = {...successfulResult, price:null, effective_price:"126.96", commercial_usable:false, commercial_reason_code:"HISTORY_CANDIDATE_UNIT_CONFLICT", price_unit:"шт", match_decision:"REVIEW"};
   state.sourcing.manualHistorySearch.results = [missingUnitResult];
   markup = context.renderManualHistorySearch(missingUnitRow, {hasNext:false});
-  assert(markup.includes("126,96 ₽ / шт."), "manual card shows the real historical price in the large price format");
+  assert(markup.includes("126,96 ₽ / шт"), "manual card shows the real historical price in the large price format");
   assert(markup.includes("Единица исходной позиции не указана"), "missing source unit is explicitly confirmed");
   assert(markup.includes('option value="шт"'), "unit selector offers the historical unit");
   assert(markup.includes("Применить и завершить"), "the last position offers finish action");
   assert(!markup.includes("Применить и далее"), "the last position does not offer next action");
+  const escapedResult = {...successfulResult, price:"10", price_unit:'<img src=x onerror=alert(1)>', currency:"RUB", currency_status:"confirmed", currency_basis:"source", match_decision:"REVIEW"};
+  state.sourcing.manualHistorySearch.results = [escapedResult];
+  state.sourcing.manualHistoryConfirmation = {sourceRowId:"row-1", historyItemId:"item-1", variantId:"variant-1"};
+  markup = context.renderManualHistorySearch(row);
+  assert(!markup.includes("<img"), "historical unit must be escaped in the manual price display");
+  assert(markup.includes("&lt;img"), "escaped historical unit remains visible as text");
   state.sourcing.manualHistorySearch.results = [successfulResult, blockedResult];
   markup = context.renderManualHistorySearch(row);
   assert(markup.includes('class="manual-history-search-controls"'), "query controls have a dedicated layout wrapper");

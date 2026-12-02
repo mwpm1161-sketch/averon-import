@@ -1837,7 +1837,7 @@ def _verify_semantic_roundtrip(
 def _excel_quantity_expression(cell: Any, reference: str) -> str:
     """Reference a numeric quantity, normalizing a textual decimal comma."""
     if getattr(cell, "data_type", None) != "f" and isinstance(getattr(cell, "value", None), str):
-        return f'NUMBERVALUE(SUBSTITUTE(SUBSTITUTE({reference},",",".")," ",""),".",",")'
+        return f'_xlfn.NUMBERVALUE(SUBSTITUTE(SUBSTITUTE({reference},",",".")," ",""),".",",")'
     return reference
 
 

@@ -117,14 +117,16 @@ const context = {
     return getCount === 1 ? snapshot : {decision_revision:1,decision_digest:"d".repeat(64),effective:{},rows:[{source_row_id:sourceRowId,candidates:[fuzzyEligible],effective_decision:null}]};
   },
 };
-vm.runInNewContext(`${snippet}; globalThis.renderAction=renderHumanHistoryDecisionAction; globalThis.apply=applyTenderHistoryDecisionSnapshot; globalThis.bind=bindHumanHistoryDecisionActions; globalThis.reviewCandidates=projectReviewCandidates; globalThis.historyPresentation=historyReviewPresentation; globalThis.nextActionable=nextActionableHistoryReviewItem; globalThis.formatHistoryPrice=formatHistoryPrice;`, context);
+vm.runInNewContext(`${snippet}; globalThis.renderAction=renderHumanHistoryDecisionAction; globalThis.apply=applyTenderHistoryDecisionSnapshot; globalThis.bind=bindHumanHistoryDecisionActions; globalThis.reviewCandidates=projectReviewCandidates; globalThis.historyPresentation=historyReviewPresentation; globalThis.nextActionable=nextActionableHistoryReviewItem; globalThis.formatHistoryPrice=formatHistoryPrice; globalThis.historyCurrencyDetail=historyCurrencyDetail;`, context);
 if (context.formatHistoryPrice(null, "шт") !== "Цена не указана") throw new Error("null historical price must stay unset");
 if (context.formatHistoryPrice(undefined, "шт") !== "Цена не указана") throw new Error("undefined historical price must stay unset");
 if (context.formatHistoryPrice("", "шт") !== "Цена не указана") throw new Error("empty historical price must stay unset");
 const rubPrice = context.formatHistoryPrice("126.96", "шт", {currency:"RUB"}, {currency_status:"confirmed", currency_basis:"source"});
-if (!rubPrice.includes("126,96 ₽ / шт.")) throw new Error(`confirmed RUB price is malformed: ${rubPrice}`);
+if (!rubPrice.includes("126,96 ₽ / шт")) throw new Error(`confirmed RUB price is malformed: ${rubPrice}`);
 const companyPrice = context.formatHistoryPrice("126.96", "шт", {currency:"RUB"}, {currency_status:"confirmed", currency_basis:"company_default"});
-if (!companyPrice.includes("₽") || !companyPrice.includes("валюта организации")) throw new Error("company currency provenance must remain visible");
+if (!companyPrice.includes("₽") || companyPrice.includes("валюта организации")) throw new Error("company currency provenance must stay out of the main price");
+const companyDetail = context.historyCurrencyDetail({currency:"RUB"}, {currency_status:"confirmed", currency_basis:"company_default"});
+if (!companyDetail.includes("валюта организации")) throw new Error("company currency provenance must move to details");
 const usdPrice = context.formatHistoryPrice("10", "шт", {currency:"USD"}, {currency_status:"confirmed", currency_basis:"source"});
 if (!usdPrice.includes("$") || usdPrice.includes("₽")) throw new Error("explicit non-RUB currency must not become RUB");
 const unknownPrice = context.formatHistoryPrice("10", "шт", {currency:"AED"}, {currency_status:"confirmed", currency_basis:"source"});
@@ -133,6 +135,9 @@ const unconfirmedPrice = context.formatHistoryPrice("10", "шт", {currency:"RUB
 if (unconfirmedPrice.includes("₽") || !unconfirmedPrice.includes("валюта не подтверждена")) throw new Error("unconfirmed currency must warn without assigning RUB");
 const missingCurrencyPrice = context.formatHistoryPrice("10", "шт", {currency:""}, {});
 if (missingCurrencyPrice.includes("₽") || !missingCurrencyPrice.includes("валюта не указана")) throw new Error("missing currency must warn without assigning RUB");
+const escapedOffer = {...directOffer, price_unit:'<img src=x onerror=alert(1)>'};
+const escapedEffective = context.renderAction({...item, historyEffectiveDecision:{decision_id:"a".repeat(32), candidate_offer_id:escapedOffer.offer_id, commercial_usable:true, warehouse_evidence:{warehouse:"", truncated:false}}, historyDecisionCandidates:[{...directEligible, offer:escapedOffer}]}, {offer:escapedOffer, decision:"REVIEW"});
+if (escapedEffective.includes("<img") || !escapedEffective.includes("&lt;img")) throw new Error("historical unit must be escaped in the applied price display");
 vm.runInNewContext("globalThis.renderHistoricalCard=renderHistoricalOfferCard; globalThis.offerWarehouse=historicalOfferWarehouse;", context);
 
 const automaticCard = context.renderHistoricalCard({offer:{title:"Automatic history row",data_provenance:{warehouse:"Склад automatic"}}});
@@ -238,7 +243,7 @@ async function runUiLifecycle() {
   await compare.handlers.click();
   if (postCount !== 1) throw new Error("Opening fuzzy comparison must not POST a confirmation");
   markup = context.renderAction(item, {offer:fuzzyOffer,decision:"REVIEW"});
-  for (const label of ["Исходная позиция", "История 1С", "M-1", "M-1", "234,50 ₽ / шт.", "2025-04-16", "Склад fuzzy-кандидата… (значение сокращено)", "Название отличается; автоматическое совпадение не подтверждено.", "Подтвердите применение цены после проверки характеристик.", "Я ознакомился с выбранной позицией"]) {
+  for (const label of ["Исходная позиция", "История 1С", "M-1", "M-1", "234,50 ₽ / шт", "16.04.2025", "Склад fuzzy-кандидата… (значение сокращено)", "Название отличается; автоматическое совпадение не подтверждено.", "Подтвердите применение цены после проверки характеристик.", "Я ознакомился с выбранной позицией"]) {
     if (!markup.includes(label)) throw new Error(`Fuzzy compare view is missing ${label}`);
   }
   const cancel = makeNode(["history-fuzzy-cancel"], {rowId:sourceRowId,offerId:fuzzyOffer.offer_id});
