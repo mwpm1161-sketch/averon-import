@@ -5460,10 +5460,20 @@ function renderManualHistorySearch(item) {
               <section><h4>Исходная позиция</h4><p>${value(item.intent?.normalized_name || item.intent?.source_text)}</p><small>${value(item.intent?.article)} · ${value(item.intent?.unit)}</small></section>
               <section><h4>История 1С</h4><p>${value(result.title)}</p><small>${value(result.article)} · ${value(result.price_unit)}</small></section>
             </div>
+            ${(() => {
+              const differences = [];
+              const norm = (raw) => String(raw || "").trim().casefold();
+              if (item.intent?.article && result.article && norm(item.intent.article) !== norm(result.article)) differences.push("артикул отличается");
+              if (item.intent?.manufacturer && result.manufacturer && norm(item.intent.manufacturer) !== norm(result.manufacturer)) differences.push("производитель отличается");
+              if (item.intent?.model && result.characteristic && norm(item.intent.model) !== norm(result.characteristic)) differences.push("характеристика/модель отличается");
+              if (result.match_decision === "REJECT") differences.push("автоматическая оценка считает запись неподходящей");
+              else if (result.match_decision === "REVIEW" || result.match_decision === "ALTERNATIVE") differences.push(`автоматическая оценка: ${result.match_decision === "REVIEW" ? "требуется проверка" : "альтернатива"}`);
+              return differences.length ? `<p class="history-fuzzy-warning" role="status">Проверьте отличия: ${escape(differences.join("; "))}.</p>` : "";
+            })()}
             ${result.commercial_usable === false ? `<p class="history-fuzzy-warning" role="status">Цена этой записи не будет использована в расчётах: ${escape(manualHistoryCommercialReason(result.commercial_reason_code))}</p>` : ""}
-            <p class="history-fuzzy-warning">Сравните исходные сведения с выбранной записью. Подтверждение означает, что это одна и та же позиция.</p>
-            <label class="manual-history-assertion-label"><input type="checkbox" class="manual-history-assertion" data-variant-id="${escape(result.variant_id)}"> Я подтверждаю, что это одна и та же позиция</label>
-            <div class="history-confirmation-actions"><button type="button" class="button secondary manual-history-cancel">Отмена</button><button type="button" class="button secondary manual-history-confirm" data-row-id="${escape(sourceRowId)}" data-history-item-id="${escape(result.history_item_id)}" data-variant-id="${escape(result.variant_id)}" data-offer-id="one_c_history:${escape(result.history_item_id)}" disabled>Подтвердить совпадение</button><button type="button" class="button primary manual-history-confirm-and-next" data-row-id="${escape(sourceRowId)}" data-history-item-id="${escape(result.history_item_id)}" data-variant-id="${escape(result.variant_id)}" data-offer-id="one_c_history:${escape(result.history_item_id)}" disabled>Подтвердить и далее</button></div>
+            <p class="history-fuzzy-warning">Сравните исходные сведения с выбранной записью. Выбранная историческая цена будет применена после проверки характеристик, если она прошла финансовую проверку.</p>
+            <label class="manual-history-assertion-label"><input type="checkbox" class="manual-history-assertion" data-variant-id="${escape(result.variant_id)}"> Применяю цену этой исторической закупки после сравнения характеристик</label>
+            <div class="history-confirmation-actions"><button type="button" class="button secondary manual-history-cancel">Отмена</button><button type="button" class="button secondary manual-history-confirm" data-row-id="${escape(sourceRowId)}" data-history-item-id="${escape(result.history_item_id)}" data-variant-id="${escape(result.variant_id)}" data-offer-id="one_c_history:${escape(result.history_item_id)}" disabled>Применить цену</button><button type="button" class="button primary manual-history-confirm-and-next" data-row-id="${escape(sourceRowId)}" data-history-item-id="${escape(result.history_item_id)}" data-variant-id="${escape(result.variant_id)}" data-offer-id="one_c_history:${escape(result.history_item_id)}" disabled>Применить и далее</button></div>
           </section>`
         : `<button type="button" class="button secondary manual-history-compare" data-row-id="${escape(sourceRowId)}" data-history-item-id="${escape(result.history_item_id)}" data-variant-id="${escape(result.variant_id)}" data-offer-id="one_c_history:${escape(result.history_item_id)}">Сравнить и подтвердить</button>${result.commercial_usable === false ? `<p class="history-fuzzy-warning" role="status">Цена не будет использована в расчётах: ${escape(manualHistoryCommercialReason(result.commercial_reason_code))}</p>` : ""}`;
       return `<article class="manual-history-result-card"><span class="history-fuzzy-badge">Найдено вручную в истории 1С</span><h4>${value(result.title)}</h4><span class="manual-history-decision">Оценка: ${value(result.match_decision)}${result.unit_compatible ? " · единица совместима" : ""}</span><div class="manual-history-result-fields">${summary}</div>${blocked}</article>`;
@@ -5589,17 +5599,40 @@ function renderHumanHistoryDecisionAction(item, candidate) {
     && (!manualOffer || entry.manual_variant_id === candidate.manual_variant_id));
   const fuzzy = offer.history_retrieval_classification === "FUZZY";
   if (!stateForCandidate) {
-    return fuzzy
-      ? `<p class="history-confirmation-blocked" role="status">Эта запись истории показана только для сравнения. Найдите её через «Найти другую запись в истории 1С», чтобы подтвердить выбор.</p>`
-      : "";
+    if (offer.provider !== "one_c_history" || !offer.source_item_id) return "";
+    const characteristic = offer.history_characteristic || offer.attributes?.characteristic || "";
+    const decision = candidate?.decision || "";
+    const conflicts = (candidate?.match?.conflicting_attributes || candidate?.conflicting_attributes || []);
+    const differences = [];
+    if (decision === "REJECT") differences.push("автоматическая оценка считает запись неподходящей");
+    else if (decision === "REVIEW" || decision === "ALTERNATIVE") differences.push(`автоматическая оценка: ${decision === "REVIEW" ? "требуется проверка" : "альтернатива"}`);
+    if (conflicts.length) differences.push(`отличаются признаки: ${conflicts.join(", ")}`);
+    if (offer.article && item.intent?.article
+      && String(offer.article).trim().casefold() !== String(item.intent.article).trim().casefold()) {
+      differences.push("артикул отличается от исходной позиции");
+    }
+    const value = (raw) => escapeHtml(raw === null || raw === undefined || String(raw).trim() === "" ? "Не указано" : String(raw));
+    return `<section class="history-direct-choice" aria-label="Выбор исторической записи">
+      <div class="history-fuzzy-comparison">
+        <section><h4>Исходная позиция</h4><p>${value(item.intent?.normalized_name || item.intent?.source_text)}</p><small>${value(item.intent?.article)} · ${value(item.intent?.unit)}</small></section>
+        <section><h4>История 1С</h4><p>${value(offer.title)}</p><small>${value(offer.article)} · ${value(offer.price_unit)}</small></section>
+      </div>
+      ${differences.length ? `<p class="history-fuzzy-warning" role="status">Проверьте отличия: ${escapeHtml(differences.join("; "))}.</p>` : ""}
+      <p class="history-fuzzy-warning">Выбранная историческая цена будет использована в расчёте, если она прошла финансовую проверку.</p>
+      <label class="manual-history-assertion-label"><input type="checkbox" class="history-direct-assertion" data-offer-id="${escapeHtml(offer.offer_id || "")}"> Применяю цену этой исторической закупки после сравнения характеристик</label>
+      <div class="history-confirmation-actions"><button type="button" class="button primary history-direct-select" data-row-id="${escapeHtml(item.intent?.source_row_id || "")}" data-offer-id="${escapeHtml(offer.offer_id || "")}" data-history-item-id="${escapeHtml(offer.source_item_id || "")}" data-title="${escapeHtml(offer.title || "")}" data-article="${escapeHtml(offer.article || "")}" data-manufacturer="${escapeHtml(offer.manufacturer || "")}" data-characteristic="${escapeHtml(characteristic)}" disabled>Применить цену</button></div>
+    </section>`;
   }
   const effective = item.historyEffectiveDecision;
   const sourceRowId = item.intent?.source_row_id || "";
   if (effective?.candidate_offer_id === offer.offer_id) {
+    const confirmedLabel = effective.confirmation_basis === "MANUAL_SEARCH_CONFIRMATION"
+      ? "Применена цена исторической закупки ✓"
+      : "Подтверждено пользователем ✓";
     const commercialNote = effective.commercial_usable === false
       ? `<span>Цена не используется в расчётах: ${escapeHtml(manualHistoryCommercialReason(effective.commercial_reason_code))}.</span>`
       : "";
-    return `<div class="history-human-confirmation" role="status"><b>Подтверждено пользователем ✓</b><span>Историческая закупка из 1С · ${escapeHtml(historicalOfferDate(candidate))} · Склад: ${escapeHtml(historicalOfferWarehouse({...candidate, warehouse_evidence: effective.warehouse_evidence}))}</span>${commercialNote}<button type="button" class="button text history-revoke-confirmation" data-decision-id="${escapeHtml(effective.decision_id)}">Отменить подтверждение</button></div>`;
+    return `<div class="history-human-confirmation" role="status"><b>${escapeHtml(confirmedLabel)}</b><span>Историческая закупка из 1С · ${escapeHtml(historicalOfferDate(candidate))} · Склад: ${escapeHtml(historicalOfferWarehouse({...candidate, warehouse_evidence: effective.warehouse_evidence}))}</span>${commercialNote}<button type="button" class="button text history-revoke-confirmation" data-decision-id="${escapeHtml(effective.decision_id)}">Отменить подтверждение</button></div>`;
   }
   if (fuzzy) {
     if (!stateForCandidate.confirmable_for_explicit_fuzzy) {
@@ -5732,6 +5765,13 @@ function bindHumanHistoryDecisionActions(projectResult, item) {
       }
     });
   }
+  for (const checkbox of $$("#sourcing-content .history-direct-assertion")) {
+    checkbox.addEventListener("change", () => {
+      for (const button of $$("#sourcing-content .history-direct-select")) {
+        if (button.dataset.offerId === checkbox.dataset.offerId) button.disabled = !checkbox.checked;
+      }
+    });
+  }
   for (const button of $$("#sourcing-content .history-fuzzy-compare")) {
     button.addEventListener("click", () => {
       if (button.disabled) return;
@@ -5760,6 +5800,7 @@ function bindHumanHistoryDecisionActions(projectResult, item) {
     ...$$("#sourcing-content .history-fuzzy-confirm-and-next"),
     ...$$("#sourcing-content .manual-history-confirm"),
     ...$$("#sourcing-content .manual-history-confirm-and-next"),
+    ...$$("#sourcing-content .history-direct-select"),
     ...$$("#sourcing-content .history-revoke-confirmation"),
   ];
   for (const button of buttons) {
@@ -5774,6 +5815,7 @@ function bindHumanHistoryDecisionActions(projectResult, item) {
         || button.classList.contains("history-fuzzy-confirm-and-next");
       const manualConfirmation = button.classList.contains("manual-history-confirm")
         || button.classList.contains("manual-history-confirm-and-next");
+      const directHistoryChoice = button.classList.contains("history-direct-select");
       const advanceAfterConfirm = button.classList.contains("history-confirm-and-next")
         || button.classList.contains("history-fuzzy-confirm-and-next")
         || button.classList.contains("manual-history-confirm-and-next");
@@ -5787,12 +5829,17 @@ function bindHumanHistoryDecisionActions(projectResult, item) {
           .find((checkbox) => checkbox.dataset.variantId === button.dataset.variantId);
         if (!assertion?.checked) return;
       }
+      if (directHistoryChoice) {
+        const assertion = $$("#sourcing-content .history-direct-assertion")
+          .find((checkbox) => checkbox.dataset.offerId === button.dataset.offerId);
+        if (!assertion?.checked) return;
+      }
       const excelTenderProject = isExcelTenderProjectResult(projectResult);
       const detail = state.sourcing?.reviewDetailNavigation;
       if (excelTenderProject && (!detail || detail.sourceRowId !== sourceRowId || detail.requestPending)) return;
       if (excelTenderProject) {
         detail.requestPending = true;
-        for (const pendingButton of $$("#sourcing-content .history-confirm-candidate, #sourcing-content .history-confirm-and-next, #sourcing-content .history-fuzzy-compare, #sourcing-content .history-fuzzy-cancel, #sourcing-content .history-fuzzy-confirm, #sourcing-content .history-fuzzy-confirm-and-next, #sourcing-content .manual-history-compare, #sourcing-content .manual-history-cancel, #sourcing-content .manual-history-confirm, #sourcing-content .manual-history-confirm-and-next, #sourcing-content .history-revoke-confirmation, #sourcing-content .project-review-previous, #sourcing-content .project-review-next, #sourcing-content .project-results-back")) {
+        for (const pendingButton of $$("#sourcing-content .history-confirm-candidate, #sourcing-content .history-confirm-and-next, #sourcing-content .history-fuzzy-compare, #sourcing-content .history-fuzzy-cancel, #sourcing-content .history-fuzzy-confirm, #sourcing-content .history-fuzzy-confirm-and-next, #sourcing-content .manual-history-compare, #sourcing-content .manual-history-cancel, #sourcing-content .manual-history-confirm, #sourcing-content .manual-history-confirm-and-next, #sourcing-content .history-direct-select, #sourcing-content .history-revoke-confirmation, #sourcing-content .project-review-previous, #sourcing-content .project-review-next, #sourcing-content .project-results-back")) {
           pendingButton.disabled = true;
         }
       }
@@ -5808,11 +5855,20 @@ function bindHumanHistoryDecisionActions(projectResult, item) {
             ? {decision:"REVOKE_HISTORY_CONFIRMATION", expected_revision:projectResult.historyDecisionRevision}
             : {
               decision:"CONFIRM_HISTORY_CANDIDATE", source_row_id:button.dataset.rowId,
-              ...(manualConfirmation ? {
+              ...(manualConfirmation || directHistoryChoice ? {
                 expected_revision:projectResult.historyDecisionRevision,
                 confirmation_mode:"EXPLICIT_MANUAL_HISTORY_SEARCH",
                 explicit_identity_assertion:true,
-                manual_history_ref:{history_item_id:button.dataset.historyItemId, variant_id:button.dataset.variantId},
+                manual_history_ref: directHistoryChoice ? {
+                  history_item_id:button.dataset.historyItemId,
+                  title:button.dataset.title,
+                  article:button.dataset.article || "",
+                  manufacturer:button.dataset.manufacturer || "",
+                  characteristic:button.dataset.characteristic || "",
+                } : {
+                  history_item_id:button.dataset.historyItemId,
+                  variant_id:button.dataset.variantId,
+                },
               } : {
                 candidate_offer_id:button.dataset.offerId, expected_revision:projectResult.historyDecisionRevision,
               }),

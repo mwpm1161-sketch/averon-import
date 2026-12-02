@@ -145,15 +145,6 @@ def human_history_commercial_gate(
     )
     if identity_reason is not None:
         return identity_reason
-    if (
-        offer.get("retrieval_classification") == "MANUAL_HISTORY_SEARCH"
-        and provenance.get("manual_integrity_valid") is not True
-    ):
-        return "HISTORY_CANDIDATE_PROVENANCE_INVALID"
-    price = _decimal(offer.get("price"))
-    effective_price = _decimal(provenance.get("effective_unit_price_gross"))
-    if price is None or effective_price is None or price <= 0 or price != effective_price:
-        return "HISTORY_CANDIDATE_PRICE_INVALID"
     if offer.get("currency") != "RUB" or provenance.get("currency_basis") not in {"source", "company_default"}:
         return "HISTORY_CANDIDATE_CURRENCY_INVALID"
     if provenance.get("price_basis") != "gross_including_vat":
@@ -170,6 +161,15 @@ def human_history_commercial_gate(
         or provenance.get("unit_family") != family
     ):
         return "HISTORY_CANDIDATE_UNIT_CONFLICT"
+    price = _decimal(offer.get("price"))
+    effective_price = _decimal(provenance.get("effective_unit_price_gross"))
+    if price is None or effective_price is None or price <= 0 or price != effective_price:
+        return "HISTORY_CANDIDATE_PRICE_INVALID"
+    if (
+        offer.get("retrieval_classification") == "MANUAL_HISTORY_SEARCH"
+        and provenance.get("manual_integrity_valid") is not True
+    ):
+        return "HISTORY_CANDIDATE_PROVENANCE_INVALID"
     return None
 
 

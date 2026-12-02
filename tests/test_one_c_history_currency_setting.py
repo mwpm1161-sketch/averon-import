@@ -223,3 +223,144 @@ def test_manual_identity_allows_non_rub_but_price_is_not_commercially_usable(tmp
         source_row, offer_dict, provenance, match, route,
         expected_snapshot_version=snapshot.version, physical_excel_row=event.source_row,
     ) == "HISTORY_CANDIDATE_CURRENCY_INVALID"
+
+def test_preview_pins_effective_currency_for_the_whole_lifecycle(tmp_path):
+    source = _workbook(tmp_path / "pinned.xlsx")
+    service = _service(tmp_path, "RUB")
+    setting = {"value": "RUB"}
+    service.organization_currency_provider = lambda: setting["value"]
+    preview = asyncio.run(service.create_preview(
+        UploadFile(filename="pinned.xlsx", file=io.BytesIO(source)), owner_key=OWNER,
+    ))
+    assert preview["organization_currency"] == "RUB"
+    setting["value"] = "USD"
+    result = asyncio.run(service.import_confirmed(
+        ImportMappingRequest(
+            preview_id=preview["preview_id"], sheet_name=preview["sheet_name"],
+            header_row=preview["header_row"], layout_type=preview["layout_type"],
+            field_mapping=preview["field_mapping"],
+            item_name_parse_strategy=preview["item_name_parse_strategy"],
+        ),
+        owner_key=OWNER, actor=ACTOR, can_import_history=True,
+    ))
+    assert result["status"] == "succeeded"
+    event = service.repository.read_catalog_snapshot().items[0].events[0]
+    assert event.currency_code == "RUB"
+    assert event.currency_basis == "company_default"
+
+
+def test_currency_setting_change_uses_a_new_preview_and_fingerprint(tmp_path):
+    source = _workbook(tmp_path / "fingerprint.xlsx")
+    setting = {"value": "RUB"}
+    service = _service(tmp_path, "RUB")
+    service.organization_currency_provider = lambda: setting["value"]
+
+    first = asyncio.run(service.create_preview(
+        UploadFile(filename="fingerprint.xlsx", file=io.BytesIO(source)), owner_key=OWNER,
+    ))
+    asyncio.run(service.import_confirmed(
+        ImportMappingRequest(
+            preview_id=first["preview_id"], sheet_name=first["sheet_name"],
+            header_row=first["header_row"], layout_type=first["layout_type"],
+            field_mapping=first["field_mapping"],
+            item_name_parse_strategy=first["item_name_parse_strategy"],
+        ),
+        owner_key=OWNER, actor=ACTOR, can_import_history=True,
+    ))
+    rub_metadata = service.repository.active_metadata()
+    rub_events = service.repository.read_catalog_snapshot().items[0].events[0]
+
+    setting["value"] = "USD"
+    second = asyncio.run(service.create_preview(
+        UploadFile(filename="fingerprint.xlsx", file=io.BytesIO(source)), owner_key=OWNER,
+    ))
+    assert second["organization_currency"] == "USD"
+    asyncio.run(service.import_confirmed(
+        ImportMappingRequest(
+            preview_id=second["preview_id"], sheet_name=second["sheet_name"],
+            header_row=second["header_row"], layout_type=second["layout_type"],
+            field_mapping=second["field_mapping"],
+            item_name_parse_strategy=second["item_name_parse_strategy"],
+        ),
+        owner_key=OWNER, actor=ACTOR, can_import_history=True,
+    ))
+    usd_metadata = service.repository.active_metadata()
+    usd_events = service.repository.read_catalog_snapshot().items[0].events[0]
+    assert usd_events.currency_code == "USD"
+    assert usd_events.currency_basis == "company_default"
+    assert rub_metadata["semantic_import_fingerprint"] != usd_metadata["semantic_import_fingerprint"]
+    assert rub_events.currency_code == "RUB"
+
+
+def test_displayed_history_record_can_be_rematerialized_for_direct_manual_choice(tmp_path):
+    from averon_import.services.sourcing.models import ProductIntent
+    from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
+
+    source = _workbook(tmp_path / "displayed.xlsx")
+    service = _service(tmp_path, "RUB")
+    asyncio.run(_preview_and_import(tmp_path / "displayed.xlsx", source, service))
+    snapshot = service.repository.read_catalog_snapshot()
+    item = snapshot.items[0]
+    intent = ProductIntent(
+        source_row_id="x", source_text=item.display_name, normalized_name=item.display_name,
+        article=item.article or "", unit=item.raw_unit or "piece", model="",
+        required_attributes={}, search_queries=[],
+    )
+    provider = OneCHistoryProvider(service.repository)
+    result = provider.materialize_displayed_history(
+        intent,
+        history_item_id=item.item_id,
+        title=item.display_name,
+        article=item.article or "",
+        manufacturer=item.manufacturer or "",
+        characteristic="",
+    )
+    assert result is not None
+    assert result["offer"].source_item_id == item.item_id
+    assert result["integrity_valid"] is True
+    assert provider.materialize_displayed_history(
+        intent, history_item_id=item.item_id, title="Wrong title",
+    ) is None
+
+
+def test_disabling_currency_changes_fingerprint_and_does_not_reuse_default_snapshot(tmp_path):
+    source = _workbook(tmp_path / "disable.xlsx")
+    setting = {"value": "RUB"}
+    service = _service(tmp_path, "RUB")
+    service.organization_currency_provider = lambda: setting["value"]
+
+    asyncio.run(_preview_and_import(tmp_path / "disable.xlsx", source, service))
+    rub_metadata = service.repository.active_metadata()
+    rub_event = service.repository.read_catalog_snapshot().items[0].events[0]
+    assert rub_event.currency_code == "RUB"
+    assert rub_event.currency_basis == "company_default"
+
+    setting["value"] = ""
+    preview = asyncio.run(service.create_preview(
+        UploadFile(filename="disable.xlsx", file=io.BytesIO(source)), owner_key=OWNER,
+    ))
+    assert preview["organization_currency"] is None
+    asyncio.run(service.import_confirmed(
+        ImportMappingRequest(
+            preview_id=preview["preview_id"], sheet_name=preview["sheet_name"],
+            header_row=preview["header_row"], layout_type=preview["layout_type"],
+            field_mapping=preview["field_mapping"],
+            item_name_parse_strategy=preview["item_name_parse_strategy"],
+        ),
+        owner_key=OWNER, actor=ACTOR, can_import_history=True,
+    ))
+    disabled_metadata = service.repository.active_metadata()
+    disabled_event = service.repository.read_catalog_snapshot().items[0].events[0]
+    assert disabled_event.currency_code == ""
+    assert disabled_event.currency_basis == "no_currency_evidence"
+    assert disabled_event.currency_default_applied is False
+    assert disabled_metadata["semantic_import_fingerprint"] != rub_metadata["semantic_import_fingerprint"]
+
+
+def test_settings_api_model_accepts_organization_currency():
+    from averon_import.main import OneCHistorySettingsUpdate, SettingsUpdate
+
+    update = SettingsUpdate.model_validate({"one_c_history": {"currency": "USD"}})
+    assert update.one_c_history is not None
+    assert update.one_c_history.currency == "USD"
+    assert OneCHistorySettingsUpdate.model_validate({"currency": ""}).currency == ""

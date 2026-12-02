@@ -1337,6 +1337,7 @@ class OneCHistorySettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     structure_ai_enabled: StrictBool | None = None
+    currency: StrictStr | None = None
 
 
 class SettingsUpdate(BaseModel):
@@ -2844,7 +2845,17 @@ class ManualTenderHistoryRef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     history_item_id: StrictStr = Field(min_length=1, max_length=180)
-    variant_id: StrictStr = Field(min_length=1, max_length=180)
+    variant_id: StrictStr | None = Field(default=None, min_length=1, max_length=180)
+    title: StrictStr | None = Field(default=None, min_length=1, max_length=500)
+    article: StrictStr = Field(default="", max_length=180)
+    manufacturer: StrictStr = Field(default="", max_length=180)
+    characteristic: StrictStr = Field(default="", max_length=300)
+
+    @model_validator(mode="after")
+    def _validate_reference(self):
+        if self.variant_id is None and self.title is None:
+            raise ValueError("history reference requires a variant id or displayed identity fields")
+        return self
 
 
 class ManualTenderHistorySearchRequest(BaseModel):
@@ -3713,11 +3724,23 @@ def confirm_manual_tender_history_candidate(
             )
             provider = sourcing_runtime.one_c_history_provider
             reference = request.manual_history_ref
-            materialized = provider.materialize_manual_ref(
-                build_fallback_intent(TenderSourcingRowAdapter.convert(source)),
-                history_item_id=reference.history_item_id,
-                variant_id=reference.variant_id,
-            ) if provider is not None and reference is not None else None
+            if reference is not None and reference.variant_id:
+                materialized = provider.materialize_manual_ref(
+                    build_fallback_intent(TenderSourcingRowAdapter.convert(source)),
+                    history_item_id=reference.history_item_id,
+                    variant_id=reference.variant_id,
+                ) if provider is not None else None
+            elif reference is not None and reference.title:
+                materialized = provider.materialize_displayed_history(
+                    build_fallback_intent(TenderSourcingRowAdapter.convert(source)),
+                    history_item_id=reference.history_item_id,
+                    title=reference.title,
+                    article=reference.article,
+                    manufacturer=reference.manufacturer,
+                    characteristic=reference.characteristic,
+                ) if provider is not None else None
+            else:
+                materialized = None
             if materialized is None:
                 raise TenderWorkspaceError("Выбранная запись больше не найдена в закреплённой истории 1С.", 409, "TENDER_HISTORY_CANDIDATE_NOT_FOUND")
             candidate = manual_search_candidate(

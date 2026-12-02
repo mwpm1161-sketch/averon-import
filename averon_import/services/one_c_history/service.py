@@ -83,7 +83,7 @@ def _active_header_ambiguities(layout_type: str, ambiguities: dict) -> dict[str,
 
 
 class _PendingPreview:
-    def __init__(self, *, preview_id: str, path: Path, filename: str, file_sha256: str, file_size_bytes: int, detected: dict, profile_id: str | None, profile_revision: int | None, profile_mapping_key: str | None, expires_at: float, mapping_required: bool, owner_key: str | None = None, profile_selection_required: bool = False):
+    def __init__(self, *, preview_id: str, path: Path, filename: str, file_sha256: str, file_size_bytes: int, detected: dict, profile_id: str | None, profile_revision: int | None, profile_mapping_key: str | None, expires_at: float, mapping_required: bool, owner_key: str | None = None, profile_selection_required: bool = False, organization_currency: str | None = None):
         self.preview_id = preview_id
         self.path = path
         self.filename = filename
@@ -100,6 +100,7 @@ class _PendingPreview:
         self.base_mapping_required = mapping_required
         self.owner_key = owner_key
         self.profile_selection_required = profile_selection_required
+        self.organization_currency = organization_currency
         self.structure_plan_required = False
         self.structure_plan_candidate: dict | None = None
         self.structure_plan_sha256: str | None = None
@@ -224,6 +225,7 @@ class OneCHistoryImportService:
         preview_id: str | None = None
         try:
             filename = self._safe_filename(upload.filename)
+            effective_organization_currency = self._organization_currency()
             with self._lock:
                 self._prune_previews()
                 owner_count = sum(item.owner_key == owner_key for item in self._pending.values())
@@ -378,7 +380,7 @@ class OneCHistoryImportService:
                     event_field_mapping=event_mapping,
                     group_header_signature=detected.get("group_header_signature"),
                     event_header_signature=detected.get("event_header_signature"),
-                    organization_currency=self._organization_currency(),
+                    organization_currency=effective_organization_currency,
                 )
             preview_id = uuid.uuid4().hex
             with self._lock:
@@ -399,6 +401,7 @@ class OneCHistoryImportService:
                     mapping_required=mapping_required,
                     owner_key=owner_key,
                     profile_selection_required=profile_selection_required,
+                    organization_currency=effective_organization_currency,
                 )
                 record = self._pending[preview_id]
                 record.structure_plan_required = structure_plan_required
@@ -494,6 +497,21 @@ class OneCHistoryImportService:
             payload["event_warehouse_evidence_sha256"] = hashlib.sha256(json.dumps(
                 warehouse_rows, ensure_ascii=False, separators=(",", ":")
             ).encode("utf-8")).hexdigest()
+            currency_rows = [
+                [
+                    int(event.source_row),
+                    event.source_facts.get("currency_code"),
+                    event.source_facts.get("currency_basis"),
+                    event.source_facts.get("organization_currency"),
+                ]
+                for event in sorted(events, key=lambda item: int(item.source_row))
+                if isinstance(getattr(event, "source_facts", None), dict)
+                and event.source_facts.get("currency_default_applied") is True
+            ]
+            if currency_rows:
+                payload["organization_currency_evidence_sha256"] = hashlib.sha256(json.dumps(
+                    currency_rows, ensure_ascii=False, separators=(",", ":")
+                ).encode("utf-8")).hexdigest()
         canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -552,6 +570,7 @@ class OneCHistoryImportService:
                 "structure_plan_required": record.structure_plan_required,
                 "structure_plan_confirmed": record.structure_confirmation is not None,
                 "structure_ai": self.structure_ai_status(),
+                "organization_currency": record.organization_currency,
                 "item_name_parse_strategy": detected["item_name_parse_strategy"],
                 "mapping_profile_id": record.profile_id,
                 "profile_mapping_required": record.mapping_required,
@@ -919,7 +938,7 @@ class OneCHistoryImportService:
                 expected_source_sha256=request.source_sha256,
                 expected_plan_sha256=request.plan_sha256,
                 filename=pending.filename,
-                organization_currency=self._organization_currency(),
+                organization_currency=pending.organization_currency,
             )
             if inspection.get("status") != "candidate_verified_for_human_confirmation" or parsed is None:
                 reasons = inspection.get("reasons") or ["Повторная проверка плана не пройдена."]
@@ -1088,7 +1107,7 @@ class OneCHistoryImportService:
                 event_field_mapping=event_mapping,
                 group_header_signature=group_signature,
                 event_header_signature=event_signature,
-                organization_currency=self._organization_currency(),
+                organization_currency=record.organization_currency,
             )
             record.detected = detected
             record.mapping_required = False
@@ -1275,7 +1294,7 @@ class OneCHistoryImportService:
                 expected_source_sha256=structure_confirmation.source_sha256,
                 expected_plan_sha256=structure_confirmation.plan_sha256,
                 filename=pending.filename,
-                organization_currency=self._organization_currency(),
+                organization_currency=pending.organization_currency,
             ) if structure_confirmation is not None else (
                 await asyncio.to_thread(
                     parse_workbook,
@@ -1295,7 +1314,7 @@ class OneCHistoryImportService:
                     event_field_mapping=event_mapping,
                     group_header_signature=detected.get("group_header_signature"),
                     event_header_signature=detected.get("event_header_signature"),
-                    organization_currency=self._organization_currency(),
+                    organization_currency=pending.organization_currency,
                 )
             )
             if structure_confirmation is not None:

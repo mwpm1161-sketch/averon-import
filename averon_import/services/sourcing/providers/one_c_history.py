@@ -678,6 +678,60 @@ class OneCHistoryProvider:
         variant = next((item.variant for item in indexed.indexed_variants if item.variant.variant_id == variant_id), None)
         if variant is None:
             return None
+        return self._materialize_variant(intent, projection, indexed, variant)
+
+    def materialize_displayed_history(
+        self,
+        intent: ProductIntent,
+        *,
+        history_item_id: str,
+        title: str,
+        article: str = "",
+        manufacturer: str = "",
+        characteristic: str = "",
+    ) -> dict[str, object] | None:
+        """Rematerialize a displayed record from identity fields only.
+
+        The client never supplies price, provenance or evidence. The server
+        resolves exactly one matching variant inside the pinned snapshot;
+        ambiguity fails closed.
+        """
+        if not isinstance(history_item_id, str) or not history_item_id or len(history_item_id) > 180:
+            return None
+        if not isinstance(title, str) or not title.strip() or len(title) > 500:
+            return None
+        wanted_title = normalize_product_search_text(title)
+        wanted_article = normalize_product_search_text(article)
+        wanted_manufacturer = normalize_product_search_text(manufacturer)
+        wanted_characteristic = normalize_product_search_text(characteristic)
+        try:
+            projection = self._load_projection()
+        except OneCHistoryReadError:
+            return None
+        if projection is None:
+            return None
+        indexed = next((item for item in projection.items if item.item.item_id == history_item_id), None)
+        if indexed is None:
+            return None
+        matches = []
+        for cached in indexed.indexed_variants:
+            variant = cached.variant
+            if normalize_product_search_text(variant.item_name) != wanted_title:
+                continue
+            if wanted_article and normalize_product_search_text(variant.article or indexed.item.article) != wanted_article:
+                continue
+            if wanted_manufacturer and normalize_product_search_text(variant.manufacturer or indexed.item.manufacturer) != wanted_manufacturer:
+                continue
+            if wanted_characteristic and normalize_product_search_text(variant.characteristic or indexed.item.characteristic) != wanted_characteristic:
+                continue
+            matches.append(variant)
+        if len(matches) != 1:
+            return None
+        return self._materialize_variant(intent, projection, indexed, matches[0])
+
+    def _materialize_variant(
+        self, intent: ProductIntent, projection: _Projection, indexed: _IndexedItem, variant: OneCHistoryVariant,
+    ) -> dict[str, object]:
         retrieved = _RetrievedItem(
             indexed, variant, 0.0, HistoryRetrievalClassification.MANUAL_HISTORY_SEARCH,
         )

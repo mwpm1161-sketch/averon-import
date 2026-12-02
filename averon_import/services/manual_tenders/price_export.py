@@ -246,6 +246,7 @@ class TenderPriceResolver:
         }
         if historical:
             audit.update(_durable_history_display(provenance))
+            audit["selection_kind"] = "AUTOMATIC_MATCH"
 
         if price is None or price <= 0:
             return _reason("PRICE_INVALID", source, historical=historical, audit=audit)
@@ -422,6 +423,10 @@ class TenderPriceResolver:
             return _reason("HISTORY_CONFIRMATION_INVALID", source, historical=True, human_confirmed=True, audit=audit)
         retrieval_classification = offer.get("retrieval_classification")
         fuzzy_confirmation = confirmation_basis == "FUZZY_MANUAL_CONFIRMATION"
+        audit["selection_kind"] = (
+            "CONSCIOUS_ALTERNATIVE_HISTORY_PURCHASE" if manual_confirmation
+            else "IDENTITY_CONFIRMATION"
+        )
         if (
             offer.get("provider") != "one_c_history"
             or retrieval_classification not in {"EXACT_ARTICLE", "EXACT_NAME_UNIT", "NORMALIZED_NAME_UNIT", "FUZZY", "MANUAL_HISTORY_SEARCH"}
@@ -439,7 +444,6 @@ class TenderPriceResolver:
                 or confirmation.get("identity_assertion") != "SAME_PRODUCT_V1"
                 or not isinstance(confirmation.get("candidate", {}).get("manual_variant_id"), str)
                 or not confirmation["candidate"]["manual_variant_id"]
-                or confirmation["candidate"].get("price_provenance", {}).get("manual_integrity_valid") is not True
             ))
             or (retrieval_classification != "FUZZY" and confirmation_basis == "FUZZY_MANUAL_CONFIRMATION")
             or (retrieval_classification != "MANUAL_HISTORY_SEARCH" and manual_confirmation)
@@ -467,16 +471,21 @@ class TenderPriceResolver:
         history_characteristic = offer.get("history_characteristic", "")
         if not isinstance(history_characteristic, str) or len(history_characteristic) > 300:
             return _reason("HISTORY_CONFIRMATION_INVALID", source, historical=True, human_confirmed=True, audit=audit)
-        if history_model_characteristic_conflicts(source.get("model"), history_characteristic):
-            return _reason("HISTORY_CANDIDATE_SOURCE_CONFLICT", source, historical=True, human_confirmed=True, audit=audit)
-        source_article = _history_identity_text(source.get("article"))
-        candidate_article = _history_identity_text(offer.get("article"))
-        if source_article and (not candidate_article or source_article != candidate_article):
-            return _reason("HISTORY_CANDIDATE_SOURCE_CONFLICT", source, historical=True, human_confirmed=True, audit=audit)
-        source_manufacturer = _history_identity_text(source.get("manufacturer"))
-        candidate_manufacturer = _history_identity_text(offer.get("manufacturer"))
-        if source_manufacturer and candidate_manufacturer and source_manufacturer != candidate_manufacturer:
-            return _reason("HISTORY_CANDIDATE_SOURCE_CONFLICT", source, historical=True, human_confirmed=True, audit=audit)
+        # A conscious manual selection may deliberately use a historical purchase
+        # with a different article/model/manufacturer. The manual gate above has
+        # already bound the chosen record to the snapshot and checked the price,
+        # currency, tax basis and unit; semantic differences are not a hard gate.
+        if not manual_confirmation:
+            if history_model_characteristic_conflicts(source.get("model"), history_characteristic):
+                return _reason("HISTORY_CANDIDATE_SOURCE_CONFLICT", source, historical=True, human_confirmed=True, audit=audit)
+            source_article = _history_identity_text(source.get("article"))
+            candidate_article = _history_identity_text(offer.get("article"))
+            if source_article and (not candidate_article or source_article != candidate_article):
+                return _reason("HISTORY_CANDIDATE_SOURCE_CONFLICT", source, historical=True, human_confirmed=True, audit=audit)
+            source_manufacturer = _history_identity_text(source.get("manufacturer"))
+            candidate_manufacturer = _history_identity_text(offer.get("manufacturer"))
+            if source_manufacturer and candidate_manufacturer and source_manufacturer != candidate_manufacturer:
+                return _reason("HISTORY_CANDIDATE_SOURCE_CONFLICT", source, historical=True, human_confirmed=True, audit=audit)
         if retrieval_classification == "NORMALIZED_NAME_UNIT":
             from averon_import.services.sourcing.history_identity import (
                 HISTORY_IDENTITY_NORMALIZER_REVISION,
@@ -2012,7 +2021,7 @@ class TenderXlsxPriceExporter:
                     if audit.get("warehouse_truncated") is True and warehouse:
                         warehouse_display += "… (значение сокращено)"
                     if decision.human_confirmed and (decision.audit_summary or {}).get("human_confirmation_basis") == "MANUAL_SEARCH_CONFIRMATION":
-                        human_note = " Совпадение позиции вручную найдено и подтверждено пользователем."
+                        human_note = " Цена исторической закупки применена пользователем после сравнения характеристик."
                     elif decision.human_confirmed and (decision.audit_summary or {}).get("human_confirmation_basis") == "FUZZY_MANUAL_CONFIRMATION":
                         human_note = " Совпадение позиции явно подтверждено пользователем."
                     else:

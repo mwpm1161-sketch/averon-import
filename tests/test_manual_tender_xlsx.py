@@ -3459,7 +3459,8 @@ def test_d4b_preprojection_bad_fuzzy_provenance_is_not_confirmable_or_exportable
 
 def _activate_d4c_history(
     repository, *, item_name="Клей д/плитки СМ 17", unit="кг", article="", manufacturer="",
-    characteristic="", warehouse="",
+    characteristic="", warehouse="", currency="RUB", price="123.45",
+    tax_basis="gross", price_usable=True, document_date="2025-04-16",
 ):
     import hashlib
     from averon_import.core.unit_normalization import normalize_unit_family
@@ -3475,16 +3476,17 @@ def _activate_d4c_history(
         source_group_id,
     )
 
+    gross_headers = tax_basis != "net"
     source_facts = {
-        "document_date": "2025-04-16",
+        "document_date": document_date,
         "document_type": "Поступление товаров и услуг",
         "document_reference": "synthetic-d4c-event",
-        "currency": "RUB",
-        "currency_source_value": "RUB",
-        "reported_unit_price_gross": "123.45",
+        "currency": currency,
+        "currency_source_value": currency,
+        "reported_unit_price_gross": price,
         "amount_gross": "1234.50",
-        "reported_unit_price_header": "Цена с НДС",
-        "amount_header": "Сумма с НДС",
+        "reported_unit_price_header": "Цена с НДС" if gross_headers else "Цена без НДС",
+        "amount_header": "Сумма с НДС" if gross_headers else "Сумма без НДС",
         "vat_rate_header": None,
         "vat_rate_source_value": None,
         "operation_kind": "receipt",
@@ -3499,14 +3501,14 @@ def _activate_d4c_history(
         "document_identity_related_source_rows": [],
         "document_identity_related_source_count": 0,
     }
-    currency = classify_source_currency(source_facts, {"currency": "RUB"})
+    currency_info = classify_source_currency(source_facts, {"currency": currency})
     source_facts.update({
-        "currency_status": currency["status"],
-        "currency_code": currency["code"],
-        "currency_basis": currency["basis"],
-        "currency_source_value": currency["source_value"],
-        "group_currency_source_value": currency["group_source_value"],
-        "currency_evidence": [list(value) for value in currency["evidence"]],
+        "currency_status": currency_info["status"],
+        "currency_code": currency_info["code"],
+        "currency_basis": currency_info["basis"],
+        "currency_source_value": currency_info["source_value"],
+        "group_currency_source_value": currency_info["group_source_value"],
+        "currency_evidence": [list(value) for value in currency_info["evidence"]],
     })
     source_facts.update(classify_source_tax_basis(source_facts))
     source_facts["warehouse"] = warehouse
@@ -3515,11 +3517,11 @@ def _activate_d4c_history(
         item_key="d4c-history-item", item_code="D4C-CM17", item_name=item_name,
         raw_unit=unit, unit_family=normalize_unit_family(unit),
         identity_quality="stable_code_present", group_number=1, source_row=4,
-        document_date="2025-04-16", document_type="Поступление товаров и услуг",
+        document_date=document_date, document_type="Поступление товаров и услуг",
         document_reference="synthetic-d4c-event", counterparty="Синтетический контрагент",
-        contract="synthetic", quantity="10", reported_unit_price_gross="123.45",
-        effective_unit_price_gross="123.45", amount_gross="1234.50", price_usable=True,
-        optional_facts={"article":article, "manufacturer":manufacturer, "characteristic":characteristic, "currency":"RUB", "warehouse":warehouse},
+        contract="synthetic", quantity="10", reported_unit_price_gross=price,
+        effective_unit_price_gross=price, amount_gross="1234.50", price_usable=price_usable,
+        optional_facts={"article":article, "manufacturer":manufacturer, "characteristic":characteristic, "currency":currency, "warehouse":warehouse},
         source_facts=source_facts,
     )
     semantic = hashlib.sha256(b"d4c synthetic history").hexdigest()
@@ -3815,7 +3817,7 @@ def test_d4c_manual_search_snapshot_fence_no_match_confirm_restart_revoke_and_ex
     output = load_workbook(export_path)
     try:
         note = output[TEMPLATE_SHEET]["H2"].comment.text
-        assert "Совпадение позиции вручную найдено и подтверждено пользователем." in note
+        assert "Цена исторической закупки применена пользователем после сравнения характеристик." in note
         assert f"Склад: {warehouse}." in note
         assert "tender-user" not in note
     finally:
@@ -3849,6 +3851,182 @@ def test_d4c_manual_search_snapshot_fence_no_match_confirm_restart_revoke_and_ex
     assert revoked.status_code == 200, revoked.text
     assert revoked.json()["effective"] == {}
     assert revoked.json()["rows"][0]["candidates"][0]["price_provenance"]["warehouse"] == warehouse
+
+
+@pytest.mark.parametrize("case", ["alternative", "unit_conflict", "non_rub", "net_price"])
+def test_d4c_manual_selection_end_to_end_uses_only_commercially_usable_price(tender_api, tmp_path, monkeypatch, case):
+    from dataclasses import replace
+    from averon_import.services.manual_tenders.history_decisions import TenderHistoryDecisionStore
+    from averon_import.services.one_c_history.activity import OneCHistoryActivityRegistry
+    from averon_import.services.one_c_history.repository import OneCHistoryRepository
+    from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
+
+    main, repository = tender_api
+    source_name = "Клей для плитки СМ17 25 кг"
+    workspace = _confirm_ivy_history_tender(
+        main, repository, tmp_path, source_name=source_name, source_unit="кг", source_model="СМ17",
+    )
+    source = next(item for item in workspace["rows"] if item["row_type"] == "item")
+    history_kwargs = {
+        "item_name": "Клей плиточный универсальный",
+        "unit": "кг",
+        "characteristic": "СМ 11",
+    }
+    if case == "unit_conflict":
+        history_kwargs["unit"] = "шт"
+    elif case == "non_rub":
+        history_kwargs["currency"] = ""
+    elif case == "net_price":
+        history_kwargs["tax_basis"] = "net"
+    history_repository = OneCHistoryRepository(tmp_path / f"e2e-{case}")
+    pinned_version = _activate_d4c_history(history_repository, **history_kwargs)
+    main.one_c_history_repository = history_repository
+    main.one_c_history_activity = OneCHistoryActivityRegistry()
+    monkeypatch.setattr(main, "sourcing_runtime", replace(
+        main.sourcing_runtime, one_c_history_provider=OneCHistoryProvider(history_repository),
+    ))
+
+    run_id = _persist_history_review_run(main, repository, workspace)
+    workspace_path = repository.workspace_root / workspace["tender_id"]
+    run_path = main.tender_sourcing_runs._path(workspace_path, run_id)
+    run_data = json.loads(run_path.read_text(encoding="utf-8"))
+    run_data["catalog_version"] = pinned_version
+    run_data["history_catalog_version"] = pinned_version
+    row = run_data["rows"][0]
+    row["history_review_candidates"] = []
+    row["recommended_offer"] = None
+    row["recommended_match"] = None
+    row["price_provenance"] = {}
+    row["route"].update({
+        "source_mode":"one_c_only", "final_source_kind":"none", "history_outcome":"NO_MATCH",
+        "history_safe_basis":None, "history_catalog_version":pinned_version,
+        "history_selected_event_id":"", "history_purchase_date":"", "history_candidate_count":0,
+    })
+    run_path.write_text(json.dumps(run_data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+
+    headers = {**_auth_headers(), "Content-Type":"application/json"}
+    if case == "unit_conflict":
+        # A displayed record can be selected directly from its identity fields;
+        # the server rematerializes it and applies the commercial gate itself.
+        snapshot = history_repository.read_catalog_snapshot()
+        history_item = snapshot.items[0]
+        variant = history_item.variants[0]
+        confirm_body = {
+            "decision":"CONFIRM_HISTORY_CANDIDATE", "source_row_id":source["source_row_id"],
+            "expected_revision":0, "confirmation_mode":"EXPLICIT_MANUAL_HISTORY_SEARCH",
+            "explicit_identity_assertion":True,
+            "manual_history_ref":{
+                "history_item_id":history_item.item_id,
+                "title":variant.item_name,
+                "article":variant.article,
+                "manufacturer":variant.manufacturer,
+                "characteristic":variant.characteristic,
+            },
+        }
+    else:
+        search = _api_request(
+            main.app, "POST",
+            f"/api/manual-tenders/{workspace['tender_id']}/runs/{run_id}/history-search",
+            headers=headers,
+            body=json.dumps({"source_row_id":source["source_row_id"], "query":"Клей"}).encode(),
+        )
+        assert search.status_code == 200, search.text
+        result = search.json()["results"][0]
+        assert result["match_decision"] in {"REVIEW", "REJECT", "ALTERNATIVE"}, result
+        assert result["confirmable_for_manual_search"] is True, result.get("reason_code")
+        assert result["commercial_usable"] is (case == "alternative"), result.get("commercial_reason_code")
+        confirm_body = {
+            "decision":"CONFIRM_HISTORY_CANDIDATE", "source_row_id":source["source_row_id"],
+            "expected_revision":0, "confirmation_mode":"EXPLICIT_MANUAL_HISTORY_SEARCH",
+            "explicit_identity_assertion":True,
+            "manual_history_ref":{"history_item_id":result["history_item_id"], "variant_id":result["variant_id"]},
+        }
+
+    confirmed = _api_request(
+        main.app, "POST",
+        f"/api/manual-tenders/{workspace['tender_id']}/runs/{run_id}/history-decisions",
+        headers=headers, body=json.dumps(confirm_body).encode(),
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    saved = confirmed.json()
+    effective = saved["effective"][source["source_row_id"]]
+    assert effective["confirmation_basis"] == "MANUAL_SEARCH_CONFIRMATION"
+    assert effective["selection_kind"] == "CONSCIOUS_ALTERNATIVE_HISTORY_PURCHASE"
+    assert effective["commercial_usable"] is (case == "alternative")
+    assert saved["events"][0]["identity_assertion"] == "SAME_PRODUCT_V1"
+
+    main.tender_history_decisions = TenderHistoryDecisionStore(repository)
+    restored = _api_request(
+        main.app, "GET",
+        f"/api/manual-tenders/{workspace['tender_id']}/runs/{run_id}/history-decisions",
+        headers=_auth_headers(),
+    ).json()
+    restored_effective = restored["effective"][source["source_row_id"]]
+    assert restored_effective["confirmation_basis"] == effective["confirmation_basis"]
+    assert restored_effective["selection_kind"] == effective["selection_kind"]
+    assert restored_effective["commercial_usable"] is effective["commercial_usable"]
+
+    run = main.tender_sourcing_runs.get_public(workspace_path, workspace["tender_id"], run_id)
+    resolved = main.tender_price_resolver.resolve_run(
+        workspace, run, tender_id=workspace["tender_id"], run_id=run_id,
+        include_historical_prices=True, human_history_decisions=restored["effective"],
+    )
+    if case == "alternative":
+        assert resolved[0].eligible
+        assert resolved[0].source_unit_price == Decimal("123.45")
+        assert resolved[0].total_price == Decimal("246.90")
+        assert resolved[0].audit_summary["selection_kind"] == "CONSCIOUS_ALTERNATIVE_HISTORY_PURCHASE"
+        assert resolved[0].audit_summary["human_confirmation_basis"] == "MANUAL_SEARCH_CONFIRMATION"
+        assert resolved[0].safe_summary()["authority"] == "HUMAN_CONFIRMED_HISTORY"
+        export = _api_request(
+            main.app, "POST", f"/api/manual-tenders/{workspace['tender_id']}/runs/{run_id}/export",
+            headers=headers, body=b'{"include_historical_prices":true,"allow_partial":false}',
+        )
+        assert export.status_code == 202, export.text
+        completed = _wait_tender_job(main, export.json()["id"])
+        assert completed["status"] == "completed", completed
+        assert completed["result"]["human_confirmed_historical_count"] == 1
+        export_path = next((workspace_path / "exports").glob("*.xlsx"))
+        workbook = load_workbook(export_path)
+        try:
+            assert workbook[TEMPLATE_SHEET]["H2"].value == 123.45
+            assert "Цена исторической закупки применена пользователем после сравнения характеристик." in workbook[TEMPLATE_SHEET]["H2"].comment.text
+        finally:
+            workbook.close()
+    else:
+        assert resolved[0].eligible is False
+        assert resolved[0].source_unit_price is None
+        assert resolved[0].total_price is None
+        expected_reason = {
+            "unit_conflict":"HISTORY_CANDIDATE_UNIT_CONFLICT",
+            "non_rub":"HISTORY_CANDIDATE_CURRENCY_INVALID",
+            "net_price":"HISTORY_CANDIDATE_PRICE_BASIS_INVALID",
+        }[case]
+        assert resolved[0].reason_code == expected_reason
+        export = _api_request(
+            main.app, "POST", f"/api/manual-tenders/{workspace['tender_id']}/runs/{run_id}/export",
+            headers=headers, body=b'{"include_historical_prices":true,"allow_partial":true}',
+        )
+        assert export.status_code == 409, export.text
+        export_detail = export.json()["detail"]
+        assert export_detail["code"] == "TENDER_EXPORT_NO_ELIGIBLE_PRICES"
+        assert export_detail["summary"]["human_confirmed_historical_count"] == 0
+        assert export_detail["summary"]["historical_count"] == 0
+        assert not list((workspace_path / "exports").glob("*.xlsx"))
+
+    decision_id = restored_effective["decision_id"]
+    revoked = _api_request(
+        main.app, "POST",
+        f"/api/manual-tenders/{workspace['tender_id']}/runs/{run_id}/history-decisions/{decision_id}/revoke",
+        headers=headers, body=b'{"decision":"REVOKE_HISTORY_CONFIRMATION","expected_revision":1}',
+    )
+    assert revoked.status_code == 200, revoked.text
+    assert revoked.json()["effective"] == {}
+    after = main.tender_price_resolver.resolve_run(
+        workspace, run, tender_id=workspace["tender_id"], run_id=run_id,
+        include_historical_prices=True, human_history_decisions=revoked.json()["effective"],
+    )
+    assert after[0].eligible is False and after[0].source_unit_price is None
 
 
 def test_d4c_manual_search_is_available_for_unresolved_review_rows(tender_api, tmp_path, monkeypatch):

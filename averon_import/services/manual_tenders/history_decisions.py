@@ -790,7 +790,9 @@ class TenderHistoryDecisionStore:
         if len(encoded) > MAX_HISTORY_DECISION_LEDGER_BYTES:
             raise TenderWorkspaceError("Журнал подтверждений слишком велик.", 413, "TENDER_HISTORY_DECISIONS_TOO_LARGE")
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.stem}.{uuid.uuid4().hex}.", suffix=".tmp", dir=path.parent)
+        # Keep the temporary name short: the workspace path can already be long
+        # on Windows, and exceeding MAX_PATH makes mkstemp fail with ENOENT.
+        descriptor, temporary_name = tempfile.mkstemp(prefix=f".h-{uuid.uuid4().hex}.", suffix=".tmp", dir=path.parent)
         temporary = Path(temporary_name)
         try:
             with os.fdopen(descriptor, "wb") as stream:
@@ -947,6 +949,7 @@ class TenderHistoryDecisionStore:
                     tender_id, workspace, run, source, canonical, manual_candidate,
                     confirmation_mode="EXPLICIT_MANUAL_HISTORY_SEARCH",
                     explicit_identity_assertion=True,
+                    include_commercial=False,
                 )
                 offer, public_provenance, public_match = _public_review_candidate(manual_candidate)
                 candidate_id = str(offer.get("offer_id") or "")
@@ -983,8 +986,26 @@ class TenderHistoryDecisionStore:
         effective: dict[str, dict[str, Any]] = {}
         for row_id, confirmations in valid_confirms.items():
             _index, event, candidate, fingerprint = max(confirmations, key=lambda item: item[0])
-            commercial_reason, _ = _candidate_gate(
-                tender_id, workspace, run, sources[row_id], canonicals[row_id], candidate,
+            confirmation_basis = event.get("confirmation_basis", "EXACT_CONFIRMATION")
+            if confirmation_basis == "MANUAL_SEARCH_CONFIRMATION":
+                commercial_reason, _ = _candidate_gate(
+                    tender_id, workspace, run, sources[row_id], canonicals[row_id], candidate,
+                    confirmation_mode="EXPLICIT_MANUAL_HISTORY_SEARCH",
+                    explicit_identity_assertion=True,
+                )
+            elif confirmation_basis == "FUZZY_MANUAL_CONFIRMATION":
+                commercial_reason, _ = _candidate_gate(
+                    tender_id, workspace, run, sources[row_id], canonicals[row_id], candidate,
+                    confirmation_mode="EXPLICIT_FUZZY_IDENTITY",
+                    explicit_identity_assertion=True,
+                )
+            else:
+                commercial_reason, _ = _candidate_gate(
+                    tender_id, workspace, run, sources[row_id], canonicals[row_id], candidate,
+                )
+            selection_kind = (
+                "CONSCIOUS_ALTERNATIVE_HISTORY_PURCHASE" if confirmation_basis == "MANUAL_SEARCH_CONFIRMATION"
+                else "IDENTITY_CONFIRMATION"
             )
             item = {
                 "decision_id": event["decision_id"],
@@ -995,7 +1016,8 @@ class TenderHistoryDecisionStore:
                 "selected_event_id": event["selected_event_id"],
                 "created_at": event["created_at"],
                 "candidate": candidate,
-                "confirmation_basis": event.get("confirmation_basis", "EXACT_CONFIRMATION"),
+                "confirmation_basis": confirmation_basis,
+                "selection_kind": selection_kind,
                 "commercial_usable": commercial_reason is None,
                 "commercial_reason_code": commercial_reason,
             }

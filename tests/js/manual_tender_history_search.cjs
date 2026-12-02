@@ -149,7 +149,14 @@ vm.runInNewContext([
   state.sourcing.manualHistoryConfirmation = {sourceRowId:"row-1", historyItemId:"item-1", variantId:"variant-1"};
   markup = context.renderManualHistorySearch(row);
   assert(markup.includes("История 1С"));
-  assert(markup.includes("Я подтверждаю, что это одна и та же позиция"));
+  assert(markup.includes("Применяю цену этой исторической закупки после сравнения характеристик"));
+  const reviewedResult = {...successfulResult, match_decision:"REVIEW"};
+  state.sourcing.manualHistorySearch.results = [reviewedResult];
+  markup = context.renderManualHistorySearch(row);
+  assert(markup.includes("Проверьте отличия"), "manual comparison exposes significant differences");
+  assert(markup.includes("автоматическая оценка: требуется проверка"));
+  state.sourcing.manualHistorySearch.results = [successfulResult, blockedResult];
+  markup = context.renderManualHistorySearch(row);
   assert(markup.includes('class="manual-history-search-controls"'), "query controls have a dedicated layout wrapper");
   assert(markup.includes('class="manual-history-results"'), "manual candidates render in their own responsive result grid");
   assert(markup.includes('type="checkbox" class="manual-history-assertion"'), "confirmation uses a native visible checkbox");
