@@ -165,7 +165,7 @@ def test_history_results_are_distinct_from_live_provider_offers_and_totals():
     assert "Текущая доступность не подтверждена." in historical
     assert "Валюта в истории не указана" in app
     assert "formatMoney(amount, currency)" in price_renderer
-    assert "return currency" in price_renderer
+    assert "const currency = String(offer?.currency" in price_renderer
     assert "Валюта в истории не указана" in price_renderer
     assert "history_purchase_date" in app.split("function historicalOfferDate", 1)[1].split("function historicalOfferCounterparty", 1)[0]
     assert "role=\"status\"" in app
