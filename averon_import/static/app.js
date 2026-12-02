@@ -5162,14 +5162,17 @@ function projectResultView(item) {
 }
 
 function projectReviewCandidates(item) {
-  const candidateIdentity = (candidate) => JSON.stringify([
-    String(candidate?.offer?.source_item_id || ""),
-    String(candidate?.offer?.title || ""),
-    String(candidate?.offer?.article || ""),
-    String(candidate?.offer?.manufacturer || ""),
-    String(candidate?.offer?.history_characteristic || ""),
-    String(candidate?.offer?.price_unit || ""),
-  ]);
+  const historicalCandidateKey = (candidate) => {
+    const offer = candidate?.offer || {};
+    const provenance = candidate?.price_provenance || offer?.data_provenance || {};
+    const provider = String(offer?.provider || "").trim();
+    const source = String(provenance?.source || "").trim();
+    if (provider !== "one_c_history" && source !== "one_c_history") return null;
+    const historyItemId = String(provenance?.history_item_id || offer?.source_item_id || "").trim();
+    const selectedEventId = String(provenance?.selected_event_id || "").trim();
+    if (!historyItemId || !selectedEventId) return null;
+    return JSON.stringify(["one_c_history", historyItemId, selectedEventId]);
+  };
   if (item?.route?.final_source_kind === "history_review" && Array.isArray(item.offers)) {
     const offerMatches = new Map((item.match_results || []).map((match) => [match.offer?.offer_id, match]));
     const normalized = item.offers.filter((offer) => offer?.history_retrieval_classification === "NORMALIZED_NAME_UNIT");
@@ -5210,7 +5213,8 @@ function projectReviewCandidates(item) {
         if (offer?.retrieval_classification !== "MANUAL_HISTORY_SEARCH" || !offer.offer_id) continue;
         if (projected.some((candidate) => candidate.offer?.history_retrieval_classification === "MANUAL_HISTORY_SEARCH"
           && candidate.manual_variant_id === durable.manual_variant_id)) continue;
-        if (projected.some((candidate) => candidateIdentity(candidate) === candidateIdentity(durable))) continue;
+        const durableKey = historicalCandidateKey(durable);
+        if (durableKey && projected.some((candidate) => historicalCandidateKey(candidate) === durableKey)) continue;
         projected.push({
           ...durable,
           offer:{...offer, history_retrieval_classification:"MANUAL_HISTORY_SEARCH", data_provenance:durable.price_provenance || {}},
@@ -5222,17 +5226,17 @@ function projectReviewCandidates(item) {
   }
   const candidates = [];
   const seenOfferReferences = new Set();
-  const seenIdentities = new Set();
+  const seenHistorical = new Set();
   const add = (candidate) => {
     if (!candidate || candidate.decision === "REJECT" || !candidate.offer) return;
     const offerId = String(candidate.offer.offer_id || "").trim();
     const provider = String(candidate.offer.provider || "").trim();
     const identity = JSON.stringify([provider, offerId]);
     if (offerId && seenOfferReferences.has(identity)) return;
-    const displayedIdentity = candidateIdentity(candidate);
-    if (seenIdentities.has(displayedIdentity)) return;
+    const historicalKey = historicalCandidateKey(candidate);
+    if (historicalKey && seenHistorical.has(historicalKey)) return;
     if (offerId) seenOfferReferences.add(identity);
-    seenIdentities.add(displayedIdentity);
+    if (historicalKey) seenHistorical.add(historicalKey);
     candidates.push(candidate);
   };
   add(item.review_candidate);
@@ -5246,7 +5250,9 @@ function projectReviewCandidates(item) {
     if (offer?.retrieval_classification !== "MANUAL_HISTORY_SEARCH" || !offerId) continue;
     if (candidates.some((candidate) => candidate.offer?.history_retrieval_classification === "MANUAL_HISTORY_SEARCH"
       && candidate.manual_variant_id === durable.manual_variant_id)) continue;
-    if (seenIdentities.has(candidateIdentity(durable))) continue;
+    const historicalKey = historicalCandidateKey(durable);
+    if (historicalKey && seenHistorical.has(historicalKey)) continue;
+    if (historicalKey) seenHistorical.add(historicalKey);
     candidates.push({
       ...durable,
       offer: {...offer, history_retrieval_classification:"MANUAL_HISTORY_SEARCH", data_provenance:durable.price_provenance || {}},
@@ -5446,11 +5452,32 @@ function renderProjectItemDetails(projectResult, item) {
   bindHumanHistoryDecisionActions(projectResult, item);
 }
 
-function formatHistoryPrice(amount, unit) {
+function historyPriceCurrency(offer = null, provenance = null) {
+  const source = provenance && typeof provenance === "object" ? provenance : (offer?.data_provenance || {});
+  const code = String(offer?.currency || source?.currency_code || "").trim().toUpperCase();
+  const status = String(source?.currency_status || "").trim();
+  const basis = String(source?.currency_basis || "").trim();
+  const confirmed = status === "confirmed" || ["source", "company_default"].includes(basis);
+  if (!code) return {symbol: "", note: "валюта не указана"};
+  if (code === "RUB") {
+    if (confirmed || (!status && !basis)) {
+      return {symbol: "₽", note: basis === "company_default" ? "валюта организации" : ""};
+    }
+    return {symbol: "", note: "валюта не подтверждена"};
+  }
+  const symbols = {USD: "$", EUR: "€", CNY: "¥", KZT: "₸", BYN: "Br"};
+  return {symbol: symbols[code] || code, note: confirmed || (!status && !basis) ? "" : "валюта не подтверждена"};
+}
+
+function formatHistoryPrice(amount, unit, offer = null, provenance = null) {
+  if (amount === null || amount === undefined || String(amount).trim() === "") return "Цена не указана";
   const value = Number(amount);
   if (!Number.isFinite(value)) return "Цена не указана";
   const formatted = new Intl.NumberFormat("ru-RU", {minimumFractionDigits:2, maximumFractionDigits:2}).format(value);
-  return `${formatted} ₽${unit ? ` / ${String(unit).trim()}.` : ""}`;
+  const currency = historyPriceCurrency(offer, provenance);
+  const amountText = currency.symbol ? `${formatted} ${currency.symbol}` : formatted;
+  const unitText = unit ? ` / ${String(unit).trim()}.` : "";
+  return `${amountText}${unitText}${currency.note ? ` · ${currency.note}` : ""}`;
 }
 
 function historySourceUnitOptions(priceUnit, currentUnit = "") {
@@ -5509,7 +5536,12 @@ function renderManualHistorySearch(item, options = {}) {
         && compare.historyItemId === result.history_item_id
         && compare.variantId === result.variant_id;
       const priceAmount = result.price ?? result.effective_price;
-      const priceText = formatHistoryPrice(priceAmount, result.price_unit);
+      const priceText = formatHistoryPrice(priceAmount, result.price_unit, {currency: result.currency}, {
+        currency_code: result.currency_code || result.currency,
+        currency_status: result.currency_status,
+        currency_basis: result.currency_basis,
+        currency_default_applied: result.currency_default_applied,
+      });
       const counterparty = result.counterparty
         ? `${result.counterparty}${result.counterparty_truncated === true ? "… (значение сокращено)" : ""}`
         : "";
@@ -5679,7 +5711,7 @@ function renderHistoryCardSummary(item, offer, candidate, {statusKind = "review"
   const characteristic = offer.history_characteristic || offer.attributes?.characteristic || "";
   const provenance = offer.data_provenance || candidate?.price_provenance || {};
   const priceAmount = offer.price ?? provenance.effective_unit_price_gross ?? null;
-  const priceText = formatHistoryPrice(priceAmount, offer.price_unit);
+  const priceText = formatHistoryPrice(priceAmount, offer.price_unit, offer, provenance);
   const meta = [provenance.purchase_date, provenance.counterparty].filter(Boolean);
   const differences = historyDifferenceItems(item, offer, candidate?.decision || candidate?.match?.decision || "");
   const conflicts = (candidate?.match?.conflicting_attributes || candidate?.conflicting_attributes || []);
@@ -5746,7 +5778,7 @@ function renderHumanHistoryDecisionAction(item, candidate, options = {}) {
     const commercialNote = ready
       ? ""
       : `<p class="history-short-warning" role="status">Цена не используется: ${escapeHtml(manualHistoryCommercialReason(effective.commercial_reason_code))}.</p>`;
-    return `<div class="history-human-confirmation history-applied-state" role="status"><div class="history-decision-head"><span class="history-source-badge">История 1С</span>${status}</div><b>${ready ? "Цена применена" : "Запись выбрана, цена недоступна"}</b><div class="history-price-large">${formatHistoryPrice(chosenAmount, offer.price_unit)}</div><p class="history-meta-secondary">${escapeHtml(historicalOfferDate(candidate))} · Склад: ${escapeHtml(historicalOfferWarehouse({...candidate, warehouse_evidence: effective.warehouse_evidence}))}</p>${commercialNote}<button type="button" class="button text history-revoke-confirmation" data-decision-id="${escapeHtml(effective.decision_id)}">Отменить подтверждение</button></div>`;
+    return `<div class="history-human-confirmation history-applied-state" role="status"><div class="history-decision-head"><span class="history-source-badge">История 1С</span>${status}</div><b>${ready ? "Цена применена" : "Запись выбрана, цена недоступна"}</b><div class="history-price-large">${formatHistoryPrice(chosenAmount, offer.price_unit, offer, candidate.price_provenance)}</div><p class="history-meta-secondary">${escapeHtml(historicalOfferDate(candidate))} · Склад: ${escapeHtml(historicalOfferWarehouse({...candidate, warehouse_evidence: effective.warehouse_evidence}))}</p>${commercialNote}<button type="button" class="button text history-revoke-confirmation" data-decision-id="${escapeHtml(effective.decision_id)}">Отменить подтверждение</button></div>`;
   }
   if (fuzzy) {
     if (!stateForCandidate.confirmable_for_explicit_fuzzy) {

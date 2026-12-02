@@ -106,6 +106,7 @@ context.renderProjectItemDetails = context.renderProjectItemDetails.bind(context
 vm.runInNewContext([
   sourceBetween("const PRICE_UNIT_FAMILIES", "\nfunction estimatedOfferTotal"),
   sourceBetween("function manualHistoryCommercialReason", "\nfunction historicalOfferDate"),
+  sourceBetween("function historyPriceCurrency", "\nfunction formatHistoryPrice"),
   sourceBetween("function formatHistoryPrice", "\nfunction renderManualHistorySearch"),
   sourceBetween("function renderManualHistorySearch(item, options = {})", "\nfunction bindSourcingFilters"),
   sourceBetween("function bindHumanHistoryDecisionActions", "\nfunction renderSourcingResult"),

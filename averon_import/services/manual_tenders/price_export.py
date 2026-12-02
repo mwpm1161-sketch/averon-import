@@ -1834,6 +1834,13 @@ def _verify_semantic_roundtrip(
                 raise TenderWorkspaceError("Изменились настройки постороннего столбца.", 409, "TENDER_EXPORT_PRESERVATION_FAILED")
 
 
+def _excel_quantity_expression(cell: Any, reference: str) -> str:
+    """Reference a numeric quantity, normalizing a textual decimal comma."""
+    if getattr(cell, "data_type", None) != "f" and isinstance(getattr(cell, "value", None), str):
+        return f'NUMBERVALUE(SUBSTITUTE(SUBSTITUTE({reference},",",".")," ",""),".",",")'
+    return reference
+
+
 def _copy_style(source_cell: Any, target_cell: Any) -> None:
     target_cell.font = copy(source_cell.font)
     target_cell.fill = copy(source_cell.fill)
@@ -2038,7 +2045,9 @@ class TenderXlsxPriceExporter:
                 if quantity_column:
                     quantity_reference = f"{get_column_letter(quantity_column)}{row_index}"
                     price_reference = f"{get_column_letter(price_column)}{row_index}"
-                    total_cell.value = f"=ROUND({quantity_reference}*{price_reference},0)"
+                    quantity_cell = sheet.cell(row_index, quantity_column)
+                    quantity_expression = _excel_quantity_expression(quantity_cell, quantity_reference)
+                    total_cell.value = f"=ROUND({quantity_expression}*{price_reference},0)"
                 else:
                     total_cell.value = decision.total_price
                 price_cell.number_format = "0.######"

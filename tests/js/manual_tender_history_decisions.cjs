@@ -3,7 +3,7 @@ const vm = require("vm");
 const source = fs.readFileSync(process.argv[2], "utf8");
 const applyStart = source.indexOf("function applyTenderHistoryDecisionSnapshot(result, snapshot) {");
 const applyEnd = source.indexOf("async function openExcelTenderRunDetail", applyStart);
-const actionRenderStart = source.indexOf("function formatHistoryPrice");
+const actionRenderStart = source.indexOf("function historyPriceCurrency");
 const actionBindStart = source.indexOf("function bindHumanHistoryDecisionActions(projectResult, item) {");
 const actionEnd = source.indexOf("function renderSourcingResult(result, row = null) {", actionBindStart);
 const unitFamilyStart = source.indexOf("const PRICE_UNIT_FAMILIES = {");
@@ -117,7 +117,22 @@ const context = {
     return getCount === 1 ? snapshot : {decision_revision:1,decision_digest:"d".repeat(64),effective:{},rows:[{source_row_id:sourceRowId,candidates:[fuzzyEligible],effective_decision:null}]};
   },
 };
-vm.runInNewContext(`${snippet}; globalThis.renderAction=renderHumanHistoryDecisionAction; globalThis.apply=applyTenderHistoryDecisionSnapshot; globalThis.bind=bindHumanHistoryDecisionActions; globalThis.reviewCandidates=projectReviewCandidates; globalThis.historyPresentation=historyReviewPresentation; globalThis.nextActionable=nextActionableHistoryReviewItem;`, context);
+vm.runInNewContext(`${snippet}; globalThis.renderAction=renderHumanHistoryDecisionAction; globalThis.apply=applyTenderHistoryDecisionSnapshot; globalThis.bind=bindHumanHistoryDecisionActions; globalThis.reviewCandidates=projectReviewCandidates; globalThis.historyPresentation=historyReviewPresentation; globalThis.nextActionable=nextActionableHistoryReviewItem; globalThis.formatHistoryPrice=formatHistoryPrice;`, context);
+if (context.formatHistoryPrice(null, "шт") !== "Цена не указана") throw new Error("null historical price must stay unset");
+if (context.formatHistoryPrice(undefined, "шт") !== "Цена не указана") throw new Error("undefined historical price must stay unset");
+if (context.formatHistoryPrice("", "шт") !== "Цена не указана") throw new Error("empty historical price must stay unset");
+const rubPrice = context.formatHistoryPrice("126.96", "шт", {currency:"RUB"}, {currency_status:"confirmed", currency_basis:"source"});
+if (!rubPrice.includes("126,96 ₽ / шт.")) throw new Error(`confirmed RUB price is malformed: ${rubPrice}`);
+const companyPrice = context.formatHistoryPrice("126.96", "шт", {currency:"RUB"}, {currency_status:"confirmed", currency_basis:"company_default"});
+if (!companyPrice.includes("₽") || !companyPrice.includes("валюта организации")) throw new Error("company currency provenance must remain visible");
+const usdPrice = context.formatHistoryPrice("10", "шт", {currency:"USD"}, {currency_status:"confirmed", currency_basis:"source"});
+if (!usdPrice.includes("$") || usdPrice.includes("₽")) throw new Error("explicit non-RUB currency must not become RUB");
+const unknownPrice = context.formatHistoryPrice("10", "шт", {currency:"AED"}, {currency_status:"confirmed", currency_basis:"source"});
+if (!unknownPrice.includes("AED") || unknownPrice.includes("₽")) throw new Error("unknown currency code must stay explicit");
+const unconfirmedPrice = context.formatHistoryPrice("10", "шт", {currency:"RUB"}, {currency_status:"missing", currency_basis:"no_currency_evidence"});
+if (unconfirmedPrice.includes("₽") || !unconfirmedPrice.includes("валюта не подтверждена")) throw new Error("unconfirmed currency must warn without assigning RUB");
+const missingCurrencyPrice = context.formatHistoryPrice("10", "шт", {currency:""}, {});
+if (missingCurrencyPrice.includes("₽") || !missingCurrencyPrice.includes("валюта не указана")) throw new Error("missing currency must warn without assigning RUB");
 vm.runInNewContext("globalThis.renderHistoricalCard=renderHistoricalOfferCard; globalThis.offerWarehouse=historicalOfferWarehouse;", context);
 
 const automaticCard = context.renderHistoricalCard({offer:{title:"Automatic history row",data_provenance:{warehouse:"Склад automatic"}}});
@@ -172,14 +187,22 @@ const ambiguousMany = context.historyPresentation(normalizedChoices, null);
 if (ambiguousMany.title !== "Несколько совпадений после нормализации — требуется выбор" || !ambiguousMany.explanation.includes("Проверьте характеристики и выберите нужную запись")) throw new Error("Multiple normalized history candidates need explicit choice wording");
 const ambiguousReason = context.historyPresentation([normalizedChoices[0]], {history_reason_code:"ambiguous_normalized_name_identity"});
 if (ambiguousReason.title !== "Несколько совпадений после нормализации — требуется выбор") throw new Error("Normalized ambiguity reason must use explicit choice wording");
+const sharedProvenance = {source:"one_c_history", source_kind:"historical_purchase", history_item_id:"item-1", selected_event_id:"event-1", snapshot_version:"snap", purchase_date:"2025-04-16", currency_code:"RUB", currency_status:"confirmed", currency_basis:"source", unit_family:"piece"};
 const exactDuplicate = {
   route:{final_source_kind:"history_review"},
-  review_candidate:{offer:{...candidate.offer, provider:"one_c_history", source_item_id:"item-1", retrieval_classification:"EXACT_NAME_UNIT", history_characteristic:"M-1", price_unit:"шт"}, decision:"REVIEW"},
-  historyDecisionCandidates:[{...eligible, offer:{...candidate.offer, provider:"one_c_history", source_item_id:"item-1", retrieval_classification:"MANUAL_HISTORY_SEARCH", history_characteristic:"M-1", price_unit:"шт"}, manual_variant_id:"v1", match:{decision:"REVIEW"}}],
+  review_candidate:{offer:{...candidate.offer, provider:"one_c_history", source_item_id:"item-1", retrieval_classification:"EXACT_NAME_UNIT", history_characteristic:"M-1", price_unit:"шт"}, price_provenance:sharedProvenance, decision:"REVIEW"},
+  historyDecisionCandidates:[{...eligible, offer:{...candidate.offer, provider:"one_c_history", source_item_id:"item-1", retrieval_classification:"MANUAL_HISTORY_SEARCH", history_characteristic:"M-1", price_unit:"шт"}, price_provenance:sharedProvenance, manual_variant_id:"v1", match:{decision:"REVIEW"}}],
 };
-if (context.reviewCandidates(exactDuplicate).length !== 1) throw new Error("The same displayed historical record must not be rendered twice");
-const differentVariant = {...exactDuplicate, historyDecisionCandidates:[{...exactDuplicate.historyDecisionCandidates[0], offer:{...exactDuplicate.historyDecisionCandidates[0].offer, history_characteristic:"M-2"}, manual_variant_id:"v2"}]};
-if (context.reviewCandidates(differentVariant).length !== 2) throw new Error("A genuinely different historical variant must remain visible");
+if (context.reviewCandidates(exactDuplicate).length !== 1) throw new Error("The same displayed historical event must not be rendered twice");
+const differentEvent = {...exactDuplicate, historyDecisionCandidates:[{...exactDuplicate.historyDecisionCandidates[0], price_provenance:{...sharedProvenance, selected_event_id:"event-2"}, offer:{...exactDuplicate.historyDecisionCandidates[0].offer, price:"200"}}]};
+if (context.reviewCandidates(differentEvent).length !== 2) throw new Error("Different historical events with the same characteristics must remain visible");
+const differentItem = {...exactDuplicate, historyDecisionCandidates:[{...exactDuplicate.historyDecisionCandidates[0], price_provenance:{...sharedProvenance, history_item_id:"item-2", selected_event_id:"event-3"}}]};
+if (context.reviewCandidates(differentItem).length !== 2) throw new Error("Different historical items with the same characteristics must remain visible");
+const supplierOffers = {route:{final_source_kind:"history_review"}, match_results:[
+  {offer:{...candidate.offer, provider:"etm_ipro", offer_id:"etm:1", source_item_id:"etm:1", title:"Одинаковый товар", article:"A", manufacturer:"M", history_characteristic:"C", price_unit:"шт"}, decision:"REVIEW"},
+  {offer:{...candidate.offer, provider:"lemana_b2b", offer_id:"lemana:1", source_item_id:"lemana:1", title:"Одинаковый товар", article:"A", manufacturer:"M", history_characteristic:"C", price_unit:"шт"}, decision:"REVIEW"},
+]};
+if (context.reviewCandidates(supplierOffers).length !== 2) throw new Error("Same products from different suppliers must not be hidden");
 const rejected = {route:{final_source_kind:"history_review"},offers:[normalizedChoices[0].offer],match_results:[{offer:normalizedChoices[0].offer,decision:"REJECT"}],review_candidate:{offer:normalizedChoices[0].offer,decision:"REJECT"}};
 if (context.reviewCandidates(rejected).length !== 0) throw new Error("A rejected history match must not be synthesized as a REVIEW card");
 const fuzzyPresentation = context.historyPresentation([{offer:fuzzyOffer,decision:"REVIEW"}], {final_source_kind:"history_review"});

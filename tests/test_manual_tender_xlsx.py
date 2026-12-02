@@ -5299,6 +5299,7 @@ def test_tender_price_export_job_persists_owner_bound_verified_artifact(tender_a
     output.write_bytes(downloaded.content)
     workbook = load_workbook(output, data_only=False, read_only=False)
     sheet = workbook[TEMPLATE_SHEET]
+    assert workbook.calculation.fullCalcOnLoad is True
     assert sheet["H1"].value == "Цена за единицу"
     assert sheet["I1"].value == "Общая стоимость"
     assert Decimal(str(sheet["H2"].value)) == Decimal("1234.560000")
@@ -5719,6 +5720,22 @@ def _direct_tender_price_decision(
         source, canonical, run,
         include_historical_prices=include_historical_prices,
     )
+
+
+def test_excel_quantity_expression_normalizes_text_decimal_comma():
+    from types import SimpleNamespace
+    from averon_import.services.manual_tenders.parser import _decimal_quantity
+    from averon_import.services.manual_tenders.price_export import _excel_quantity_expression
+
+    _raw, normalized, trusted = _decimal_quantity("3,5", "s")
+    assert normalized == "3.5" and trusted is True
+    numeric = SimpleNamespace(data_type="n", value=3.5)
+    assert _excel_quantity_expression(numeric, "D2") == "D2"
+    text_comma = SimpleNamespace(data_type="s", value="3,5")
+    expression = _excel_quantity_expression(text_comma, "D2")
+    assert expression == 'NUMBERVALUE(SUBSTITUTE(SUBSTITUTE(D2,",",".")," ",""),".",",")'
+    formula = SimpleNamespace(data_type="f", value="=1+2")
+    assert _excel_quantity_expression(formula, "D2") == "D2"
 
 
 def test_excel_round_total_control_examples():
