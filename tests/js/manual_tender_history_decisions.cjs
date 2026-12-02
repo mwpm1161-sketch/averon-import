@@ -133,11 +133,11 @@ const durableOffer = {...candidate.offer, provider:"one_c_history", source_item_
 const durableEligible = {...eligible, candidate_offer_id:durableOffer.offer_id, offer:durableOffer};
 const blockedDurable = context.renderAction({...item, historyDecisionCandidates:[{...durableEligible, confirmable:false, reason_code:"HISTORY_CANDIDATE_SOURCE_CONFLICT"}]}, {offer:durableOffer, decision:"REVIEW"});
 if (blockedDurable.includes("Подтвердить эту запись")) throw new Error("Blocked durable candidate must not expose identity confirmation");
-if (!blockedDurable.includes("history-direct-choice-details") || !blockedDurable.includes("history-direct-select") || !blockedDurable.includes("Применить как альтернативную историческую закупку")) throw new Error("Blocked durable candidate must still expose conscious alternative selection");
+if (!blockedDurable.includes("history-direct-select") || !blockedDurable.includes("Я ознакомился с выбранной позицией") || !blockedDurable.includes("Можно применить как альтернативу")) throw new Error("Blocked durable candidate must still expose conscious alternative selection");
 const confirmableDurable = context.renderAction({...item, historyDecisionCandidates:[durableEligible]}, {offer:durableOffer, decision:"REVIEW"});
 if (!confirmableDurable.includes("Подтвердить эту запись") || !confirmableDurable.includes("history-direct-choice-details")) throw new Error("Confirmable durable candidate must keep identity confirmation and expose alternative selection");
 const matchingDurable = context.renderAction({...item, historyDecisionCandidates:[durableEligible]}, {offer:durableOffer, decision:"LIKELY_MATCH"});
-if (matchingDurable.includes("Проверьте отличия")) throw new Error("Matching article, manufacturer and characteristic must not warn");
+if (matchingDurable.includes("Существенные отличия")) throw new Error("Matching article, manufacturer and characteristic must not warn");
 const differentOffer = {...durableOffer, article:"A-2", manufacturer:"Maker B", history_characteristic:"M-2"};
 const differentDurable = {...durableEligible, candidate_offer_id:differentOffer.offer_id, offer:differentOffer, confirmable:false, reason_code:"HISTORY_CANDIDATE_SOURCE_CONFLICT"};
 const differentMarkup = context.renderAction({...item, historyDecisionCandidates:[differentDurable]}, {offer:differentOffer, decision:"REVIEW"});
@@ -145,7 +145,7 @@ for (const label of ["Существенные отличия", "артикул"
   if (!differentMarkup.includes(label)) throw new Error(`Direct comparison is missing ${label}`);
 }
 const blockedFuzzy = context.renderAction({...item, historyDecisionCandidates:[{...fuzzyEligible, confirmable_for_explicit_fuzzy:false, reason_code:"HISTORY_CANDIDATE_SOURCE_CONFLICT"}]}, {offer:fuzzyOffer, decision:"REVIEW"});
-if (!blockedFuzzy.includes("history-direct-choice-details") || !blockedFuzzy.includes("history-direct-select")) throw new Error("Blocked fuzzy candidate must still expose conscious alternative selection");
+if (!blockedFuzzy.includes("history-direct-select") || !blockedFuzzy.includes("Я ознакомился с выбранной позицией")) throw new Error("Blocked fuzzy candidate must still expose conscious alternative selection");
 item.historyDecisionCandidates = [eligible];
 const unprojectedFuzzyMarkup = context.renderAction(item, {offer:{...candidate.offer,provider:"one_c_history",source_item_id:"item-1",offer_id:"fuzzy",history_retrieval_classification:"FUZZY"},decision:"REVIEW"});
 if (!unprojectedFuzzyMarkup.includes("history-direct-select") || !unprojectedFuzzyMarkup.includes("Я ознакомился с выбранной позицией")) throw new Error("A displayed historical record without durable state must offer a direct explicit selection");
@@ -172,6 +172,14 @@ const ambiguousMany = context.historyPresentation(normalizedChoices, null);
 if (ambiguousMany.title !== "Несколько совпадений после нормализации — требуется выбор" || !ambiguousMany.explanation.includes("Проверьте характеристики и выберите нужную запись")) throw new Error("Multiple normalized history candidates need explicit choice wording");
 const ambiguousReason = context.historyPresentation([normalizedChoices[0]], {history_reason_code:"ambiguous_normalized_name_identity"});
 if (ambiguousReason.title !== "Несколько совпадений после нормализации — требуется выбор") throw new Error("Normalized ambiguity reason must use explicit choice wording");
+const exactDuplicate = {
+  route:{final_source_kind:"history_review"},
+  review_candidate:{offer:{...candidate.offer, provider:"one_c_history", source_item_id:"item-1", retrieval_classification:"EXACT_NAME_UNIT", history_characteristic:"M-1", price_unit:"шт"}, decision:"REVIEW"},
+  historyDecisionCandidates:[{...eligible, offer:{...candidate.offer, provider:"one_c_history", source_item_id:"item-1", retrieval_classification:"MANUAL_HISTORY_SEARCH", history_characteristic:"M-1", price_unit:"шт"}, manual_variant_id:"v1", match:{decision:"REVIEW"}}],
+};
+if (context.reviewCandidates(exactDuplicate).length !== 1) throw new Error("The same displayed historical record must not be rendered twice");
+const differentVariant = {...exactDuplicate, historyDecisionCandidates:[{...exactDuplicate.historyDecisionCandidates[0], offer:{...exactDuplicate.historyDecisionCandidates[0].offer, history_characteristic:"M-2"}, manual_variant_id:"v2"}]};
+if (context.reviewCandidates(differentVariant).length !== 2) throw new Error("A genuinely different historical variant must remain visible");
 const rejected = {route:{final_source_kind:"history_review"},offers:[normalizedChoices[0].offer],match_results:[{offer:normalizedChoices[0].offer,decision:"REJECT"}],review_candidate:{offer:normalizedChoices[0].offer,decision:"REJECT"}};
 if (context.reviewCandidates(rejected).length !== 0) throw new Error("A rejected history match must not be synthesized as a REVIEW card");
 const fuzzyPresentation = context.historyPresentation([{offer:fuzzyOffer,decision:"REVIEW"}], {final_source_kind:"history_review"});
@@ -207,7 +215,7 @@ async function runUiLifecycle() {
   await compare.handlers.click();
   if (postCount !== 1) throw new Error("Opening fuzzy comparison must not POST a confirmation");
   markup = context.renderAction(item, {offer:fuzzyOffer,decision:"REVIEW"});
-  for (const label of ["Исходная позиция", "История 1С", "M-1", "M-1", "234.50", "2025-04-16", "Склад fuzzy-кандидата… (значение сокращено)", "Название отличается и совпадение не подтверждено автоматически.", "Подтвердите только если это действительно одна и та же позиция.", "Я подтверждаю, что это одна и та же позиция"]) {
+  for (const label of ["Исходная позиция", "История 1С", "M-1", "M-1", "234,50 ₽ / шт.", "2025-04-16", "Склад fuzzy-кандидата… (значение сокращено)", "Название отличается; автоматическое совпадение не подтверждено.", "Подтвердите применение цены после проверки характеристик.", "Я ознакомился с выбранной позицией"]) {
     if (!markup.includes(label)) throw new Error(`Fuzzy compare view is missing ${label}`);
   }
   const cancel = makeNode(["history-fuzzy-cancel"], {rowId:sourceRowId,offerId:fuzzyOffer.offer_id});

@@ -1992,6 +1992,19 @@ class TenderXlsxPriceExporter:
             sheet = workbook[target_sheet]
             edge = int(workspace["logical_right_edge"])
             _split_target_column_dimensions(sheet, {edge + 1, edge + 2})
+            mapping = workspace.get("mapping") if isinstance(workspace.get("mapping"), dict) else {}
+            def mapped_column(name: str) -> int:
+                try:
+                    value = int(mapping.get(name) or 0)
+                except (TypeError, ValueError):
+                    return 0
+                return value if 1 <= value <= 256 else 0
+            unit_column = mapped_column("unit")
+            quantity_column = mapped_column("quantity")
+            if unit_column in {price_column, total_column}:
+                unit_column = 0
+            if quantity_column in {price_column, total_column}:
+                quantity_column = 0
             row_by_id = {str(row.get("source_row_id") or ""): row for row in workspace["rows"] if isinstance(row, dict)}
             header_row = int(workspace["header_row"])
             style_source_header = sheet.cell(header_row, edge)
@@ -2001,8 +2014,8 @@ class TenderXlsxPriceExporter:
             _copy_style(style_source_header, total_header)
             price_header.value = "Цена за единицу"
             total_header.value = "Общая стоимость"
-            price_header.number_format = "0.000000"
-            total_header.number_format = "0.00"
+            price_header.number_format = "0.######"
+            total_header.number_format = "0"
             allowed_cells = {price_header.coordinate, total_header.coordinate}
             target_comment_cells: set[str] = set()
             historical_count = 0
@@ -2022,10 +2035,26 @@ class TenderXlsxPriceExporter:
                 _copy_style(source_style, price_cell)
                 _copy_style(source_style, total_cell)
                 price_cell.value = decision.source_unit_price
-                total_cell.value = decision.total_price
-                price_cell.number_format = "0.000000"
-                total_cell.number_format = "0.00"
+                if quantity_column:
+                    quantity_reference = f"{get_column_letter(quantity_column)}{row_index}"
+                    price_reference = f"{get_column_letter(price_column)}{row_index}"
+                    total_cell.value = f"=ROUND({quantity_reference}*{price_reference},0)"
+                else:
+                    total_cell.value = decision.total_price
+                price_cell.number_format = "0.######"
+                total_cell.number_format = "0"
                 allowed_cells.update((price_cell.coordinate, total_cell.coordinate))
+                source_unit_override = (decision.audit_summary or {}).get("source_unit_override")
+                if (
+                    unit_column
+                    and isinstance(source_unit_override, str)
+                    and source_unit_override.strip()
+                    and not str(source.get("raw_unit") or "").strip()
+                ):
+                    unit_cell = sheet.cell(row_index, unit_column)
+                    if is_semantically_empty_cell(unit_cell):
+                        unit_cell.value = source_unit_override.strip()
+                        allowed_cells.add(unit_cell.coordinate)
                 if decision.historical:
                     historical_count += 1
                     human_confirmed_history_count += int(decision.human_confirmed)

@@ -507,6 +507,8 @@ button { cursor: pointer; }
 .history-tech-details p { margin:6px 0 0; line-height:1.45; }
 .history-export-badge { margin-top:4px; }
 .history-applied-state { border-color:#bbf7d0; background:#f0fdf4; }
+.history-direct-choice-embedded { display:grid; gap:10px; padding:10px 0 0; }
+.history-direct-choice-embedded .history-tech-details { margin-top:2px; }
 @media (max-width:640px) {
   .history-compare-compact { grid-template-columns:1fr; }
   .history-price-large { font-size:22px; }

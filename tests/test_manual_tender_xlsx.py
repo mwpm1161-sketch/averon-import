@@ -1973,7 +1973,8 @@ def test_provider_only_real_unrouted_sourcing_shape_is_exportable_through_api(te
         workbook = load_workbook(file_path, data_only=False)
         sheet = workbook[TEMPLATE_SHEET]
         assert Decimal(str(sheet["H2"].value)) == Decimal("125.500000")
-        assert Decimal(str(sheet["I2"].value)) == Decimal("251.00")
+        assert sheet["I2"].value == "=ROUND(D2*H2,0)"
+        assert sheet["I2"].number_format == "0"
         workbook.close()
     finally:
         release()
@@ -2047,7 +2048,7 @@ def test_mixed_history_export_can_exclude_history_and_continue_with_provider(ten
         sheet = workbook[TEMPLATE_SHEET]
         assert sheet["H2"].value is None and sheet["I2"].value is None
         assert isinstance(sheet["H3"].value, (int, float, Decimal))
-        assert isinstance(sheet["I3"].value, (int, float, Decimal))
+        assert sheet["I3"].value == "=ROUND(D3*H3,0)"
         workbook.close()
     finally:
         release()
@@ -2066,9 +2067,9 @@ def test_mixed_history_export_can_exclude_history_and_continue_with_provider(ten
         workbook = load_workbook(included_path, data_only=False)
         sheet = workbook[TEMPLATE_SHEET]
         assert isinstance(sheet["H2"].value, (int, float, Decimal))
-        assert isinstance(sheet["I2"].value, (int, float, Decimal))
+        assert sheet["I2"].value == "=ROUND(D2*H2,0)"
         assert isinstance(sheet["H3"].value, (int, float, Decimal))
-        assert isinstance(sheet["I3"].value, (int, float, Decimal))
+        assert sheet["I3"].value == "=ROUND(D3*H3,0)"
         assert sheet["H2"].comment and "2025-01-24" in sheet["H2"].comment.text
         assert sheet["I2"].comment and "2025-01-24" in sheet["I2"].comment.text
         workbook.close()
@@ -3989,7 +3990,10 @@ def test_d4c_manual_selection_end_to_end_uses_only_commercially_usable_price(ten
         export_path = next((workspace_path / "exports").glob("*.xlsx"))
         workbook = load_workbook(export_path)
         try:
+            assert workbook[TEMPLATE_SHEET]["C2"].value == "кг"
             assert workbook[TEMPLATE_SHEET]["H2"].value == 123.45
+            assert workbook[TEMPLATE_SHEET]["I2"].value == "=ROUND(D2*H2,0)"
+            assert workbook[TEMPLATE_SHEET]["I2"].number_format == "0"
             assert "Цена исторической закупки применена пользователем после сравнения характеристик." in workbook[TEMPLATE_SHEET]["H2"].comment.text
         finally:
             workbook.close()
@@ -4289,7 +4293,11 @@ def test_d4c_missing_source_unit_override_controls_export(tender_api, tmp_path, 
         export_path = next((workspace_path / "exports").glob("*.xlsx"))
         workbook = load_workbook(export_path)
         try:
+            assert workbook[TEMPLATE_SHEET]["C2"].value == "шт"
             assert workbook[TEMPLATE_SHEET]["H2"].value == 126.96
+            assert workbook[TEMPLATE_SHEET]["I2"].value == "=ROUND(D2*H2,0)"
+            assert workbook[TEMPLATE_SHEET]["I2"].number_format == "0"
+            assert workbook[TEMPLATE_SHEET]["H2"].number_format == "0.######"
         finally:
             workbook.close()
     else:
@@ -5294,8 +5302,9 @@ def test_tender_price_export_job_persists_owner_bound_verified_artifact(tender_a
     assert sheet["H1"].value == "Цена за единицу"
     assert sheet["I1"].value == "Общая стоимость"
     assert Decimal(str(sheet["H2"].value)) == Decimal("1234.560000")
-    assert Decimal(str(sheet["I2"].value)) == Decimal("2469.12")
-    assert sheet["H2"].data_type != "f" and sheet["I2"].data_type != "f"
+    assert sheet["I2"].value == "=ROUND(D2*H2,0)"
+    assert sheet["I2"].number_format == "0"
+    assert sheet["H2"].data_type != "f" and sheet["I2"].data_type == "f"
     assert len(sheet.tables) == 1 and next(iter(sheet.tables.values())).ref == "A1:G501"
     workbook.close()
     assert (path / "exports" / f"{record['export_id']}.json").is_file()
@@ -5712,6 +5721,19 @@ def _direct_tender_price_decision(
     )
 
 
+def test_excel_round_total_control_examples():
+    from decimal import ROUND_HALF_UP
+
+    cases = [
+        (Decimal("126.96"), Decimal("10"), Decimal("1270")),
+        (Decimal("126.96"), Decimal("2"), Decimal("254")),
+        (Decimal("5.029333"), Decimal("3"), Decimal("15")),
+        (Decimal("7450"), Decimal("5"), Decimal("37250")),
+    ]
+    for price, quantity, expected in cases:
+        assert (price * quantity).quantize(Decimal("1"), rounding=ROUND_HALF_UP) == expected
+
+
 def test_price_export_provider_and_match_authority_is_fail_closed():
     for decision in ("MATCH", "LIKELY_MATCH"):
         accepted = _direct_tender_price_decision(match_decision=decision)
@@ -5964,7 +5986,7 @@ def test_historical_price_export_with_consent_is_visibly_marked(tender_api, tmp_
         workbook = load_workbook(file_path, data_only=False)
         sheet = workbook[TEMPLATE_SHEET]
         assert isinstance(sheet["H2"].value, (int, float, Decimal))
-        assert isinstance(sheet["I2"].value, (int, float, Decimal))
+        assert sheet["I2"].value == "=ROUND(D2*H2,0)"
         assert sheet["H2"].comment and "2025-01-24" in sheet["H2"].comment.text
         assert len(sheet["H2"].comment.text) > 75
         assert sheet["I2"].comment and "2025-01-24" in sheet["I2"].comment.text
@@ -6401,7 +6423,8 @@ def _assert_source_owned_tables_preserved(source_path, output_path, parsed, deci
         assert sheet["I1"].value == "Общая стоимость"
         for decision in decisions:
             assert Decimal(str(sheet[f"H{decision.excel_row}"].value)) == decision.source_unit_price
-            assert Decimal(str(sheet[f"I{decision.excel_row}"].value)) == decision.total_price
+            assert sheet[f"I{decision.excel_row}"].value == f"=ROUND(D{decision.excel_row}*H{decision.excel_row},0)"
+            assert sheet[f"I{decision.excel_row}"].number_format == "0"
     finally:
         workbook.close()
 

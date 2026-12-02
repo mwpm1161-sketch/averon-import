@@ -196,6 +196,11 @@ vm.runInNewContext([
     "the checked state has a visible label treatment");
   assert.match(css, /@media \(max-width:640px\)[\s\S]*?\.history-compare-compact\s*\{[^}]*grid-template-columns:1fr/s,
     "narrow viewport stacks the historical comparison");
+  const detailsStart = app.indexOf("function renderProjectItemDetails(");
+  const detailsEnd = app.indexOf("function renderManualHistorySearch", detailsStart);
+  const detailsBlock = app.slice(detailsStart, detailsEnd);
+  assert(detailsBlock.includes("const action = renderHumanHistoryDecisionAction(item, candidate"), "interactive history comparison uses the new card renderer");
+  assert(detailsBlock.includes("action || renderHistoricalOfferCard"), "legacy renderer is only a fallback when the new card is unavailable");
   assert.match(css, /\.manual-history-assertion-label input\[type="checkbox"\]:focus-visible/,
     "keyboard focus remains visible on the checkbox");
   assert.match(markup, /manual-history-confirm[^>]*disabled/);
