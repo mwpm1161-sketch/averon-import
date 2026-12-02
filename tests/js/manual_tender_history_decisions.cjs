@@ -29,6 +29,9 @@ const item = {intent:{source_row_id:sourceRowId,normalized_name:"Исходно�
 const fuzzyOffer = {offer_id:"one_c_history:fuzzy-1",provider:"one_c_history",source_item_id:"fuzzy-1",title:"Похожее историческое изделие",price:"234.50",currency:"RUB",price_unit:"шт",article:"A-1",manufacturer:"Maker",history_characteristic:"M-1",retrieved_at:"2026-10-01T00:00:00Z",history_retrieval_classification:"FUZZY",data_provenance:{purchase_date:"2025-04-16",counterparty:"Поставщик",warehouse:"Склад fuzzy-кандидата",warehouse_truncated:true}};
 const fuzzyEligible = {candidate_offer_id:fuzzyOffer.offer_id,offer:{...fuzzyOffer,retrieval_classification:"FUZZY"},price_provenance:{purchase_date:"2025-04-16",warehouse:"Склад fuzzy-кандидата",warehouse_truncated:true},match:{decision:"REVIEW",offer_id:fuzzyOffer.offer_id,conflicting_attributes:[],missing_attributes:["name"]},confirmable:false,confirmable_for_explicit_fuzzy:true,confirmation_basis:"FUZZY_MANUAL_CONFIRMATION",retrieval_rank:1,fuzzy_evidence_fingerprint:"g".repeat(64)};
 const escaped = value => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+const directOffer = {...candidate.offer, provider:"one_c_history", source_item_id:"item-1", title:"Плющ искусственный", article:"A-1", manufacturer:"Maker", history_characteristic:"M-1"};
+const directEligible = {...eligible, candidate_offer_id:directOffer.offer_id, offer:directOffer};
+const postBodies = [];
 const makeNode = (classes, dataset={}) => {
   const node = {dataset, disabled:false, checked:false, handlers:{},
     classList:{contains:name=>classes.includes(name)},
@@ -73,6 +76,18 @@ const context = {
     if ((options.method || "GET") === "POST") {
       postCount += 1;
       const body = JSON.parse(options.body);
+      postBodies.push(body);
+      if (body.confirmation_mode === "EXPLICIT_MANUAL_HISTORY_SEARCH") {
+        if (body.explicit_identity_assertion !== true || !body.manual_history_ref) throw new Error("Direct manual choice must carry an explicit assertion and identity reference");
+        if (body.manual_history_ref.title !== directOffer.title || body.manual_history_ref.article !== directOffer.article || body.manual_history_ref.manufacturer !== directOffer.manufacturer || body.manual_history_ref.characteristic !== directOffer.history_characteristic) throw new Error("Direct manual choice did not bind the displayed historical identity");
+        if ("price" in body.manual_history_ref || "price" in body) throw new Error("Direct manual choice must not send a client price");
+        const effective = {decision_id:"1".repeat(32),candidate_offer_id:directOffer.offer_id,confirmation_basis:"MANUAL_SEARCH_CONFIRMATION",selection_kind:"CONSCIOUS_ALTERNATIVE_HISTORY_PURCHASE",commercial_usable:true,warehouse_evidence:{warehouse:"Склад direct",truncated:false}};
+        return {
+          decision_revision:4,decision_digest:"1".repeat(64),effective:{[sourceRowId]:effective},
+          rows:[{source_row_id:sourceRowId,candidates:[{...directEligible,decision:{decision_id:effective.decision_id}}],effective_decision:effective}],
+          events:[],
+        };
+      }
       if (body.confirmation_mode === "EXPLICIT_FUZZY_IDENTITY") {
         if (body.explicit_identity_assertion !== true || body.candidate_offer_id !== fuzzyOffer.offer_id) throw new Error("Fuzzy confirmation did not bind the asserted candidate");
         if (staleFuzzy) {
@@ -111,6 +126,24 @@ const normalized = context.renderAction(item, {offer:candidate.offer,decision:"R
 if (!normalized.includes("Подтвердить эту запись") || !normalized.includes("Подтвердить и далее")) throw new Error("Server-approved normalized candidate should expose both ordinary confirmation actions");
 item.historyDecisionCandidates = [{...eligible,confirmable:false,reason_code:"HISTORY_CANDIDATE_SOURCE_CONFLICT"}];
 if (context.renderAction(item, {offer:candidate.offer,decision:"REVIEW"}).includes("Подтвердить эту запись")) throw new Error("Non-confirmable normalized candidate must not expose confirmation");
+item.historyDecisionCandidates = [eligible];
+const durableOffer = {...candidate.offer, provider:"one_c_history", source_item_id:"item-1", article:"A-1", manufacturer:"Maker", history_characteristic:"M-1"};
+const durableEligible = {...eligible, candidate_offer_id:durableOffer.offer_id, offer:durableOffer};
+const blockedDurable = context.renderAction({...item, historyDecisionCandidates:[{...durableEligible, confirmable:false, reason_code:"HISTORY_CANDIDATE_SOURCE_CONFLICT"}]}, {offer:durableOffer, decision:"REVIEW"});
+if (blockedDurable.includes("Подтвердить эту запись")) throw new Error("Blocked durable candidate must not expose identity confirmation");
+if (!blockedDurable.includes("history-direct-choice-details") || !blockedDurable.includes("history-direct-select") || !blockedDurable.includes("Применить как альтернативную историческую закупку")) throw new Error("Blocked durable candidate must still expose conscious alternative selection");
+const confirmableDurable = context.renderAction({...item, historyDecisionCandidates:[durableEligible]}, {offer:durableOffer, decision:"REVIEW"});
+if (!confirmableDurable.includes("Подтвердить эту запись") || !confirmableDurable.includes("history-direct-choice-details")) throw new Error("Confirmable durable candidate must keep identity confirmation and expose alternative selection");
+const matchingDurable = context.renderAction({...item, historyDecisionCandidates:[durableEligible]}, {offer:durableOffer, decision:"LIKELY_MATCH"});
+if (matchingDurable.includes("Проверьте отличия")) throw new Error("Matching article, manufacturer and characteristic must not warn");
+const differentOffer = {...durableOffer, article:"A-2", manufacturer:"Maker B", history_characteristic:"M-2"};
+const differentDurable = {...durableEligible, candidate_offer_id:differentOffer.offer_id, offer:differentOffer, confirmable:false, reason_code:"HISTORY_CANDIDATE_SOURCE_CONFLICT"};
+const differentMarkup = context.renderAction({...item, historyDecisionCandidates:[differentDurable]}, {offer:differentOffer, decision:"REVIEW"});
+for (const label of ["артикул отличается", "производитель отличается", "характеристика/модель отличается"]) {
+  if (!differentMarkup.includes(label)) throw new Error(`Direct comparison is missing ${label}`);
+}
+const blockedFuzzy = context.renderAction({...item, historyDecisionCandidates:[{...fuzzyEligible, confirmable_for_explicit_fuzzy:false, reason_code:"HISTORY_CANDIDATE_SOURCE_CONFLICT"}]}, {offer:fuzzyOffer, decision:"REVIEW"});
+if (!blockedFuzzy.includes("history-direct-choice-details") || !blockedFuzzy.includes("history-direct-select")) throw new Error("Blocked fuzzy candidate must still expose conscious alternative selection");
 item.historyDecisionCandidates = [eligible];
 const unprojectedFuzzyMarkup = context.renderAction(item, {offer:{...candidate.offer,provider:"one_c_history",source_item_id:"item-1",offer_id:"fuzzy",history_retrieval_classification:"FUZZY"},decision:"REVIEW"});
 if (!unprojectedFuzzyMarkup.includes("history-direct-select") || !unprojectedFuzzyMarkup.includes("Применяю цену")) throw new Error("A displayed historical record without durable state must offer a direct explicit selection");
@@ -222,7 +255,27 @@ async function runUiLifecycle() {
   staleFuzzy = true;
   await staleConfirm.handlers.click();
   if (context.state.sourcing.reviewDetailNavigation.sourceRowId !== sourceRowId || item.historyEffectiveDecision !== null) throw new Error("A stale fuzzy decision must refresh but remain on the current source row");
-  process.stdout.write("PASS: strong confirmation unchanged; fuzzy compare/assertion/two-step, no first-click POST, cancel, next-after-success, revoke, stale refresh, ambiguity wording, REJECT exclusion, no polling/storage\n");
+
+  item.historyEffectiveDecision = null;
+  item.historyDecisionCandidates = [{...directEligible, confirmable:false, reason_code:"HISTORY_CANDIDATE_SOURCE_CONFLICT"}];
+  context.state.sourcing.reviewDetailNavigation = {sourceRowId,requestPending:false,showCompletion:false,showEarlierActionableHint:false};
+  const directAssertion = makeNode(["history-direct-assertion"], {offerId:directOffer.offer_id});
+  const directSelect = makeNode(["history-direct-select"], {rowId:sourceRowId,offerId:directOffer.offer_id,historyItemId:"item-1",title:directOffer.title,article:directOffer.article,manufacturer:directOffer.manufacturer,characteristic:directOffer.history_characteristic});
+  directSelect.disabled = true;
+  nodePool = [directAssertion,directSelect];
+  context.bind(result,item);
+  const beforeDirect = postCount;
+  await directSelect.handlers.click();
+  if (postCount !== beforeDirect) throw new Error("Conscious alternative selection must not POST before the assertion checkbox");
+  directAssertion.checked = true;
+  directAssertion.handlers.change();
+  if (directSelect.disabled) throw new Error("Checking the direct-selection assertion must enable the apply button");
+  await directSelect.handlers.click();
+  if (postCount !== beforeDirect + 1) throw new Error("Conscious alternative selection must POST exactly once");
+  const directBody = postBodies.at(-1);
+  if (directBody.confirmation_mode !== "EXPLICIT_MANUAL_HISTORY_SEARCH" || directBody.manual_history_ref.title !== directOffer.title || directBody.manual_history_ref.article !== directOffer.article) throw new Error("Conscious alternative selection must bind the displayed historical record");
+  if (item.historyEffectiveDecision?.confirmation_basis !== "MANUAL_SEARCH_CONFIRMATION" || item.historyEffectiveDecision?.selection_kind !== "CONSCIOUS_ALTERNATIVE_HISTORY_PURCHASE") throw new Error("Conscious alternative selection must persist the manual-search authority");
+  process.stdout.write("PASS: strong confirmation unchanged; fuzzy compare/assertion/two-step, no first-click POST, cancel, next-after-success, revoke, stale refresh, ambiguity wording, REJECT exclusion, direct alternative selection, no polling/storage\n");
 }
 
 runUiLifecycle().catch(error => { process.stderr.write(`${error.stack || error}\n`); process.exitCode = 1; });

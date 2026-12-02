@@ -5462,7 +5462,7 @@ function renderManualHistorySearch(item) {
             </div>
             ${(() => {
               const differences = [];
-              const norm = (raw) => String(raw || "").trim().casefold();
+              const norm = (raw) => String(raw || "").trim().toLowerCase();
               if (item.intent?.article && result.article && norm(item.intent.article) !== norm(result.article)) differences.push("артикул отличается");
               if (item.intent?.manufacturer && result.manufacturer && norm(item.intent.manufacturer) !== norm(result.manufacturer)) differences.push("производитель отличается");
               if (item.intent?.model && result.characteristic && norm(item.intent.model) !== norm(result.characteristic)) differences.push("характеристика/модель отличается");
@@ -5592,6 +5592,44 @@ function bindProjectReviewNavigation(result, sourceRowId) {
   }
 }
 
+function renderDirectHistoryChoice(item, offer, candidate, {open = false, commercialReason = null} = {}) {
+  if (offer.provider !== "one_c_history" || !offer.source_item_id) return "";
+  const characteristic = offer.history_characteristic || offer.attributes?.characteristic || "";
+  const norm = (raw) => String(raw || "").trim().toLowerCase();
+  const decision = candidate?.decision || "";
+  const conflicts = (candidate?.match?.conflicting_attributes || candidate?.conflicting_attributes || []);
+  const differences = [];
+  if (decision === "REJECT") differences.push("автоматическая оценка считает запись неподходящей");
+  else if (decision === "REVIEW" || decision === "ALTERNATIVE") differences.push(`автоматическая оценка: ${decision === "REVIEW" ? "требуется проверка" : "альтернатива"}`);
+  if (conflicts.length) differences.push(`отличаются признаки: ${conflicts.join(", ")}`);
+  if (offer.article && item.intent?.article && norm(offer.article) !== norm(item.intent.article)) {
+    differences.push("артикул отличается от исходной позиции");
+  }
+  if (offer.manufacturer && item.intent?.manufacturer && norm(offer.manufacturer) !== norm(item.intent.manufacturer)) {
+    differences.push("производитель отличается от исходной позиции");
+  }
+  if (characteristic && item.intent?.model && norm(characteristic) !== norm(item.intent.model)) {
+    differences.push("характеристика/модель отличается от исходной позиции");
+  }
+  const value = (raw) => escapeHtml(raw === null || raw === undefined || String(raw).trim() === "" ? "Не указано" : String(raw));
+  const financialWarning = commercialReason
+    ? `<p class="history-fuzzy-warning" role="status">Цена не будет использована в расчётах: ${escapeHtml(manualHistoryCommercialReason(commercialReason))}</p>`
+    : "";
+  const section = `<section class="history-direct-choice" aria-label="Выбор исторической записи">
+      <div class="history-fuzzy-comparison">
+        <section><h4>Исходная позиция</h4><p>${value(item.intent?.normalized_name || item.intent?.source_text)}</p><small>${value(item.intent?.article)} · ${value(item.intent?.manufacturer)} · ${value(item.intent?.model)} · ${value(item.intent?.unit)}</small></section>
+        <section><h4>История 1С</h4><p>${value(offer.title)}</p><small>${value(offer.article)} · ${value(offer.manufacturer)} · ${value(characteristic)} · ${value(offer.price_unit)}</small></section>
+      </div>
+      ${differences.length ? `<p class="history-fuzzy-warning" role="status">Проверьте отличия: ${escapeHtml(differences.join("; "))}.</p>` : ""}
+      ${financialWarning}
+      <p class="history-fuzzy-warning">Выбранная историческая цена будет использована в расчёте, если она прошла финансовую проверку.</p>
+      <label class="manual-history-assertion-label"><input type="checkbox" class="history-direct-assertion" data-offer-id="${escapeHtml(offer.offer_id || "")}"> Применяю цену этой исторической закупки после сравнения характеристик</label>
+      <div class="history-confirmation-actions"><button type="button" class="button primary history-direct-select" data-row-id="${escapeHtml(item.intent?.source_row_id || "")}" data-offer-id="${escapeHtml(offer.offer_id || "")}" data-history-item-id="${escapeHtml(offer.source_item_id || "")}" data-title="${escapeHtml(offer.title || "")}" data-article="${escapeHtml(offer.article || "")}" data-manufacturer="${escapeHtml(offer.manufacturer || "")}" data-characteristic="${escapeHtml(characteristic)}" disabled>Применить цену</button></div>
+    </section>`;
+  if (open) return section;
+  return `<details class="history-direct-choice-details"><summary>Применить как альтернативную историческую закупку</summary>${section}</details>`;
+}
+
 function renderHumanHistoryDecisionAction(item, candidate) {
   const offer = candidate?.offer || {};
   const manualOffer = offer.history_retrieval_classification === "MANUAL_HISTORY_SEARCH";
@@ -5599,29 +5637,7 @@ function renderHumanHistoryDecisionAction(item, candidate) {
     && (!manualOffer || entry.manual_variant_id === candidate.manual_variant_id));
   const fuzzy = offer.history_retrieval_classification === "FUZZY";
   if (!stateForCandidate) {
-    if (offer.provider !== "one_c_history" || !offer.source_item_id) return "";
-    const characteristic = offer.history_characteristic || offer.attributes?.characteristic || "";
-    const decision = candidate?.decision || "";
-    const conflicts = (candidate?.match?.conflicting_attributes || candidate?.conflicting_attributes || []);
-    const differences = [];
-    if (decision === "REJECT") differences.push("автоматическая оценка считает запись неподходящей");
-    else if (decision === "REVIEW" || decision === "ALTERNATIVE") differences.push(`автоматическая оценка: ${decision === "REVIEW" ? "требуется проверка" : "альтернатива"}`);
-    if (conflicts.length) differences.push(`отличаются признаки: ${conflicts.join(", ")}`);
-    if (offer.article && item.intent?.article
-      && String(offer.article).trim().casefold() !== String(item.intent.article).trim().casefold()) {
-      differences.push("артикул отличается от исходной позиции");
-    }
-    const value = (raw) => escapeHtml(raw === null || raw === undefined || String(raw).trim() === "" ? "Не указано" : String(raw));
-    return `<section class="history-direct-choice" aria-label="Выбор исторической записи">
-      <div class="history-fuzzy-comparison">
-        <section><h4>Исходная позиция</h4><p>${value(item.intent?.normalized_name || item.intent?.source_text)}</p><small>${value(item.intent?.article)} · ${value(item.intent?.unit)}</small></section>
-        <section><h4>История 1С</h4><p>${value(offer.title)}</p><small>${value(offer.article)} · ${value(offer.price_unit)}</small></section>
-      </div>
-      ${differences.length ? `<p class="history-fuzzy-warning" role="status">Проверьте отличия: ${escapeHtml(differences.join("; "))}.</p>` : ""}
-      <p class="history-fuzzy-warning">Выбранная историческая цена будет использована в расчёте, если она прошла финансовую проверку.</p>
-      <label class="manual-history-assertion-label"><input type="checkbox" class="history-direct-assertion" data-offer-id="${escapeHtml(offer.offer_id || "")}"> Применяю цену этой исторической закупки после сравнения характеристик</label>
-      <div class="history-confirmation-actions"><button type="button" class="button primary history-direct-select" data-row-id="${escapeHtml(item.intent?.source_row_id || "")}" data-offer-id="${escapeHtml(offer.offer_id || "")}" data-history-item-id="${escapeHtml(offer.source_item_id || "")}" data-title="${escapeHtml(offer.title || "")}" data-article="${escapeHtml(offer.article || "")}" data-manufacturer="${escapeHtml(offer.manufacturer || "")}" data-characteristic="${escapeHtml(characteristic)}" disabled>Применить цену</button></div>
-    </section>`;
+    return renderDirectHistoryChoice(item, offer, candidate, {open: true});
   }
   const effective = item.historyEffectiveDecision;
   const sourceRowId = item.intent?.source_row_id || "";
@@ -5636,7 +5652,8 @@ function renderHumanHistoryDecisionAction(item, candidate) {
   }
   if (fuzzy) {
     if (!stateForCandidate.confirmable_for_explicit_fuzzy) {
-      return `<p class="history-confirmation-blocked" role="status">${escapeHtml(stateForCandidate.reason_code === "HISTORY_CANDIDATE_SOURCE_CONFLICT" ? "Кандидат противоречит исходным данным и не может быть подтверждён." : "Кандидат не прошёл проверку и не может быть подтверждён.")}</p>`;
+      const blocked = `<p class="history-confirmation-blocked" role="status">${escapeHtml(stateForCandidate.reason_code === "HISTORY_CANDIDATE_SOURCE_CONFLICT" ? "Кандидат противоречит исходным данным и не может быть подтверждён как идентичный." : "Кандидат не прошёл проверку идентичности и не может быть подтверждён как идентичный.")}</p>`;
+      return blocked + renderDirectHistoryChoice(item, offer, candidate, {commercialReason: stateForCandidate.reason_code_commercial});
     }
     const pending = state.sourcing.fuzzyConfirmation;
     const selected = pending?.sourceRowId === sourceRowId && pending?.offerId === offer.offer_id;
@@ -5670,23 +5687,24 @@ function renderHumanHistoryDecisionAction(item, candidate) {
       <p class="history-fuzzy-warning">Подтвердите только если это действительно одна и та же позиция.</p>
       <label class="history-fuzzy-assertion-label"><input type="checkbox" class="history-fuzzy-assertion" data-offer-id="${escapeHtml(offer.offer_id || "")}"> Я подтверждаю, что это одна и та же позиция</label>
       <div class="history-confirmation-actions"><button type="button" class="button secondary history-fuzzy-cancel" ${identity}>Отмена</button><button type="button" class="button secondary history-fuzzy-confirm" ${identity} disabled>Подтвердить совпадение</button><button type="button" class="button primary history-fuzzy-confirm-and-next" ${identity} disabled>Подтвердить и далее</button></div>
-    </section>`;
+    </section>${renderDirectHistoryChoice(item, offer, candidate, {commercialReason: stateForCandidate.reason_code_commercial})}`;
   }
   if (!stateForCandidate.confirmable) {
     const explanations = {
-      HISTORY_CANDIDATE_SOURCE_CONFLICT: "Кандидат нельзя подтвердить из-за противоречия с исходными данными.",
+      HISTORY_CANDIDATE_SOURCE_CONFLICT: "Кандидат нельзя подтвердить как идентичный из-за противоречия с исходными данными.",
       HISTORY_CANDIDATE_UNIT_CONFLICT: "Единица измерения истории несовместима с исходной строкой.",
       HISTORY_CANDIDATE_PRICE_INVALID: "В записи нет проверенной положительной исторической цены.",
       HISTORY_CANDIDATE_CURRENCY_INVALID: "Валюта исторической цены не подтверждена как RUB.",
       HISTORY_CANDIDATE_DATE_INVALID: "Дата покупки отсутствует или не прошла проверку.",
     };
-    return `<p class="history-confirmation-blocked" role="status">${escapeHtml(explanations[stateForCandidate.reason_code] || "Кандидат не прошёл проверку и не может быть подтверждён.")}</p>`;
+    const blocked = `<p class="history-confirmation-blocked" role="status">${escapeHtml(explanations[stateForCandidate.reason_code] || "Кандидат не прошёл проверку и не может быть подтверждён как идентичный.")}</p>`;
+    return blocked + renderDirectHistoryChoice(item, offer, candidate, {commercialReason: stateForCandidate.reason_code_commercial});
   }
   const identity = `data-row-id="${escapeHtml(sourceRowId)}" data-offer-id="${escapeHtml(offer.offer_id || "")}"`;
   const commercialNote = stateForCandidate.commercial_usable === false
     ? `<p class="history-fuzzy-warning" role="status">Цена не будет использована в расчётах: ${escapeHtml(manualHistoryCommercialReason(stateForCandidate.reason_code_commercial))}.</p>`
     : "";
-  return `<div class="history-human-confirmation"><p>Это историческая закупка из 1С. Подтверждение удостоверяет только идентичность позиции; дата и цена остаются историческими.</p>${commercialNote}<div class="history-confirmation-actions"><button type="button" class="button secondary history-confirm-candidate" ${identity}>Подтвердить эту запись</button><button type="button" class="button primary history-confirm-and-next" ${identity}>Подтвердить и далее</button></div></div>`;
+  return `<div class="history-human-confirmation"><p>Это историческая закупка из 1С. Подтверждение удостоверяет только идентичность позиции; дата и цена остаются историческими.</p>${commercialNote}<div class="history-confirmation-actions"><button type="button" class="button secondary history-confirm-candidate" ${identity}>Подтвердить эту запись</button><button type="button" class="button primary history-confirm-and-next" ${identity}>Подтвердить и далее</button></div></div>${renderDirectHistoryChoice(item, offer, candidate, {commercialReason: stateForCandidate.reason_code_commercial})}`;
 }
 
 function bindHumanHistoryDecisionActions(projectResult, item) {

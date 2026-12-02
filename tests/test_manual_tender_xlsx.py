@@ -2163,8 +2163,8 @@ def _persist_history_review_run(
     matches = []
     for index in range(candidates):
         spec = candidate_specs[index] if candidate_specs and index < len(candidate_specs) else {}
-        item_id = f"history-item-{index + 1}"
-        event_id = f"history-event-{index + 1}"
+        item_id = spec.get("item_id") or f"history-item-{index + 1}"
+        event_id = spec.get("event_id") or f"history-event-{index + 1}"
         provenance = {
             "source":"one_c_history", "source_kind":"historical_purchase",
             "snapshot_version":version, "history_item_id":item_id,
@@ -4027,6 +4027,157 @@ def test_d4c_manual_selection_end_to_end_uses_only_commercially_usable_price(ten
         include_historical_prices=True, human_history_decisions=revoked.json()["effective"],
     )
     assert after[0].eligible is False and after[0].source_unit_price is None
+
+
+@pytest.mark.parametrize("case", ["eligible_semantic_conflict", "unit_conflict_semantic_conflict"])
+def test_d4c_direct_card_choice_applies_blocked_durable_candidate(tender_api, tmp_path, monkeypatch, case):
+    from dataclasses import replace
+    from averon_import.services.manual_tenders.history_decisions import TenderHistoryDecisionStore
+    from averon_import.services.one_c_history.activity import OneCHistoryActivityRegistry
+    from averon_import.services.one_c_history.repository import OneCHistoryRepository
+    from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
+
+    main, repository = tender_api
+    source_name = "Клей для плитки СМ17 25 кг"
+    workspace = _confirm_ivy_history_tender(
+        main, repository, tmp_path, source_name=source_name, source_unit="кг", source_model="СМ17",
+    )
+    source = next(item for item in workspace["rows"] if item["row_type"] == "item")
+    history_unit = "кг" if case == "eligible_semantic_conflict" else "шт"
+    history_repository = OneCHistoryRepository(tmp_path / f"direct-{case}")
+    pinned_version = _activate_d4c_history(
+        history_repository,
+        item_name="Клей плиточный универсальный",
+        unit=history_unit,
+        characteristic="СМ 11",
+    )
+    history_item = history_repository.read_catalog_snapshot().items[0]
+    history_event = history_item.events[0]
+    main.one_c_history_repository = history_repository
+    main.one_c_history_activity = OneCHistoryActivityRegistry()
+    monkeypatch.setattr(main, "sourcing_runtime", replace(
+        main.sourcing_runtime, one_c_history_provider=OneCHistoryProvider(history_repository),
+    ))
+
+    # The durable candidate is present in the run but blocked by a semantic
+    # conflict: the matcher says REJECT and the characteristic differs.
+    run_id = _persist_history_review_run(
+        main, repository, workspace,
+        classification="EXACT_NAME_UNIT",
+        candidate_specs=[{
+            "item_id": history_item.item_id,
+            "event_id": history_event.event_id,
+            "decision": "REVIEW",
+            "conflicting_attributes": ["model"],
+            "offer_overrides": {
+                "title": history_item.display_name,
+                "article": history_item.article or "",
+                "manufacturer": history_item.manufacturer or "",
+                "price": Decimal("123.45"),
+                "currency": "RUB",
+                "price_unit": history_unit,
+            },
+            "provenance_overrides": {
+                "snapshot_version": pinned_version,
+                "history_item_id": history_item.item_id,
+                "selected_event_id": history_event.event_id,
+                "effective_unit_price_gross": Decimal("123.45"),
+                "currency_basis": history_event.currency_basis or "source",
+                "price_basis": history_event.price_basis,
+                "unit_family": history_event.unit_family,
+            },
+            "offer_attributes": {"characteristic": history_item.characteristic or ""},
+        }],
+    )
+    workspace_path = repository.workspace_root / workspace["tender_id"]
+    run_path = main.tender_sourcing_runs._path(workspace_path, run_id)
+    run_data = json.loads(run_path.read_text(encoding="utf-8"))
+    run_data["catalog_version"] = pinned_version
+    run_data["history_catalog_version"] = pinned_version
+    run_data["rows"][0]["route"]["history_catalog_version"] = pinned_version
+    run_path.write_text(json.dumps(run_data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+
+    base = f"/api/manual-tenders/{workspace['tender_id']}/runs/{run_id}/history-decisions"
+    headers = {**_auth_headers(), "Content-Type":"application/json"}
+    snapshot = _api_request(main.app, "GET", base, headers=_auth_headers()).json()
+    displayed = snapshot["rows"][0]["candidates"][0]
+    assert displayed["confirmable"] is False
+    assert displayed["reason_code"] == "HISTORY_CANDIDATE_SOURCE_CONFLICT"
+    displayed_offer = displayed["offer"]
+    assert displayed_offer["source_item_id"] == history_item.item_id
+    assert displayed_offer["history_characteristic"] == (history_item.characteristic or "")
+
+    confirm_body = {
+        "decision":"CONFIRM_HISTORY_CANDIDATE", "source_row_id":source["source_row_id"],
+        "expected_revision":0, "confirmation_mode":"EXPLICIT_MANUAL_HISTORY_SEARCH",
+        "explicit_identity_assertion":True,
+        "manual_history_ref":{
+            "history_item_id":displayed_offer["source_item_id"],
+            "title":displayed_offer["title"],
+            "article":displayed_offer.get("article", ""),
+            "manufacturer":displayed_offer.get("manufacturer", ""),
+            "characteristic":displayed_offer.get("history_characteristic", ""),
+        },
+    }
+    confirmed = _api_request(main.app, "POST", base, headers=headers, body=json.dumps(confirm_body).encode())
+    assert confirmed.status_code == 200, confirmed.text
+    saved = confirmed.json()
+    effective = saved["effective"][source["source_row_id"]]
+    assert effective["confirmation_basis"] == "MANUAL_SEARCH_CONFIRMATION"
+    assert effective["selection_kind"] == "CONSCIOUS_ALTERNATIVE_HISTORY_PURCHASE"
+    assert effective["commercial_usable"] is (case == "eligible_semantic_conflict")
+    assert saved["events"][0]["candidate_offer_id"] == displayed_offer["offer_id"]
+    assert saved["events"][0]["history_item_id"] == history_item.item_id
+
+    main.tender_history_decisions = TenderHistoryDecisionStore(repository)
+    restored = _api_request(main.app, "GET", base, headers=_auth_headers()).json()
+    restored_effective = restored["effective"][source["source_row_id"]]
+    assert restored_effective["confirmation_basis"] == "MANUAL_SEARCH_CONFIRMATION"
+    assert restored_effective["selection_kind"] == "CONSCIOUS_ALTERNATIVE_HISTORY_PURCHASE"
+    assert restored_effective["commercial_usable"] is (case == "eligible_semantic_conflict")
+
+    run = main.tender_sourcing_runs.get_public(workspace_path, workspace["tender_id"], run_id)
+    resolved = main.tender_price_resolver.resolve_run(
+        workspace, run, tender_id=workspace["tender_id"], run_id=run_id,
+        include_historical_prices=True, human_history_decisions=restored["effective"],
+    )
+    if case == "eligible_semantic_conflict":
+        assert resolved[0].eligible
+        assert resolved[0].source_unit_price == Decimal("123.45")
+        assert resolved[0].total_price == Decimal("246.90")
+        assert resolved[0].audit_summary["selection_kind"] == "CONSCIOUS_ALTERNATIVE_HISTORY_PURCHASE"
+        export = _api_request(
+            main.app, "POST", f"/api/manual-tenders/{workspace['tender_id']}/runs/{run_id}/export",
+            headers=headers, body=b'{"include_historical_prices":true,"allow_partial":false}',
+        )
+        assert export.status_code == 202, export.text
+        completed = _wait_tender_job(main, export.json()["id"])
+        assert completed["status"] == "completed", completed
+        assert completed["result"]["human_confirmed_historical_count"] == 1
+        export_path = next((workspace_path / "exports").glob("*.xlsx"))
+        workbook = load_workbook(export_path)
+        try:
+            assert workbook[TEMPLATE_SHEET]["H2"].value == 123.45
+        finally:
+            workbook.close()
+    else:
+        assert resolved[0].eligible is False
+        assert resolved[0].reason_code == "HISTORY_CANDIDATE_UNIT_CONFLICT"
+        assert resolved[0].source_unit_price is None
+        export = _api_request(
+            main.app, "POST", f"/api/manual-tenders/{workspace['tender_id']}/runs/{run_id}/export",
+            headers=headers, body=b'{"include_historical_prices":true,"allow_partial":true}',
+        )
+        assert export.status_code == 409, export.text
+        assert export.json()["detail"]["summary"]["human_confirmed_historical_count"] == 0
+
+    decision_id = restored_effective["decision_id"]
+    revoked = _api_request(
+        main.app, "POST", f"{base}/{decision_id}/revoke", headers=headers,
+        body=b'{"decision":"REVOKE_HISTORY_CONFIRMATION","expected_revision":1}',
+    )
+    assert revoked.status_code == 200, revoked.text
+    assert revoked.json()["effective"] == {}
 
 
 def test_d4c_manual_search_is_available_for_unresolved_review_rows(tender_api, tmp_path, monkeypatch):

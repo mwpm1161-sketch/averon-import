@@ -155,6 +155,18 @@ vm.runInNewContext([
   markup = context.renderManualHistorySearch(row);
   assert(markup.includes("Проверьте отличия"), "manual comparison exposes significant differences");
   assert(markup.includes("автоматическая оценка: требуется проверка"));
+  const richRow = {intent:{source_row_id:"row-1", normalized_name:"Исходная позиция", source_text:"Исходная позиция", unit:"шт", article:"SRC-ART", manufacturer:"Maker A", model:"MODEL-1"}};
+  const richMatch = {...successfulResult, history_item_id:"item-1", variant_id:"variant-1", article:"SRC-ART", manufacturer:"Maker A", characteristic:"MODEL-1", match_decision:"LIKELY_MATCH"};
+  state.sourcing.manualHistoryConfirmation = {sourceRowId:"row-1", historyItemId:"item-1", variantId:"variant-1"};
+  state.sourcing.manualHistorySearch.results = [richMatch];
+  markup = context.renderManualHistorySearch(richRow);
+  assert(!markup.includes("Проверьте отличия"), "matching article, manufacturer and characteristic do not warn");
+  const richDifferent = {...richMatch, article:"OTHER-ART", manufacturer:"Maker B", characteristic:"MODEL-2", match_decision:"REVIEW"};
+  state.sourcing.manualHistorySearch.results = [richDifferent];
+  markup = context.renderManualHistorySearch(richRow);
+  assert(markup.includes("артикул отличается"), "manual comparison detects article difference");
+  assert(markup.includes("производитель отличается"), "manual comparison detects manufacturer difference");
+  assert(markup.includes("характеристика/модель отличается"), "manual comparison detects characteristic/model difference");
   state.sourcing.manualHistorySearch.results = [successfulResult, blockedResult];
   markup = context.renderManualHistorySearch(row);
   assert(markup.includes('class="manual-history-search-controls"'), "query controls have a dedicated layout wrapper");

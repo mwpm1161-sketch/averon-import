@@ -357,6 +357,30 @@ def test_disabling_currency_changes_fingerprint_and_does_not_reuse_default_snaps
     assert disabled_metadata["semantic_import_fingerprint"] != rub_metadata["semantic_import_fingerprint"]
 
 
+def test_displayed_history_rematerialization_fails_closed_when_identity_is_ambiguous():
+    from types import SimpleNamespace
+    from averon_import.services.sourcing.models import ProductIntent
+    from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
+
+    item = SimpleNamespace(item_id="item-1", article="", manufacturer="", characteristic="")
+    variants = [
+        SimpleNamespace(variant=SimpleNamespace(
+            item_name="Одинаковое имя", article="", manufacturer="", characteristic="", variant_id=f"v{index}",
+        ))
+        for index in (1, 2)
+    ]
+    indexed = SimpleNamespace(item=item, indexed_variants=variants)
+    projection = SimpleNamespace(items=[indexed])
+    provider = SimpleNamespace(_load_projection=lambda: projection)
+    intent = ProductIntent(
+        source_row_id="x", source_text="Одинаковое имя", normalized_name="Одинаковое имя",
+        article="", unit="piece", model="", required_attributes={}, search_queries=[],
+    )
+    assert OneCHistoryProvider.materialize_displayed_history(
+        provider, intent, history_item_id="item-1", title="Одинаковое имя",
+    ) is None
+
+
 def test_settings_api_model_accepts_organization_currency():
     from averon_import.main import OneCHistorySettingsUpdate, SettingsUpdate
 
