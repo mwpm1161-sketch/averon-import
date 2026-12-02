@@ -95,6 +95,9 @@ class OpenAICompatibleProvider:
         url = f"{self.settings.base_url}/chat/completions"
         payload = json.dumps(payload_data, ensure_ascii=False).encode("utf-8")
 
+        from averon_import.services.ai_first.dispatch_policy import deny_legacy_post
+        deny_legacy_post()
+
         auth_schemes = self.settings.auth_schemes if self.settings.api_key else ("",)
         last_error: Exception | None = None
         for index, scheme in enumerate(auth_schemes):
@@ -107,6 +110,7 @@ class OpenAICompatibleProvider:
                 # urllib applies this to connect/read inactivity. Slow streaming
                 # responses can exceed it in total; callers must not treat it as
                 # a hard operation deadline.
+                deny_legacy_post()
                 with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
                     raw_body = response.read(
                         self.max_response_bytes + 1
