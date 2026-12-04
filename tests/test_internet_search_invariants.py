@@ -245,6 +245,18 @@ def test_shared_offer_identity_is_ambiguous_after_splitting_variants():
     assert len(cards) == 2 and all(card.price is None for card in cards)
 
 
+@pytest.mark.parametrize("as_jsonld", [False, True])
+def test_repeated_direct_model_fields_preserve_conflict(as_jsonld):
+    if as_jsonld:
+        payload = json_page(product(model=["M1", "M2"], offers=offer()))
+    else:
+        payload = microdata().replace(b'<meta itemprop="model" content="M1">',
+                                      b'<meta itemprop="model" content="M1"><meta itemprop="model" content="M2">')
+    card, = page_cards(payload, COMPENSATOR)
+    assert card.price is None and "model" in card.observation_conflicts
+    assert {proof.value for proof in card.evidence.values() if ".model" in proof.locator} == {"M1", "M2"}
+
+
 def test_amount_with_visible_currency_still_needs_structured_currency():
     payload = microdata(price_text="50 ₽").replace(b'itemprop="priceCurrency"', b'itemprop="unknown"')
     card, = page_cards(payload, COMPENSATOR)

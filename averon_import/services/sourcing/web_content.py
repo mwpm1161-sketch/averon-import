@@ -356,16 +356,20 @@ def _reference_id(url: str, value: str) -> str:
         return ""
 
 
-def _identity(item: dict) -> dict[str, str]:
-    identity = {}
+def _identity_claims(item: dict):
     for key in _IDENTITY_KEYS:
-        value = item.get(key)
-        if isinstance(value, dict):
-            value = value.get("@id") or value.get("name")
-        text = _scalar(value, 2048)
-        if text:
-            identity[key] = text
-    return identity
+        raw = item.get(key)
+        for index, value in enumerate(raw if isinstance(raw, list) else [raw]):
+            if isinstance(value, dict):
+                value = value.get("@id") or value.get("name")
+            text = _scalar(value, 2048)
+            if text:
+                yield key, f"[{index}]" if isinstance(raw, list) else "", text
+
+
+def _identity(item: dict) -> dict[str, str]:
+    values, _, _ = collect_web_attributes((key, value) for key, _, value in _identity_claims(item))
+    return values
 
 
 def _property_claims(item: dict):
@@ -431,9 +435,12 @@ def _product_cards(
     title = _scalar(product.get("name"))
     if not title:
         return []
-    identity = _identity(product)
+    observations = list(_identity_claims(product))
+    identity, _, _ = collect_web_attributes((key, value) for key, _, value in observations)
     evidence = {"name": WebEvidence(locator=f"{locator}.name", value=title)}
-    evidence.update({key: WebEvidence(locator=f"{locator}.{key}", value=value) for key, value in identity.items()})
+    for key, position, value in observations:
+        label = f"{key} {position}" if key in evidence else key
+        evidence[label] = WebEvidence(locator=f"{locator}.{key}{position}", value=value)
     property_values: dict[str, set[str]] = {}
     for index, name, value in _property_claims(product):
         values = property_values.setdefault(name, set())
@@ -444,10 +451,9 @@ def _product_cards(
         evidence[label] = WebEvidence(locator=f"{locator}.additionalProperty[{index}]", value=value)
     attributes = {key: next(iter(values)) for key, values in property_values.items() if len(values) == 1}
     facts = [(name, value) for name, values in property_values.items() for value in sorted(values)]
-    facts.extend((key, value) for key, value in identity.items() if key != "@id")
+    facts.extend((key, value) for key, _, value in observations)
+    facts.extend(("article", value) for key, _, value in observations if key == "sku")
     article = identity.get("sku", "")
-    if article:
-        facts.append(("article", article))
     _, observation_conflicts, ambiguities = collect_web_attributes(facts)
     product_key = {**identity}
     if "@id" in product_key:
@@ -572,7 +578,8 @@ def _merge_group(group: list[WebCard]) -> list[WebCard]:
             # group. Keep each distinct set of observations with its own offer.
             observations = sorted({
                 (name.split(" [", 1)[0], item.value)
-                for name, item in card.evidence.items() if name.startswith("attribute:")
+                for name, item in card.evidence.items()
+                if name.startswith("attribute:") or name.split(" [", 1)[0] in _IDENTITY_KEYS
             })
             card = card.model_copy(update={
                 "variant_id": stable_fingerprint([card.variant_id, observations]),
