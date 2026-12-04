@@ -104,7 +104,11 @@ async function run() {
     assert.deepEqual(await page.evaluate(() => fixtureRequests.at(-1)), {
       method: "PUT",
       target: fixture.url + "/" + fixture.current.run.run_id + "/selection",
-      body: {card_id: fixture.current.run.cards[1].card_id, variant_id: fixture.current.run.cards[1].variant_id},
+      body: {
+        card_id: fixture.current.run.cards[1].card_id,
+        variant_id: fixture.current.run.cards[1].variant_id,
+        card_version: fixture.current.run.cards[1].card_version,
+      },
     });
     await cards.nth(0).locator("summary").click();
     assert.match(await cards.nth(0).innerText(), /Когерентность фронта.*0,92/);

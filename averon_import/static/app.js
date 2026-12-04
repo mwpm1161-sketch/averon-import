@@ -6359,18 +6359,36 @@ function renderInternetRun(payload, choose) {
     partial: "Поиск завершён частично. Полученные карточки сохранены.",
     failed: "Не удалось получить или проверить предложения",
     interrupted: "Поиск прерван. Полученные карточки сохранены.",
+    expired: "Время ожидания в очереди истекло. Запустите поиск повторно.",
   };
   const labels = {
     name: "Изделие", sku: "Артикул", seller: "Продавец", price: "Цена",
-    priceCurrency: "Валюта", unitText: "Единица цены",
+    priceCurrency: "Валюта", unitText: "Единица цены", valueAddedTaxIncluded: "НДС включён", model: "Модель",
   };
   const canSelect = current && !["queued", "running"].includes(run.status);
   const cards = run.cards.map((card, index) => {
     const url = safeOfferUrl(card.url);
-    const selected = run.selection?.card_id === card.card_id;
-    const price = card.price
+    const selected = run.selection?.card_version === card.card_version && run.selection?.card_id === card.card_id;
+    const price = card.card_version && card.price
       ? `${escapeHtml(card.price.amount)} ${escapeHtml(card.price.currency)} <small>/ ${escapeHtml(card.price.unit)}</small>`
       : "Цена не подтверждена";
+    const terms = card.terms || {};
+    const vatLabels = {
+      included: "НДС включён", excluded: "Цена без НДС",
+      conflict: "Противоречивые сведения о НДС", unknown: "НДС не указан",
+    };
+    const commercialNotes = [vatLabels[terms.vat] || vatLabels.unknown];
+    if (!terms.currency_verified) {
+      commercialNotes.push(terms.currency ? `${terms.currency} — валюта не подтверждена` : "Валюта не указана");
+    }
+    if (!terms.unit_verified) {
+      commercialNotes.push(terms.unit ? `${terms.unit} — единица не подтверждена` : "Единица цены не указана");
+    }
+    const match = card.match_details;
+    const matchNotes = [match?.explanation];
+    if (match?.source_conflicts?.length) {
+      matchNotes.push(`Противоречие в исходных требованиях: ${match.source_conflicts.join(", ")}`);
+    }
     const attributes = Object.entries(card.attributes).map(([name, value]) =>
       `<span>${escapeHtml(name)}: ${escapeHtml(value)}</span>`).join("");
     const evidence = Object.entries(card.evidence).map(([key, proof]) =>
@@ -6381,9 +6399,11 @@ function renderInternetRun(payload, choose) {
       <div class="offer-meta"><span>${escapeHtml(card.seller || "Продавец не указан")}</span>
       ${card.article ? `<span>Артикул: ${escapeHtml(card.article)}</span>` : ""}<span>${escapeHtml(new Date(card.retrieved_at).toLocaleString("ru-RU"))}</span></div>
       ${attributes ? `<div class="offer-meta">${attributes}</div>` : ""}
+      <p class="offer-explanation">${escapeHtml(commercialNotes.join(" · "))}</p>
+      ${matchNotes.filter(Boolean).length ? `<p class="offer-explanation">${escapeHtml(matchNotes.filter(Boolean).join(" · "))}</p>` : ""}
       <details class="offer-explanation"><summary>Доказательства</summary><ul>${evidence}</ul></details>
       ${url ? `<a class="button text" target="_blank" rel="noopener noreferrer" href="${escapeHtml(url)}">Открыть источник ↗</a>` : ""}
-      ${canSelect || selected ? `<button type="button" class="button secondary" data-internet-card="${index}" ${selected ? "disabled" : ""}>${selected ? "Предложение сохранено" : "Сохранить предложение"}</button>` : ""}
+      ${canSelect && card.card_version || selected ? `<button type="button" class="button secondary" data-internet-card="${index}" ${selected ? "disabled" : ""}>${selected ? "Предложение сохранено" : "Сохранить предложение"}</button>` : ""}
     </article>`;
   }).join("");
   content.innerHTML = `<p class="mode-status" role="status">${escapeHtml(statuses[run.status] || "Статус неизвестен")}</p>
@@ -6437,7 +6457,7 @@ async function openInternetSourcing(start) {
       try {
         const updated = await api(`${url}/${encodeURIComponent(payload.run.run_id)}/selection`, {
           method: "PUT", headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({card_id: card.card_id, variant_id: card.variant_id}),
+          body: JSON.stringify({card_id: card.card_id, variant_id: card.variant_id, card_version: card.card_version}),
         });
         if (isCurrent()) show(updated);
         return true;
@@ -6686,7 +6706,7 @@ function options(map, selected) {
 }
 
 function escapeHtml(value) {
-  return String(value ?? "").replace(/[&<>'"]/g, (char) => ({"&":"&amp;","<":"&lt;","'":"&#39;",'"':"&quot;"}[char]));
+  return String(value ?? "").replace(/[&<>'"]/g, (char) => ({"&":"&amp;",">":"&gt;","<":"&lt;","'":"&#39;",'"':"&quot;"}[char]));
 }
 
 function autoHeight(element) {

@@ -47,12 +47,11 @@ class FixtureTransport:
 
 
 class Scenario:
-    def __init__(self, main, workspace, store, transport, root, jobs, monkeypatch):
+    def __init__(self, main, workspace, store, transport, jobs, monkeypatch):
         self.main = main
         self.workspace = workspace
         self.store = store
         self.transport = transport
-        self.root = root
         self.jobs = jobs
         self.monkeypatch = monkeypatch
         self.path = f"/api/documents/{workspace.document_id}/sourcing/internet/row-1"
@@ -92,11 +91,12 @@ class Scenario:
     def selection(self, path, card, *, user=None, variant=None):
         return self.request("PUT", path + "/selection", user=user, body={
             "card_id": card["card_id"], "variant_id": card["variant_id"] if variant is None else variant,
+            "card_version": card["card_version"],
         })
 
     def restart(self):
         self.monkeypatch.setattr(self.main.app.state, "internet_search", InternetSearchLite(
-            self.root, self.transport, self.store.write_json,
+            self.transport, self.store.write_json,
         ))
 
 
@@ -138,13 +138,12 @@ def scenario(tmp_path, monkeypatch):
     source_pdf.write_bytes(b"%PDF-1.4 fixture")
     workspace = store.create(source_pdf, {})
     jobs = JobCoordinator()
-    root = tmp_path / "internet"
     transport = FixtureTransport()
     monkeypatch.setattr(main, "workspace_service", store)
     monkeypatch.setattr(main, "job_service", jobs)
     monkeypatch.setattr(main.app.state, "internet_search_enabled", True)
-    monkeypatch.setattr(main.app.state, "internet_search", InternetSearchLite(root, transport, store.write_json))
-    case = Scenario(main, workspace, store, transport, root, jobs, monkeypatch)
+    monkeypatch.setattr(main.app.state, "internet_search", InternetSearchLite(transport, store.write_json))
+    case = Scenario(main, workspace, store, transport, jobs, monkeypatch)
     yield case
     transport.release_failure.set()
     jobs.executor.shutdown()
@@ -235,7 +234,7 @@ def test_interrupted_snapshot_keeps_card_and_choice_without_resuming(scenario):
     path = scenario.start()
     run = scenario.wait(path, status="completed")
     assert scenario.selection(path, run["cards"][0]).status_code == 200
-    folder = scenario.main.app.state.internet_search.folder("buyer-id", scenario.workspace.document_id, "row-1")
+    folder = scenario.main.app.state.internet_search.folder("buyer-id", scenario.workspace.root, "row-1")
     snapshot_path = folder / (run["run_id"] + ".json")
     saved = WebRun.model_validate_json(snapshot_path.read_bytes())
     scenario.store.write_json(snapshot_path, saved.model_copy(update={"status": "running"}).model_dump(mode="json"))

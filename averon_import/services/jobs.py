@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import threading
 import traceback
 import uuid
@@ -10,6 +11,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable
 
+
+logger = logging.getLogger(__name__)
 
 DOCUMENT_PROCESSING = "document_processing"
 SOURCING = "sourcing"
@@ -53,6 +56,7 @@ class Job:
     _future: Future | None = field(default=None, repr=False)
     _release_callbacks: list[Callable[[], None]] = field(default_factory=list, repr=False)
     _released: bool = field(default=False, repr=False)
+    _on_finished: Callable[[Job], None] | None = field(default=None, repr=False)
 
     def public(self) -> dict[str, Any]:
         return {
@@ -132,6 +136,7 @@ class JobCoordinator:
         dedupe_key: str | None = None,
         release_callbacks: Iterable[Callable[[], None]] = (),
         fail_if_lane_occupied: bool = False,
+        on_finished: Callable[[Job], None] | None = None,
     ) -> Job:
         callbacks = list(release_callbacks)
         with self.lock:
@@ -183,6 +188,7 @@ class JobCoordinator:
                 dedupe_key=dedupe_key,
                 document_id=document_id,
                 _release_callbacks=callbacks,
+                _on_finished=on_finished,
             )
             self.jobs[job.id] = job
 
@@ -299,7 +305,14 @@ class JobCoordinator:
         import time
 
         job._finished_monotonic = time.monotonic()
-        self._release_job_locked(job)
+        callback, job._on_finished = job._on_finished, None
+        try:
+            if callback is not None:
+                callback(job)
+        except Exception:
+            logger.exception("Could not persist completion of job %s", job.id)
+        finally:
+            self._release_job_locked(job)
 
     def _release_job_locked(self, job: Job) -> None:
         if job._released:

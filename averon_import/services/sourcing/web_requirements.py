@@ -53,7 +53,6 @@ def build_web_intent(row: dict[str, Any]) -> tuple[ProductIntent, tuple[str, ...
                 label, sep, value = clause.partition(":")
                 if sep and re.fullmatch(r"[^\W\d_][\w /().-]{0,80}", label.strip()):
                     entries.append((label.strip(), value.strip()))
-                    continue
                 entries.extend(extract_generic_attributes(clause).items())
         else:
             entries.extend(extract_generic_attributes(text).items())

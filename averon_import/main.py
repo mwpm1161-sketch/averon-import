@@ -217,7 +217,9 @@ from averon_import.services.sourcing.demo_catalog import (
     DEMO_CATALOG_NOTICE,
     DEMO_CATALOG_SOURCE,
 )
-from averon_import.services.sourcing.internet_search import InternetSearchLite, StaleWebRun, UnknownWebCard
+from averon_import.services.sourcing.internet_search import (
+    InternetSearchLite, StaleWebRun, UnknownWebCard, web_filesystem_path,
+)
 from averon_import.services.sourcing.models import ProductIntent, SourcingSourceMode
 from averon_import.services.sourcing.runtime import VI_CREDENTIAL_LOCK, create_sourcing_runtime
 from averon_import.services.sourcing.product_understanding import build_fallback_intent
@@ -448,6 +450,7 @@ def _submit_document_job(
     kind: str = "document_operation",
     dedupe_key: str | None = None,
     release_callbacks=(),
+    on_finished=None,
 ):
     """Transfer a lifecycle lease to the coordinator for its full job lifetime."""
     try:
@@ -464,6 +467,7 @@ def _submit_document_job(
             document_id=document_id,
             dedupe_key=dedupe_key,
             release_callbacks=callbacks,
+            **({"on_finished": on_finished} if on_finished is not None else {}),
         )
     except JobAdmissionError as exc:
         raise _job_admission_http_error(exc) from exc
@@ -2134,12 +2138,13 @@ def delete_document_workspace(document_id: str):
         raise HTTPException(500, "Не удалось безопасно удалить документ.") from exc
 
     freed_bytes: int | None = None
+    cleanup_root = web_filesystem_path(tombstone) if web_filesystem_path(tombstone / "web").is_dir() else tombstone
     try:
         try:
-            freed_bytes = workspace_service.tree_size_bytes(tombstone)
+            freed_bytes = workspace_service.tree_size_bytes(cleanup_root)
         except OSError:
             logger.exception("Unable to determine deleted workspace size: %s", tombstone)
-        shutil.rmtree(tombstone)
+        shutil.rmtree(cleanup_root)
     except OSError as exc:
         document_activity_registry.finish_delete(document_id)
         logger.exception("Workspace tombstone requires administrator cleanup: %s", tombstone)
@@ -5358,6 +5363,7 @@ class InternetSearchRequest(BaseModel):
 class InternetSelectionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     card_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    card_version: str = Field(pattern=r"^[a-f0-9]{64}$")
     variant_id: str = Field(min_length=1, max_length=2048)
 
 
@@ -5368,7 +5374,7 @@ def _require_internet_search() -> InternetSearchLite:
     return runtime
 
 
-def _internet_source_row(document_id: str, row_id: str, user: CurrentUser) -> tuple[dict, int]:
+def _internet_source_row(document_id: str, row_id: str, user: CurrentUser) -> tuple[Path, dict, int]:
     try:
         workspace = workspace_service.get(document_id)
     except FileNotFoundError:
@@ -5384,7 +5390,7 @@ def _internet_source_row(document_id: str, row_id: str, user: CurrentUser) -> tu
     rows = [row for row in rows if str(row.get("id")) == row_id]
     if len(rows) != 1 or rows[0].get("row_type") not in {"item", "component"}:
         raise HTTPException(404, "Позиция не найдена")
-    return rows[0], _result_revision(result)
+    return workspace.root, rows[0], _result_revision(result)
 
 
 _INTERNET_ROW_PATH = "/api/documents/{document_id}/sourcing/internet/{row_id}"
@@ -5398,19 +5404,17 @@ def start_internet_search(
     runtime = _require_internet_search()
     owner = _job_owner_id(user)
     with document_mutation_locks.for_document(document_id):
-        row, revision = _internet_source_row(document_id, row_id, user)
+        workspace_root, row, revision = _internet_source_row(document_id, row_id, user)
         if request.expected_revision != revision:
             raise HTTPException(409, "Позиция изменена. Обновите результаты документа.")
         name = row.get("name")
         if not isinstance(name, str) or not name.strip() or len(name) > 400 or len(name.split()) > 40:
             raise HTTPException(422, "Для интернет-поиска нужно сохранённое наименование до 400 символов и 40 слов.")
-        try:
-            return runtime.start(
-                runtime.folder(owner, document_id, row_id), row, revision, owner, sourcing_service, job_service,
-                lambda: _internet_search_runtime() is runtime,
-            )
-        except JobAdmissionError as exc:
-            raise _job_admission_http_error(exc) from exc
+        return runtime.start(
+            runtime.folder(owner, workspace_root, row_id), row, revision, owner, sourcing_service,
+            lambda run, **options: _submit_document_job(document_id, run, **options),
+            lambda: _internet_search_runtime() is runtime,
+        )
 
 
 @app.get(_INTERNET_ROW_PATH, dependencies=[Depends(require_document_activity)])
@@ -5421,8 +5425,8 @@ def get_internet_search(
 ):
     runtime = _require_internet_search()
     with document_mutation_locks.for_document(document_id):
-        row, revision = _internet_source_row(document_id, row_id, user)
-        folder = runtime.folder(_job_owner_id(user), document_id, row_id)
+        workspace_root, row, revision = _internet_source_row(document_id, row_id, user)
+        folder = runtime.folder(_job_owner_id(user), workspace_root, row_id)
         try:
             run = runtime.read(folder, run_id) if run_id is not None else runtime.latest(folder)
         except FileNotFoundError:
@@ -5440,16 +5444,16 @@ def select_internet_offer(
 ):
     runtime = _require_internet_search()
     with document_mutation_locks.for_document(document_id):
-        row, revision = _internet_source_row(document_id, row_id, user)
+        workspace_root, row, revision = _internet_source_row(document_id, row_id, user)
         try:
             run = runtime.select(
-                runtime.folder(_job_owner_id(user), document_id, row_id),
-                run_id, request.card_id, request.variant_id, row, revision,
+                runtime.folder(_job_owner_id(user), workspace_root, row_id),
+                run_id, request.card_id, request.variant_id, request.card_version, row, revision,
             )
         except (FileNotFoundError, UnknownWebCard):
             raise HTTPException(404, "Предложение не найдено в этом запуске.") from None
         except StaleWebRun:
-            raise HTTPException(409, "Позиция изменилась. Выполните поиск повторно.") from None
+            raise HTTPException(409, "Изменилась позиция или версия предложения. Обновите результаты поиска.") from None
         return {"run": run, "current": True}
 
 

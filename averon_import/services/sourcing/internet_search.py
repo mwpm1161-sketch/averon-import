@@ -1,6 +1,7 @@
 """Offline-only composition for single-row internet sourcing."""
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -11,7 +12,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
 
-from averon_import.services.jobs import INTERNET_SOURCING, JobCoordinator, stable_fingerprint
+from averon_import.services.jobs import INTERNET_SOURCING, Job, stable_fingerprint
 from averon_import.services.sourcing.models import MatchDecision, ProductIntent
 from averon_import.services.sourcing.web_requirements import build_web_intent
 from averon_import.services.sourcing.providers.contracts import (
@@ -49,6 +50,7 @@ class WebSelection(BaseModel):
 
     card_id: str
     variant_id: str
+    card_version: str | None = None
     selected_at: datetime
 
 
@@ -59,7 +61,7 @@ class WebRun(BaseModel):
     revision: int
     row_fingerprint: str
     created_at: datetime
-    status: Literal["queued", "running", "completed", "empty", "partial", "failed", "interrupted"]
+    status: Literal["queued", "running", "completed", "empty", "partial", "failed", "interrupted", "expired"]
     cards: tuple[WebCard, ...] = ()
     reason: str | None = None
     selection: WebSelection | None = None
@@ -133,20 +135,30 @@ class _OfflineWebAdapter:
         )
 
 
+def web_filesystem_path(path: Path) -> Path:
+    """Use native extended paths for web snapshots on Windows."""
+    if os.name != "nt":
+        return path
+    native = os.path.normpath(str(path.absolute()))
+    if native.startswith("\\\\?\\"):
+        return Path(native)
+    prefix = "\\\\?\\UNC\\" if native.startswith("\\\\") else "\\\\?\\"
+    return Path(prefix + (native[2:] if native.startswith("\\\\") else native))
+
+
 class InternetSearchLite:
     """Durable run snapshots in one process. Constructed only by test fixtures in package 1."""
 
     def __init__(
-        self, root: Path, transport: OfflineWebTransport, write_json: Callable[[Path, object], None],
+        self, transport: OfflineWebTransport, write_json: Callable[[Path, object], None],
     ) -> None:
-        self.root = root
         self.transport = transport
         self.write_json = write_json
         self.lock = RLock()
         self.active: set[Path] = set()
 
-    def folder(self, owner: str, document_id: str, row_id: str) -> Path:
-        return self.root / stable_fingerprint([owner, document_id, row_id])
+    def folder(self, owner: str, workspace_root: Path, row_id: str) -> Path:
+        return web_filesystem_path(workspace_root / "web" / stable_fingerprint([owner, row_id])[:32])
 
     def _save(self, path: Path, run: WebRun) -> WebRun:
         self.write_json(path, run.model_dump(mode="json"))
@@ -176,7 +188,7 @@ class InternetSearchLite:
 
     def start(
         self, folder: Path, row: dict, revision: int, owner: str,
-        service: SourcingService, jobs: JobCoordinator, enabled: Callable[[], bool],
+        service: SourcingService, submit: Callable[..., Job], enabled: Callable[[], bool],
     ) -> WebRun:
         fingerprint = stable_fingerprint(row)
         public_name = row["name"]
@@ -202,13 +214,26 @@ class InternetSearchLite:
             with self.lock:
                 self.active.discard(path)
 
-        def execute(progress) -> None:
+        def finish(job: Job) -> None:
+            with self.lock:
+                current = self._read(path)
+                if job.status == "expired":
+                    self._save(path, current.model_copy(update={
+                        "status": "expired", "reason": "JOB_QUEUE_EXPIRED",
+                    }))
+                elif current.status in {"queued", "running"}:
+                    status = ("partial" if current.cards else "failed") if job.status == "failed" else "interrupted"
+                    self._save(path, current.model_copy(update={
+                        "status": status, "reason": job.error_code or "interrupted",
+                    }))
+
+        def execute(_progress) -> None:
             if enabled():
                 self._execute(path, public_name, intent, source_conflicts, service)
 
         try:
-            jobs.submit(execute, lane=INTERNET_SOURCING, kind=WEB_PROVIDER, owner_id=owner,
-                        release_callbacks=[release])
+            submit(execute, lane=INTERNET_SOURCING, kind=WEB_PROVIDER, owner_id=owner,
+                   release_callbacks=[release], on_finished=finish)
         except Exception:
             release()
             with self.lock:
@@ -233,6 +258,9 @@ class InternetSearchLite:
                 "match": decision,
                 "match_details": WebMatchDetails.from_match(match, source_conflicts),
             })
+            card = card.model_copy(update={"card_version": stable_fingerprint([
+                run.run_id, run.revision, run.row_fingerprint, card.model_dump(mode="json"),
+            ])})
             with self.lock:
                 current = self._read(path)
                 self._save(path, current.model_copy(update={"cards": (*current.cards, card)}))
@@ -261,15 +289,22 @@ class InternetSearchLite:
             self._save(path, current.model_copy(update={"status": status, "reason": reason}))
 
     def select(
-        self, folder: Path, run_id: str, card_id: str, variant_id: str, row: dict, revision: int,
+        self, folder: Path, run_id: str, card_id: str, variant_id: str, card_version: str,
+        row: dict, revision: int,
     ) -> WebRun:
         with self.lock:
             run = self.read(folder, run_id)
             if revision != run.revision or stable_fingerprint(row) != run.row_fingerprint:
                 raise StaleWebRun
-            if not any(card.card_id == card_id and card.variant_id == variant_id for card in run.cards):
+            card = next((card for card in run.cards if card.card_id == card_id and card.variant_id == variant_id), None)
+            if card is None:
                 raise UnknownWebCard
-            if run.selection and (run.selection.card_id, run.selection.variant_id) == (card_id, variant_id):
+            if card.card_version != card_version:
+                raise StaleWebRun
+            if run.selection and run.selection.card_version == card_version:
                 return run
-            selection = WebSelection(card_id=card_id, variant_id=variant_id, selected_at=datetime.now(timezone.utc))
+            selection = WebSelection(
+                card_id=card_id, variant_id=variant_id, card_version=card_version,
+                selected_at=datetime.now(timezone.utc),
+            )
             return self._save(folder / f"{run_id}.json", run.model_copy(update={"selection": selection}))

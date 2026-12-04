@@ -120,11 +120,13 @@ class WebCard(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     card_id: str
+    card_version: str | None = None
     variant_id: str
     title: str
     seller: str
     article: str
     model: str = ""
+    manufacturer: str = ""
     url: str
     retrieved_at: datetime
     price: WebPrice | None
@@ -145,6 +147,7 @@ class WebCard(BaseModel):
             source_item_id=self.variant_id,
             title=self.title,
             article=self.article,
+            manufacturer=self.manufacturer,
             price=None,
             price_unit="",
             url=self.url,
@@ -180,7 +183,12 @@ def _microdata(node) -> dict:
                     item.setdefault(name, []).append(_microdata(child))
                 continue
             if name:
-                value = child.get("content") or child.get("value") or child.text_content().strip()
+                value = child.get("content") or child.get("value")
+                if not value and not any(
+                    _excluded_html(descendant) or "itemscope" in descendant.attrib or descendant.tag == "tr"
+                    for descendant in child.iterdescendants()
+                ):
+                    value = child.text_content().strip()
                 item.setdefault(name, []).append(value)
             else:
                 collect(child)
@@ -206,7 +214,7 @@ def _scalar(value: object, limit: int = 300) -> str:
 
 # Currencies recognized in this slice. Other labels remain visible as observations.
 _CURRENCIES = frozenset("AED AMD AUD AZN BYN CAD CHF CNY EUR GBP GEL HKD INR JPY KRW KGS KZT RUB TRY UAH USD UZS".split())
-_IDENTITY_KEYS = ("sku", "@id", "model", "mpn", "variant")
+_IDENTITY_KEYS = ("sku", "@id", "model", "mpn", "variant", "gtin", "brand", "manufacturer")
 _CONDITIONAL_PRICE_FIELDS = {"minPrice", "maxPrice", "eligibleQuantity", "eligibleTransactionVolume", "validForMemberTier"}
 _VAT_VALUES = {"true": "included", "1": "included", "false": "excluded", "0": "excluded"}
 
@@ -276,7 +284,18 @@ def _identity(item: dict) -> dict[str, str]:
     return identity
 
 
-def _bound_offer(offer: dict, identity: dict[str, str]) -> bool:
+def _property_claims(item: dict):
+    for index, attribute in enumerate(_objects(item.get("additionalProperty"))[:60]):
+        name = _scalar(attribute.get("name"))
+        raw_value = attribute.get("value")
+        value = str(raw_value).lower() if isinstance(raw_value, bool) else _scalar(raw_value)
+        if name and value:
+            yield index, name, value
+
+
+def _bound_offer(
+    offer: dict, identity: dict[str, str], title: str, attributes: dict[str, str],
+) -> bool:
     if offer.get("@type") != "Offer":
         return False
     markers = {key: value for key, value in _identity(offer).items() if key != "@id"}
@@ -287,6 +306,14 @@ def _bound_offer(offer: dict, identity: dict[str, str]) -> bool:
         reference = _identity(item)
         if not reference or any(identity.get(key) != value for key, value in reference.items()):
             return False
+        ref_title = _scalar(item.get("name"))
+        if ref_title and ref_title.casefold() != title.casefold():
+            return False
+        present = web_offer_attributes(attributes)
+        for _, name, value in _property_claims(item):
+            ref = web_offer_attributes({name: value})
+            if any(present.get(key) != wanted for key, wanted in ref.items()):
+                return False
     return all(identity.get(key) == value for key, value in markers.items())
 
 
@@ -299,14 +326,8 @@ def _product_cards(product: dict, locator: str, url: str, observed: datetime) ->
     identity = _identity(product)
     evidence = {"name": WebEvidence(locator=f"{locator}.name", value=title)}
     evidence.update({key: WebEvidence(locator=f"{locator}.{key}", value=value) for key, value in identity.items()})
-    attributes: dict[str, str] = {}
     property_values: dict[str, set[str]] = {}
-    for index, attribute in enumerate(_objects(product.get("additionalProperty"))[:60]):
-        name = _scalar(attribute.get("name"))
-        raw_value = attribute.get("value")
-        value = str(raw_value).lower() if isinstance(raw_value, bool) else _scalar(raw_value)
-        if not name or not value:
-            continue
+    for index, name, value in _property_claims(product):
         values = property_values.setdefault(name, set())
         if value in values:
             continue
@@ -319,7 +340,7 @@ def _product_cards(product: dict, locator: str, url: str, observed: datetime) ->
     result = []
     offers = [
         (index, offer) for index, offer in enumerate(_objects(product.get("offers"))[:MAX_PAGES])
-        if _bound_offer(offer, identity)
+        if _bound_offer(offer, identity, title, attributes)
     ]
     for index, offer in offers or [(0, {})]:
         base = f"{locator}.offers[{index}]"
@@ -340,6 +361,7 @@ def _product_cards(product: dict, locator: str, url: str, observed: datetime) ->
             seller=seller,
             article=identity.get("sku", ""),
             model=identity.get("model", ""),
+            manufacturer=identity.get("manufacturer", ""),
             url=url,
             retrieved_at=observed,
             attributes=attributes,
