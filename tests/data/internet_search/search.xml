@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<yandexsearch><response><results><grouping>
+  <group><doc><url>https://supplier.example/compensator</url></doc></group>
+  <group><doc><url>https://catalog.example/compensator</url></doc></group>
+</grouping></results></response></yandexsearch>
