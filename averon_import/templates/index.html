@@ -519,6 +519,13 @@
           <p id="shared-provider-selection-status" class="mode-status warning" role="status" hidden></p>
         </section>
         <div class="modal-footer"><button class="button primary" type="button" id="tender-sourcing-submit" hidden>Запустить подбор по выбранным строкам</button></div>
+
+        {% if internet_search_available %}
+        <section id="internet-sourcing-actions" class="multi-provider-panel" aria-label="Интернет-поиск" hidden>
+          <button class="button secondary" type="button" id="internet-sourcing-start">Интернет</button>
+          <button class="button text" type="button" id="internet-sourcing-latest">Последний интернет-поиск</button>
+        </section>
+        {% endif %}
         <div class="modal-footer"><button class="button primary" type="button" id="shared-sourcing-start" hidden>Запустить подбор</button></div>
         <div id="sourcing-content" class="sourcing-content"><p class="hint">Выберите позицию, чтобы начать поиск.</p></div>
     </div>

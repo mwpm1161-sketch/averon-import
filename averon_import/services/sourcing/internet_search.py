@@ -1,0 +1,267 @@
+"""Offline-only composition for single-row internet sourcing."""
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from datetime import datetime, timezone
+from pathlib import Path
+from threading import RLock
+from typing import Literal, Protocol
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict
+
+from averon_import.services.jobs import INTERNET_SOURCING, JobCoordinator, stable_fingerprint
+from averon_import.services.sourcing.models import ProductIntent
+from averon_import.services.sourcing.product_understanding import build_fallback_intent
+from averon_import.services.sourcing.providers.contracts import (
+    ProviderAffinity,
+    ProviderFailureCategory,
+    ProviderSearchOutcome,
+    ProviderSearchRequestIdentity,
+    ProviderSearchState,
+    ProviderSelection,
+)
+from averon_import.services.sourcing.providers.execution import (
+    ProviderExecutionScope,
+    ProviderRequestCounter,
+    ProviderRunner,
+)
+from averon_import.services.sourcing.service import SourcingService
+from averon_import.services.sourcing.web_content import (
+    MAX_PAGES,
+    WEB_PROVIDER,
+    InvalidWebContent,
+    WebCard,
+    page_cards,
+    search_urls,
+)
+
+
+class OfflineWebTransport(Protocol):
+    def search_xml(self, public_name: str) -> bytes: ...
+    def page_html(self, url: str) -> bytes: ...
+
+
+class WebSelection(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    card_id: str
+    variant_id: str
+    selected_at: datetime
+
+
+class WebRun(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_id: str
+    revision: int
+    row_fingerprint: str
+    created_at: datetime
+    status: Literal["queued", "running", "completed", "empty", "partial", "failed", "interrupted"]
+    cards: tuple[WebCard, ...] = ()
+    reason: str | None = None
+    selection: WebSelection | None = None
+
+
+class StaleWebRun(ValueError):
+    pass
+
+
+class UnknownWebCard(ValueError):
+    pass
+
+
+class _OfflineWebAdapter:
+    key = WEB_PROVIDER
+    affinity = ProviderAffinity(adapter_revision="offline-xml-v1")
+
+    def __init__(
+        self, transport: OfflineWebTransport, publish: Callable[[WebCard], WebCard],
+    ) -> None:
+        self.transport = transport
+        self.publish = publish
+
+    def request_identity(
+        self, intent: ProductIntent, *, limit: int, execution_scope_id: str,
+    ) -> ProviderSearchRequestIdentity:
+        return ProviderSearchRequestIdentity(
+            execution_scope_id=execution_scope_id,
+            provider_key=self.key,
+            request_fingerprint=stable_fingerprint([intent.source_text, limit]),
+            affinity=self.affinity,
+            limit=limit,
+        )
+
+    def execute_search(
+        self, intent: ProductIntent, *, limit: int, request_counter: ProviderRequestCounter,
+    ) -> ProviderSearchOutcome:
+        # Both calls are local fixture reads. The outbound counter remains zero.
+        urls = search_urls(self.transport.search_xml(intent.source_text))
+        offers = []
+        seen = set()
+        page_failed = False
+        for url in urls:
+            try:
+                cards = page_cards(self.transport.page_html(url), url)
+            except (InvalidWebContent, OSError):
+                page_failed = True
+                continue
+            for card in cards:
+                if card.card_id in seen:
+                    continue
+                published = self.publish(card)
+                offers.append(published.offer())
+                seen.add(card.card_id)
+                if len(offers) >= limit:
+                    break
+            if len(offers) >= limit:
+                break
+        if page_failed:
+            state = ProviderSearchState.PARTIAL_SUCCESS if offers else ProviderSearchState.FAILURE
+        else:
+            state = ProviderSearchState.SUCCESS if offers else ProviderSearchState.EMPTY
+        return ProviderSearchOutcome(
+            provider_key=self.key,
+            state=state,
+            offers=tuple(offers),
+            request_count=request_counter.request_count,
+            failure_category=ProviderFailureCategory.INVALID_RESPONSE if page_failed else None,
+            affinity=self.affinity,
+        )
+
+
+class InternetSearchLite:
+    """Durable run snapshots in one process. Constructed only by test fixtures in package 1."""
+
+    def __init__(
+        self, root: Path, transport: OfflineWebTransport, write_json: Callable[[Path, object], None],
+    ) -> None:
+        self.root = root
+        self.transport = transport
+        self.write_json = write_json
+        self.lock = RLock()
+        self.active: set[Path] = set()
+
+    def folder(self, owner: str, document_id: str, row_id: str) -> Path:
+        return self.root / stable_fingerprint([owner, document_id, row_id])
+
+    def _save(self, path: Path, run: WebRun) -> WebRun:
+        self.write_json(path, run.model_dump(mode="json"))
+        return run
+
+    def _read(self, path: Path) -> WebRun:
+        run = WebRun.model_validate_json(path.read_bytes())
+        if run.run_id != path.stem:
+            raise ValueError("Internet run identity mismatch")
+        if run.status in {"queued", "running"} and path not in self.active:
+            run = self._save(path, run.model_copy(update={"status": "interrupted", "reason": "interrupted"}))
+        return run
+
+    def read(self, folder: Path, run_id: str) -> WebRun:
+        if not re.fullmatch(r"[a-f0-9]{32}", run_id):
+            raise FileNotFoundError
+        with self.lock:
+            return self._read(folder / f"{run_id}.json")
+
+    def latest(self, folder: Path) -> WebRun | None:
+        with self.lock:
+            return max(
+                (self._read(path) for path in folder.glob("*.json")),
+                key=lambda run: run.created_at,
+                default=None,
+            )
+
+    def start(
+        self, folder: Path, row: dict, revision: int, owner: str,
+        service: SourcingService, jobs: JobCoordinator, enabled: Callable[[], bool],
+    ) -> WebRun:
+        fingerprint = stable_fingerprint(row)
+        name = row["name"]
+        # The exact saved name is the only fixture query. No AI or source rewrite.
+        intent = build_fallback_intent({**row, "source_text": name}).model_copy(
+            update={"source_text": name},
+        )
+        with self.lock:
+            previous = self.latest(folder)
+            if (previous and previous.status in {"queued", "running"}
+                    and previous.revision == revision and previous.row_fingerprint == fingerprint):
+                return previous
+            run = WebRun(
+                run_id=uuid4().hex,
+                revision=revision,
+                row_fingerprint=fingerprint,
+                created_at=datetime.now(timezone.utc),
+                status="queued",
+            )
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"{run.run_id}.json"
+            self._save(path, run)
+            self.active.add(path)
+
+        def release() -> None:
+            with self.lock:
+                self.active.discard(path)
+
+        def execute(progress) -> None:
+            if enabled():
+                self._execute(path, intent, service)
+
+        try:
+            jobs.submit(execute, lane=INTERNET_SOURCING, kind=WEB_PROVIDER, owner_id=owner,
+                        release_callbacks=[release])
+        except Exception:
+            release()
+            with self.lock:
+                self._save(path, run.model_copy(update={"status": "failed", "reason": "admission"}))
+            raise
+        return run
+
+    def _execute(self, path: Path, intent: ProductIntent, service: SourcingService) -> None:
+        with self.lock:
+            run = self._read(path)
+            self._save(path, run.model_copy(update={"status": "running"}))
+
+        def publish(card: WebCard) -> WebCard:
+            match = service.matcher.match(intent, [card.offer()])[0]
+            card = card.model_copy(update={"match": match.decision})
+            with self.lock:
+                current = self._read(path)
+                self._save(path, current.model_copy(update={"cards": (*current.cards, card)}))
+            return card
+
+        try:
+            execution = service.execute_provider_selection(
+                intent,
+                selection=ProviderSelection(provider_keys=(WEB_PROVIDER,)),
+                limit=MAX_PAGES,
+                execution_scope=ProviderExecutionScope(execution_scope_id=run.run_id),
+                provider_runner=ProviderRunner({WEB_PROVIDER: _OfflineWebAdapter(self.transport, publish)}),
+            )
+            outcome = execution.outcomes[0]
+            success = outcome.state in {ProviderSearchState.SUCCESS, ProviderSearchState.EMPTY}
+        except Exception:
+            success = False
+
+        with self.lock:
+            current = self._read(path)
+            if current.cards:
+                status = "completed" if success else "partial"
+            else:
+                status = "empty" if success else "failed"
+            reason = None if success else "source_error"
+            self._save(path, current.model_copy(update={"status": status, "reason": reason}))
+
+    def select(
+        self, folder: Path, run_id: str, card_id: str, variant_id: str, row: dict, revision: int,
+    ) -> WebRun:
+        with self.lock:
+            run = self.read(folder, run_id)
+            if revision != run.revision or stable_fingerprint(row) != run.row_fingerprint:
+                raise StaleWebRun
+            if not any(card.card_id == card_id and card.variant_id == variant_id for card in run.cards):
+                raise UnknownWebCard
+            if run.selection and (run.selection.card_id, run.selection.variant_id) == (card_id, variant_id):
+                return run
+            selection = WebSelection(card_id=card_id, variant_id=variant_id, selected_at=datetime.now(timezone.utc))
+            return self._save(folder / f"{run_id}.json", run.model_copy(update={"selection": selection}))

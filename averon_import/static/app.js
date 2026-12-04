@@ -1294,6 +1294,11 @@ function renderSharedProviderSelectionPanel() {
   if (!panel || !start) return;
   const sourcing = state.sourcing;
   const sharedBeforeRun = sourcing?.modalContext === "shared" && ["before_run", "failed"].includes(sourcing.modalPhase);
+  const internetPanel = $("#internet-sourcing-actions");
+  if (internetPanel) {
+    internetPanel.hidden = !(sharedBeforeRun && sourcing.pendingSourcing?.kind === "row" && state.document?.document_id);
+  }
+
   const visible = sharedBeforeRun && sourcing.sourceMode === "provider_only";
   panel.hidden = !visible;
   start.hidden = !sharedBeforeRun;
@@ -1473,6 +1478,9 @@ function setSourcingModalPhase(phase, context = state.sourcing?.modalContext || 
   if (!state.sourcing) return;
   state.sourcing.modalPhase = phase;
   state.sourcing.modalContext = phase === "closed" ? "none" : context;
+  for (const control of $("#sourcing-modal")?.querySelectorAll?.(".sourcing-mode-controls, .modal-footer") || []) {
+    control.hidden = context === "internet";
+  }
   if (phase === "closed") {
     state.sourcing.reviewDetailNavigation = {sourceRowId:null, showCompletion:false, showEarlierActionableHint:false, requestPending:false};
     state.sourcing.fuzzyConfirmation = null;
@@ -6331,6 +6339,135 @@ function renderSourcingResult(result, row = null) {
   content.innerHTML = `${renderSourcingNotices(result.notices)}${renderSourcingRouteExplanation(route)}${renderProductUnderstanding(result.understanding)}<div class="intent-summary"><div><small>Нормализованное наименование</small><b>${escapeHtml(intent.normalized_name || intent.source_text || "Не определено")}</b></div><div><small>Класс</small><b>${escapeHtml(intent.product_class || "Не определён")}</b></div><div><small>Количество</small><b>${quantity}</b></div><div class="intent-badges"><span class="technical-badge">${result.ai_mode === "qwen" ? "Qwen · AI Studio" : "Без AI · резервный режим"}</span>${Object.entries(intent.attributes || {}).map(([key, value]) => `<span class="technical-badge">${escapeHtml(key)}: ${escapeHtml(String(value))}</span>`).join("")}</div></div>${mainResult}${alternativeList}`;
 }
 
+
+function internetSearchUrl(row) {
+  return `/api/documents/${encodeURIComponent(state.document.document_id)}/sourcing/internet/${encodeURIComponent(row.id)}`;
+}
+
+function renderInternetRun(payload, choose) {
+  const {run, current} = payload;
+  const content = $("#sourcing-content");
+  if (!run) {
+    content.innerHTML = '<p class="hint">Для этой позиции ещё нет сохранённого интернет-поиска.</p>';
+    return;
+  }
+  const statuses = {
+    queued: "Поиск в очереди",
+    running: "Проверяем предложения",
+    completed: "Поиск завершён",
+    empty: "Проверяемых предложений не найдено",
+    partial: "Поиск завершён частично. Полученные карточки сохранены.",
+    failed: "Не удалось получить или проверить предложения",
+    interrupted: "Поиск прерван. Полученные карточки сохранены.",
+  };
+  const labels = {
+    name: "Изделие", sku: "Артикул", seller: "Продавец", price: "Цена",
+    priceCurrency: "Валюта", unitText: "Единица цены",
+  };
+  const canSelect = current && !["queued", "running"].includes(run.status);
+  const cards = run.cards.map((card, index) => {
+    const url = safeOfferUrl(card.url);
+    const selected = run.selection?.card_id === card.card_id;
+    const price = card.price
+      ? `${escapeHtml(card.price.amount)} ${escapeHtml(card.price.currency)} <small>/ ${escapeHtml(card.price.unit)}</small>`
+      : "Цена не подтверждена";
+    const attributes = Object.entries(card.attributes).map(([name, value]) =>
+      `<span>${escapeHtml(name)}: ${escapeHtml(value)}</span>`).join("");
+    const evidence = Object.entries(card.evidence).map(([key, proof]) =>
+      `<li><b>${escapeHtml(labels[key] || key.replace(/^attribute:/, ""))}</b> — ${escapeHtml(proof.value)} <small>(${escapeHtml(proof.locator)})</small></li>`).join("");
+    return `<article class="offer-card">
+      <div class="offer-card-heading">${renderSourcingDecision(card.match)}<b>${escapeHtml(card.title)}</b></div>
+      <div class="offer-price">${price}</div>
+      <div class="offer-meta"><span>${escapeHtml(card.seller || "Продавец не указан")}</span>
+      ${card.article ? `<span>Артикул: ${escapeHtml(card.article)}</span>` : ""}<span>${escapeHtml(new Date(card.retrieved_at).toLocaleString("ru-RU"))}</span></div>
+      ${attributes ? `<div class="offer-meta">${attributes}</div>` : ""}
+      <details class="offer-explanation"><summary>Доказательства</summary><ul>${evidence}</ul></details>
+      ${url ? `<a class="button text" target="_blank" rel="noopener noreferrer" href="${escapeHtml(url)}">Открыть источник ↗</a>` : ""}
+      ${canSelect || selected ? `<button type="button" class="button secondary" data-internet-card="${index}" ${selected ? "disabled" : ""}>${selected ? "Предложение сохранено" : "Сохранить предложение"}</button>` : ""}
+    </article>`;
+  }).join("");
+  content.innerHTML = `<p class="mode-status" role="status">${escapeHtml(statuses[run.status] || "Статус неизвестен")}</p>
+    ${current ? "" : '<p class="sourcing-warning">Позиция изменилась. Для нового выбора повторите поиск.</p>'}
+    ${cards}`;
+  if (!canSelect) return;
+  const buttons = [...content.querySelectorAll("[data-internet-card]:not(:disabled)")];
+  for (const button of buttons) {
+    button.addEventListener("click", async () => {
+      if (button.disabled) return;
+      buttons.forEach((item) => { item.disabled = true; });
+      const saved = await choose(run.cards[Number(button.dataset.internetCard)]);
+      if (!saved) buttons.forEach((item) => { item.disabled = false; });
+    });
+  }
+}
+
+async function openInternetSourcing(start) {
+  const sourcing = state.sourcing;
+  const pending = sourcing.pendingSourcing;
+  const panel = $("#internet-sourcing-actions");
+  if (!panel || panel.hidden || pending?.kind !== "row" || !state.document?.document_id) return;
+  if (state.dirty) {
+    toast("Сохраните правки позиции перед интернет-поиском.", "warning");
+    return;
+  }
+  const url = internetSearchUrl(pending.row);
+  const generation = ++sourcing.requestGeneration;
+  const isCurrent = () => state.sourcing === sourcing && sourcing.requestGeneration === generation;
+  setSourcingModalPhase("running", "internet");
+  renderSharedProviderSelectionPanel();
+  $("#sourcing-subtitle").textContent = "Интернет";
+  $("#sourcing-content").innerHTML = '<p class="mode-status" role="status">Открываем интернет-поиск…</p>';
+  let payload;
+  try {
+    let path = url;
+    if (start) {
+      const queued = await api(url, {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({expected_revision: Number(state.result?.revision || 0)}),
+      });
+      if (!isCurrent()) return;
+      path = `${url}/${encodeURIComponent(queued.run_id)}`;
+    }
+    const show = (payload) => renderInternetRun(payload, async (card) => {
+      if (!isCurrent()) return false;
+      if (state.dirty) {
+        toast("Сохраните правки позиции перед выбором предложения.", "warning");
+        return false;
+      }
+      try {
+        const updated = await api(`${url}/${encodeURIComponent(payload.run.run_id)}/selection`, {
+          method: "PUT", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({card_id: card.card_id, variant_id: card.variant_id}),
+        });
+        if (isCurrent()) show(updated);
+        return true;
+      } catch (error) {
+        if (isCurrent()) toast(error.message, "error");
+        return false;
+      }
+    });
+    do {
+      payload = await api(path);
+      if (!isCurrent()) return;
+      show(payload);
+      if (!["queued", "running"].includes(payload.run?.status)) break;
+      path = `${url}/${encodeURIComponent(payload.run.run_id)}`;
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    } while (isCurrent());
+    if (!isCurrent()) return;
+    setSourcingModalPhase("position_detail", "internet");
+  } catch (error) {
+    if (!isCurrent()) return;
+    setSourcingModalPhase("failed", "shared");
+    renderSharedProviderSelectionPanel();
+    const warning = $("#sourcing-content");
+    const message = `<p class="sourcing-warning" role="status">${escapeHtml(error.message)}</p>`;
+    if (payload?.run?.cards.length) warning.insertAdjacentHTML("afterbegin", message);
+    else warning.innerHTML = message;
+  }
+}
+
+
 async function openSourcingForRow(row) {
   const sourcing = state.sourcing;
   invalidateSourcingOperation(sourcing);
@@ -7547,6 +7684,9 @@ function setupEvents() {
   $("#tender-sourcing-submit").addEventListener("click", () => { void startExcelTenderSourcing(); });
   $("#multi-provider-toggle").addEventListener("change", (event) => { void handleExcelMultiProviderToggle(event); });
   $("#multi-provider-options").addEventListener("change", handleExcelMultiProviderSelection);
+  $("#internet-sourcing-start")?.addEventListener("click", () => { void openInternetSourcing(true); });
+  $("#internet-sourcing-latest")?.addEventListener("click", () => { void openInternetSourcing(false); });
+
   $("#shared-provider-selection-toggle").addEventListener("click", () => { void handleSharedProviderSelectionToggle(); });
   $("#shared-provider-selection-options").addEventListener("change", handleSharedProviderSelection);
   $("#shared-sourcing-start").addEventListener("click", () => { void startSharedSourcing(); });

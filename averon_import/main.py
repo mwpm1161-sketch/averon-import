@@ -217,6 +217,7 @@ from averon_import.services.sourcing.demo_catalog import (
     DEMO_CATALOG_NOTICE,
     DEMO_CATALOG_SOURCE,
 )
+from averon_import.services.sourcing.internet_search import InternetSearchLite, StaleWebRun, UnknownWebCard
 from averon_import.services.sourcing.models import ProductIntent, SourcingSourceMode
 from averon_import.services.sourcing.runtime import VI_CREDENTIAL_LOCK, create_sourcing_runtime
 from averon_import.services.sourcing.product_understanding import build_fallback_intent
@@ -632,6 +633,18 @@ app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static
 templates = Jinja2Templates(directory=PACKAGE_DIR / "templates")
 
 
+# Both switches are required. Package 1 ships no transport composition.
+app.state.internet_search_enabled = False
+app.state.internet_search = None
+
+
+def _internet_search_runtime() -> InternetSearchLite | None:
+    runtime = app.state.internet_search
+    if app.state.internet_search_enabled is True and isinstance(runtime, InternetSearchLite):
+        return runtime
+    return None
+
+
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request):
     return templates.TemplateResponse(
@@ -642,6 +655,7 @@ def index(request: Request):
             "version": APP_VERSION,
             "developer": DEVELOPER,
             "asset_revisions": STATIC_ASSET_REVISIONS,
+            "internet_search_available": _internet_search_runtime() is not None,
         },
     )
 
@@ -5334,6 +5348,109 @@ def sourcing_search(request: SourcingRowRequest):
     finally:
         if lease is not None:
             lease.release()
+
+
+class InternetSearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    expected_revision: int = Field(ge=0)
+
+
+class InternetSelectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    card_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    variant_id: str = Field(min_length=1, max_length=2048)
+
+
+def _require_internet_search() -> InternetSearchLite:
+    runtime = _internet_search_runtime()
+    if runtime is None:
+        raise HTTPException(404, "Интернет-поиск недоступен.")
+    return runtime
+
+
+def _internet_source_row(document_id: str, row_id: str, user: CurrentUser) -> tuple[dict, int]:
+    try:
+        workspace = workspace_service.get(document_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "Документ не найден") from None
+    metadata = workspace_service.read_json(workspace.metadata_path, default={})
+    owner = metadata.get("uploaded_by_user_id")
+    if owner and owner != _job_owner_id(user) and user.role is not Role.ADMIN:
+        raise HTTPException(404, "Документ не найден")
+    result = workspace_service.read_json(workspace.result_path, default={})
+    rows = result.get("rows", []) if isinstance(result, dict) else None
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise HTTPException(409, "Сохранённые позиции повреждены.")
+    rows = [row for row in rows if str(row.get("id")) == row_id]
+    if len(rows) != 1 or rows[0].get("row_type") not in {"item", "component"}:
+        raise HTTPException(404, "Позиция не найдена")
+    return rows[0], _result_revision(result)
+
+
+_INTERNET_ROW_PATH = "/api/documents/{document_id}/sourcing/internet/{row_id}"
+
+
+@app.post(_INTERNET_ROW_PATH, status_code=202, dependencies=[Depends(require_document_activity)])
+def start_internet_search(
+    document_id: str, row_id: str, request: InternetSearchRequest,
+    user: CurrentUser = Depends(require_authenticated),
+):
+    runtime = _require_internet_search()
+    owner = _job_owner_id(user)
+    with document_mutation_locks.for_document(document_id):
+        row, revision = _internet_source_row(document_id, row_id, user)
+        if request.expected_revision != revision:
+            raise HTTPException(409, "Позиция изменена. Обновите результаты документа.")
+        name = row.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name) > 400 or len(name.split()) > 40:
+            raise HTTPException(422, "Для интернет-поиска нужно сохранённое наименование до 400 символов и 40 слов.")
+        try:
+            return runtime.start(
+                runtime.folder(owner, document_id, row_id), row, revision, owner, sourcing_service, job_service,
+                lambda: _internet_search_runtime() is runtime,
+            )
+        except JobAdmissionError as exc:
+            raise _job_admission_http_error(exc) from exc
+
+
+@app.get(_INTERNET_ROW_PATH, dependencies=[Depends(require_document_activity)])
+@app.get(_INTERNET_ROW_PATH + "/{run_id}", dependencies=[Depends(require_document_activity)])
+def get_internet_search(
+    document_id: str, row_id: str, run_id: str | None = None,
+    user: CurrentUser = Depends(require_authenticated),
+):
+    runtime = _require_internet_search()
+    with document_mutation_locks.for_document(document_id):
+        row, revision = _internet_source_row(document_id, row_id, user)
+        folder = runtime.folder(_job_owner_id(user), document_id, row_id)
+        try:
+            run = runtime.read(folder, run_id) if run_id is not None else runtime.latest(folder)
+        except FileNotFoundError:
+            raise HTTPException(404, "Запуск интернет-поиска не найден.") from None
+        return {
+            "run": run,
+            "current": bool(run and run.revision == revision and run.row_fingerprint == stable_fingerprint(row)),
+        }
+
+
+@app.put(_INTERNET_ROW_PATH + "/{run_id}/selection", dependencies=[Depends(require_document_activity)])
+def select_internet_offer(
+    document_id: str, row_id: str, run_id: str, request: InternetSelectionRequest,
+    user: CurrentUser = Depends(require_authenticated),
+):
+    runtime = _require_internet_search()
+    with document_mutation_locks.for_document(document_id):
+        row, revision = _internet_source_row(document_id, row_id, user)
+        try:
+            run = runtime.select(
+                runtime.folder(_job_owner_id(user), document_id, row_id),
+                run_id, request.card_id, request.variant_id, row, revision,
+            )
+        except (FileNotFoundError, UnknownWebCard):
+            raise HTTPException(404, "Предложение не найдено в этом запуске.") from None
+        except StaleWebRun:
+            raise HTTPException(409, "Позиция изменилась. Выполните поиск повторно.") from None
+        return {"run": run, "current": True}
 
 
 @app.post("/api/sourcing/search-intent", dependencies=[Depends(require_authenticated)])
