@@ -13,8 +13,9 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict
 
 from averon_import.services.jobs import INTERNET_SOURCING, Job, stable_fingerprint
+from averon_import.services.sourcing.matching import OfferMatcher
 from averon_import.services.sourcing.models import MatchDecision, ProductIntent
-from averon_import.services.sourcing.web_requirements import build_web_intent
+from averon_import.services.sourcing.web_requirements import WebTechnicalValidator, build_web_intent
 from averon_import.services.sourcing.providers.contracts import (
     ProviderAffinity,
     ProviderFailureCategory,
@@ -250,13 +251,14 @@ class InternetSearchLite:
             self._save(path, run.model_copy(update={"status": "running"}))
 
         def publish(card: WebCard) -> WebCard:
-            match = service.matcher.match(intent, [card.offer()])[0]
+            validator = WebTechnicalValidator(card.observation_conflicts, card.ambiguous_attributes)
+            match = OfferMatcher(validator).match(intent, [card.offer()])[0]
             decision = match.decision
-            if source_conflicts and decision != MatchDecision.REJECT:
+            if (source_conflicts or card.observation_conflicts) and decision != MatchDecision.REJECT:
                 decision = MatchDecision.REVIEW
             card = card.model_copy(update={
                 "match": decision,
-                "match_details": WebMatchDetails.from_match(match, source_conflicts),
+                "match_details": WebMatchDetails.from_match(match, source_conflicts, card.observation_conflicts),
             })
             card = card.model_copy(update={"card_version": stable_fingerprint([
                 run.run_id, run.revision, run.row_fingerprint, card.model_dump(mode="json"),

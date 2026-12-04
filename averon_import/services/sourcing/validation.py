@@ -67,6 +67,7 @@ class ValidationResult:
     missing: tuple[str, ...] = ()
     preferred_differences: tuple[str, ...] = ()
     model_evidence_source: str = ""
+    ambiguous: tuple[str, ...] = ()
 
 
 def _norm(value: object) -> str:
@@ -443,6 +444,8 @@ def explanation_for(result: ValidationResult) -> str:
         parts.append("Отличается: " + ", ".join(result.preferred_differences))
     if result.missing:
         parts.append("Не подтверждено: " + ", ".join(result.missing))
+    if result.ambiguous:
+        parts.append("Неоднозначно: " + ", ".join(result.ambiguous))
     if result.conflicts:
         parts.append("Не подходит: " + ", ".join(result.conflicts))
     return "; ".join(parts) or "Недостаточно структурированных данных для сравнения"

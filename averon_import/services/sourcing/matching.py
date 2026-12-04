@@ -24,7 +24,7 @@ class OfferMatcher:
             evidence = self.validator.validate(intent, offer)
             if evidence.conflicts:
                 decision = MatchDecision.REJECT
-            elif evidence.missing:
+            elif evidence.missing or evidence.ambiguous:
                 decision = MatchDecision.REVIEW
             elif evidence.preferred_differences:
                 decision = MatchDecision.ALTERNATIVE
@@ -49,6 +49,7 @@ class OfferMatcher:
                     "supporting_matches": list(evidence.supporting_matches),
                     "model_evidence_source": evidence.model_evidence_source,
                     "preferred_differences": list(evidence.preferred_differences),
+                    **({"ambiguous_attributes": list(evidence.ambiguous)} if evidence.ambiguous else {}),
                 },
             )
             provisional.append((

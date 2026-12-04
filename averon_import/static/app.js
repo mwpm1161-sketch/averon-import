@@ -6369,10 +6369,11 @@ function renderInternetRun(payload, choose) {
   const cards = run.cards.map((card, index) => {
     const url = safeOfferUrl(card.url);
     const selected = run.selection?.card_version === card.card_version && run.selection?.card_id === card.card_id;
+    const terms = card.terms || {};
     const price = card.card_version && card.price
       ? `${escapeHtml(card.price.amount)} ${escapeHtml(card.price.currency)} <small>/ ${escapeHtml(card.price.unit)}</small>`
-      : "Цена не подтверждена";
-    const terms = card.terms || {};
+      : terms.kind === "minimum" ? "Минимальная цена"
+        : terms.kind === "conditional" ? "Цена с условиями" : "Цена не подтверждена";
     const vatLabels = {
       included: "НДС включён", excluded: "Цена без НДС",
       conflict: "Противоречивые сведения о НДС", unknown: "НДС не указан",
@@ -6386,6 +6387,9 @@ function renderInternetRun(payload, choose) {
     }
     const match = card.match_details;
     const matchNotes = [match?.explanation];
+    if (match?.observation_conflicts?.length) {
+      matchNotes.push("Противоречивые сведения источника: " + match.observation_conflicts.join(", "));
+    }
     if (match?.source_conflicts?.length) {
       matchNotes.push(`Противоречие в исходных требованиях: ${match.source_conflicts.join(", ")}`);
     }

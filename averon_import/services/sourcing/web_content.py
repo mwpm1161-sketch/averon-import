@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from xml.etree import ElementTree
 
 from lxml.etree import ParserError
@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict
 from averon_import.core.unit_normalization import normalize_unit_family
 from averon_import.services.jobs import stable_fingerprint
 from averon_import.services.sourcing.models import MatchDecision, MatchResult, Offer
-from averon_import.services.sourcing.web_requirements import web_offer_attributes
+from averon_import.services.sourcing.web_requirements import collect_web_attributes, compare_web_values
 
 
 WEB_PROVIDER = "internet"
@@ -91,16 +91,22 @@ class WebMatchDetails(BaseModel):
     conflicting_attributes: tuple[str, ...] = ()
     missing_attributes: tuple[str, ...] = ()
     source_conflicts: tuple[str, ...] = ()
+    observation_conflicts: tuple[str, ...] = ()
+    ambiguous_attributes: tuple[str, ...] = ()
     explanation: str = ""
 
     @classmethod
-    def from_match(cls, match: MatchResult, source_conflicts: tuple[str, ...]) -> WebMatchDetails:
+    def from_match(
+        cls, match: MatchResult, source_conflicts: tuple[str, ...], observation_conflicts: tuple[str, ...],
+    ) -> WebMatchDetails:
         return cls(
             matched_attributes=tuple(match.matched_attributes),
             supporting_attributes=tuple(match.supporting_attributes),
             conflicting_attributes=tuple(match.conflicting_attributes),
             missing_attributes=tuple(match.missing_attributes),
             source_conflicts=source_conflicts,
+            observation_conflicts=observation_conflicts,
+            ambiguous_attributes=tuple(match.deterministic_evidence.get("ambiguous_attributes", ())),
             explanation=match.explanation,
         )
 
@@ -108,6 +114,7 @@ class WebMatchDetails(BaseModel):
 class WebTerms(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    kind: Literal["exact", "minimum", "conditional", "unconfirmed"] = "unconfirmed"
     amount: Decimal | None = None
     currency: str | None = None
     currency_verified: bool = False
@@ -133,14 +140,21 @@ class WebCard(BaseModel):
     terms: WebTerms = WebTerms()
     attributes: dict[str, str]
     evidence: dict[str, WebEvidence]
+    observation_conflicts: tuple[str, ...] = ()
+    ambiguous_attributes: tuple[str, ...] = ()
     match: MatchDecision = MatchDecision.REVIEW
     match_details: WebMatchDetails | None = None
 
     def offer(self) -> Offer:
         """Identity projection only. Commercial selection must never use it."""
-        attributes = web_offer_attributes(self.attributes)
+        facts = list(self.attributes.items())
         if self.model:
-            attributes["model"] = self.model
+            facts.append(("model", self.model))
+        if self.article:
+            facts.append(("article", self.article))
+        attributes, _, _ = collect_web_attributes(facts)
+        for key in (*self.observation_conflicts, *self.ambiguous_attributes):
+            attributes.pop(key, None)
         return Offer(
             offer_id=self.card_id,
             provider=WEB_PROVIDER,
@@ -171,27 +185,47 @@ def _microdata(node) -> dict:
     item: dict = {"@type": _item_type(node)}
     if node.get("itemid"):
         item["@id"] = node.get("itemid")
+    if node.get("itemref"):
+        item["_unresolved"] = True
+
+    def add(name: str, value: object) -> None:
+        item.setdefault(name, []).append(value)
 
     def collect(parent) -> None:
         for child in parent:
+            names = child.get("itemprop", "").split()
             # Even a recovered or nested table row is a separate record.
             if _excluded_html(child) or child.tag == "tr":
-                continue
-            name = child.get("itemprop", "")
-            if "itemscope" in child.attrib:
-                if name and _item_type(child) not in {"Product", "ProductGroup"}:
-                    item.setdefault(name, []).append(_microdata(child))
-                continue
-            if name:
-                value = child.get("content") or child.get("value")
-                if not value and not any(
-                    _excluded_html(descendant) or "itemscope" in descendant.attrib or descendant.tag == "tr"
+                if "itemOffered" in names or item["@type"] in ("Offer", "AggregateOffer") and any(
+                    "itemOffered" in descendant.get("itemprop", "").split()
                     for descendant in child.iterdescendants()
                 ):
-                    value = child.text_content().strip()
-                item.setdefault(name, []).append(value)
-            else:
+                    add("itemOffered", None)
+                continue
+            if "itemscope" in child.attrib:
+                for name in names:
+                    if name == "itemOffered" or _item_type(child) not in {"Product", "ProductGroup"}:
+                        add(name, _microdata(child))
+                continue
+            if not names:
                 collect(child)
+                continue
+
+            content = child.get("content") or child.get("value")
+            scoped = not any(
+                _excluded_html(descendant) or "itemscope" in descendant.attrib or descendant.tag == "tr"
+                for descendant in child.iterdescendants()
+            )
+            visible = child.text_content().strip() if scoped else ""
+            for name in names:
+                if name == "itemOffered":
+                    reference = child.get("href") or child.get("src") or content
+                    add(name, {"@id": reference} if reference else None)
+                else:
+                    add(name, content or visible)
+                    if name == "price" and (not scoped or visible and visible != content and content):
+                        add("_visible_price", visible if scoped else None)
+            collect(child)
 
     collect(node)
     return {
@@ -215,7 +249,20 @@ def _scalar(value: object, limit: int = 300) -> str:
 # Currencies recognized in this slice. Other labels remain visible as observations.
 _CURRENCIES = frozenset("AED AMD AUD AZN BYN CAD CHF CNY EUR GBP GEL HKD INR JPY KRW KGS KZT RUB TRY UAH USD UZS".split())
 _IDENTITY_KEYS = ("sku", "@id", "model", "mpn", "variant", "gtin", "brand", "manufacturer")
-_CONDITIONAL_PRICE_FIELDS = {"minPrice", "maxPrice", "eligibleQuantity", "eligibleTransactionVolume", "validForMemberTier"}
+_CONDITIONAL_PRICE_FIELDS = (
+    "maxPrice", "eligibleQuantity", "eligibleTransactionVolume",
+    "validForMemberTier", "priceType", "validFrom", "validThrough",
+)
+_MINIMUM = re.compile(r"^(?:от|from|starting at|не менее|≥|>=)\s*(\d+(?:[.,]\d+)?)(?![\d.,])(?:\s.*)?$", re.I)
+_PRICE_NUMBER = r"\d{1,12}(?:[.,]\d{1,4})?"
+_PRICE_LABEL = re.compile(
+    rf"(?:цена\s*:\s*|price\s*:\s*)?({_PRICE_NUMBER})\s*(₽|руб\.?|[A-Z]{{3}})?\Z",
+    re.IGNORECASE,
+)
+_CONDITION_TEXT = re.compile(
+    rf"({_PRICE_NUMBER})\s*(?:₽|руб\.?|[A-Z]{{3}})?\s+(?:при\b|только\b|for\b|when\b).+",
+    re.IGNORECASE,
+)
 _VAT_VALUES = {"true": "included", "1": "included", "false": "excluded", "0": "excluded"}
 
 
@@ -245,20 +292,45 @@ def _commercial(offer: dict, base: str) -> tuple[WebTerms, WebPrice | None, dict
                 if value:
                     key = field if field not in evidence else f"{field} [{index}.{position}]"
                     suffix = f"[{position}]" if isinstance(raw, list) else ""
-                    evidence[key] = WebEvidence(locator=f"{locator}.{field}{suffix}", value=value)
+                    label = "visibleText" if field == "_visible_price" else field
+                    evidence[key] = WebEvidence(locator=f"{locator}.{label}{suffix}", value=value)
         return values
 
-    amounts = {_amount(value) for value in observations("price")}
+    numeric = observations("price") + observations("_visible_price")
+    floors = observations("minPrice") + observations("lowPrice")
+    amounts = {_amount(value) for value in floors}
+    visible_currencies = []
+    minimum = bool(floors or offer.get("@type") == "AggregateOffer")
+    conditional_text = False
+    for value in numeric:
+        lower = _MINIMUM.fullmatch(value)
+        restricted = _CONDITION_TEXT.fullmatch(value)
+        label = _PRICE_LABEL.fullmatch(value)
+        parsed = lower or restricted or label
+        amounts.add(_amount(parsed.group(1) if parsed else value))
+        minimum = minimum or lower is not None
+        conditional_text = conditional_text or restricted is not None
+        if label and label.group(2):
+            symbol = label.group(2)
+            visible_currencies.append("RUB" if symbol.casefold() in {"₽", "руб", "руб."} else symbol.upper())
+
+    for field in _CONDITIONAL_PRICE_FIELDS:
+        observations(field)
+    conditional = conditional_text or any(
+        any(field in item for field in _CONDITIONAL_PRICE_FIELDS) or item.get("_unresolved")
+        for _, item in sources
+    )
     currencies = observations("priceCurrency")
     units = observations("unitText")
     vats = {_VAT_VALUES[value.casefold()] for value in observations("valueAddedTaxIncluded")
             if value.casefold() in _VAT_VALUES}
 
-    currency_codes = {value.upper() for value in currencies}
+    currency_codes = {value.upper() for value in currencies + visible_currencies}
     unit_families = {normalize_unit_family(value) for value in units}
     currency = currencies[0] if currencies and len(currency_codes) == 1 else None
     unit = units[0] if units and (len(set(units)) == 1 or len(unit_families) == 1 and None not in unit_families) else None
     terms = WebTerms(
+        kind="conditional" if conditional else "minimum" if minimum else "unconfirmed",
         amount=next(iter(amounts)) if len(amounts) == 1 else None,
         currency=currency,
         currency_verified=bool(currency and currency.upper() in _CURRENCIES),
@@ -266,13 +338,22 @@ def _commercial(offer: dict, base: str) -> tuple[WebTerms, WebPrice | None, dict
         unit_verified=bool(unit and normalize_unit_family(unit)),
         vat="conflict" if len(vats) > 1 else next(iter(vats), "unknown"),
     )
-    conditional = any(_CONDITIONAL_PRICE_FIELDS.intersection(item) for _, item in sources)
     price = None
     if (terms.amount is not None and terms.currency_verified and terms.unit_verified
-            and terms.vat != "conflict" and not conditional and len(specs) <= 1):
+            and terms.vat != "conflict" and not conditional and not minimum and len(specs) <= 1):
         assert currency and unit
         price = WebPrice(amount=terms.amount, currency=currency.upper(), unit=unit)
+        terms = terms.model_copy(update={"kind": "exact"})
     return terms, price, evidence
+
+
+def _reference_id(url: str, value: str) -> str:
+    if not value:
+        return ""
+    try:
+        return urljoin(url, value)
+    except ValueError:
+        return ""
 
 
 def _identity(item: dict) -> dict[str, str]:
@@ -297,30 +378,54 @@ def _property_claims(item: dict):
 
 
 def _bound_offer(
-    offer: dict, identity: dict[str, str], title: str, attributes: dict[str, str],
+    offer: dict, identity: dict[str, str], title: str, attributes: dict[str, str], url: str,
 ) -> bool:
-    if offer.get("@type") != "Offer":
+    if offer.get("@type") not in ("Offer", "AggregateOffer") or offer.get("_unresolved"):
         return False
+
+    def matches(markers: dict[str, str]) -> bool:
+        for key, value in markers.items():
+            present = identity.get(key)
+            if present is None:
+                return False
+            if key == "@id":
+                reference = _reference_id(url, value)
+                if not reference or _reference_id(url, present) != reference:
+                    return False
+            elif compare_web_values(present, value, key) != "match":
+                return False
+        return True
+
     markers = {key: value for key, value in _identity(offer).items() if key != "@id"}
+    if any(key in offer and key not in markers for key in _IDENTITY_KEYS if key != "@id"):
+        return False
     if "itemOffered" in offer:
         item = offer["itemOffered"]
-        if not isinstance(item, dict):
+        if isinstance(item, str):
+            item = {"@id": item}
+        if not isinstance(item, dict) or item.get("_unresolved") or item.get("@type") not in (None, "", "Product"):
             return False
         reference = _identity(item)
-        if not reference or any(identity.get(key) != value for key, value in reference.items()):
+        if not reference or any(key in item and key not in reference for key in _IDENTITY_KEYS):
+            return False
+        if not matches(reference):
             return False
         ref_title = _scalar(item.get("name"))
-        if ref_title and ref_title.casefold() != title.casefold():
+        if "name" in item and (not ref_title or compare_web_values(ref_title, title, "name") != "match"):
             return False
-        present = web_offer_attributes(attributes)
+        present, _, _ = collect_web_attributes(attributes.items())
         for _, name, value in _property_claims(item):
-            ref = web_offer_attributes({name: value})
-            if any(present.get(key) != wanted for key, wanted in ref.items()):
+            ref, _, _ = collect_web_attributes([(name, value)])
+            if any(key not in present or compare_web_values(present[key], wanted, key) != "match"
+                   for key, wanted in ref.items()):
                 return False
-    return all(identity.get(key) == value for key, value in markers.items())
+    return matches(markers)
 
 
-def _product_cards(product: dict, locator: str, url: str, observed: datetime) -> list[WebCard]:
+def _product_cards(
+    product: dict, locator: str, url: str, observed: datetime,
+    known_offers: dict[str, tuple[dict, str]],
+) -> list[WebCard]:
     if product.get("@type") != "Product" or product.get("hasVariant"):
         return []
     title = _scalar(product.get("name"))
@@ -338,15 +443,37 @@ def _product_cards(product: dict, locator: str, url: str, observed: datetime) ->
         label = f"attribute:{name}" if len(values) == 1 else f"attribute:{name} [{index}]"
         evidence[label] = WebEvidence(locator=f"{locator}.additionalProperty[{index}]", value=value)
     attributes = {key: next(iter(values)) for key, values in property_values.items() if len(values) == 1}
-    variant = stable_fingerprint([identity, title, {key: sorted(values) for key, values in property_values.items()}])
+    facts = [(name, value) for name, values in property_values.items() for value in sorted(values)]
+    facts.extend((key, value) for key, value in identity.items() if key != "@id")
+    article = identity.get("sku", "")
+    if article:
+        facts.append(("article", article))
+    _, observation_conflicts, ambiguities = collect_web_attributes(facts)
+    product_key = {**identity}
+    if "@id" in product_key:
+        reference = _reference_id(url, product_key.pop("@id"))
+        if reference:
+            product_key["@id"] = reference
+    established = "@id" in product_key or "gtin" in product_key or {"sku", "model"} <= product_key.keys()
+    variant = stable_fingerprint([
+        product_key, title,
+        {} if established else {key: sorted(values) for key, values in property_values.items()},
+    ])
 
     result = []
-    offers = [
-        (index, offer) for index, offer in enumerate(_objects(product.get("offers"))[:MAX_PAGES])
-        if _bound_offer(offer, identity, title, attributes)
-    ]
-    for index, offer in offers or [(0, {})]:
-        base = f"{locator}.offers[{index}]"
+    offers = []
+    for index, entry in enumerate(_objects(product.get("offers"))[:MAX_PAGES]):
+        offer, base = entry, f"{locator}.offers[{index}]"
+        if set(offer) == {"@id"} and isinstance(offer["@id"], str):
+            offer, base = known_offers.get(_reference_id(url, offer["@id"]), (offer, base))
+        if _bound_offer(offer, identity, title, attributes, url):
+            offers.append((offer, base))
+        else:
+            field = "itemOffered" if "itemOffered" in offer else "@id" if set(entry) == {"@id"} else "@type"
+            evidence[f"offer_binding [{index}]"] = WebEvidence(
+                locator=f"{base}.{field}", value="Связь предложения с изделием не подтверждена",
+            )
+    for offer, base in offers or [({}, locator)]:
         raw_seller = offer.get("seller")
         seller = _scalar(raw_seller.get("name")) if isinstance(raw_seller, dict) else ""
         seller_id = _scalar(raw_seller.get("@id"), 2048) if isinstance(raw_seller, dict) else ""
@@ -357,12 +484,31 @@ def _product_cards(product: dict, locator: str, url: str, observed: datetime) ->
             item_evidence["seller"] = WebEvidence(locator=f"{base}.seller.name", value=seller)
         if seller_id:
             item_evidence["seller_id"] = WebEvidence(locator=f"{base}.seller.@id", value=seller_id)
+        item_offered = offer.get("itemOffered")
+        if isinstance(item_offered, dict):
+            markers = _identity(item_offered)
+            if "sku" in markers and not {"@id", "gtin", "model"}.intersection(markers):
+                item_evidence["offer_item_sku"] = WebEvidence(
+                    locator=f"{base}.itemOffered.sku", value=markers["sku"],
+                )
+        offer_id = _scalar(offer.get("@id"), 2048)
+        offer_url = _scalar(offer.get("url"), 2048)
+        if offer_id:
+            item_evidence["offer_id"] = WebEvidence(locator=f"{base}.@id", value=offer_id)
+        if (not seller or not product_key or product.get("_unresolved") or observation_conflicts
+                or ambiguities or "@id" in offer and not _reference_id(url, offer_id)):
+            if terms.kind == "exact":
+                terms = terms.model_copy(update={"kind": "unconfirmed"})
+            price = None
         result.append(WebCard(
-            card_id=stable_fingerprint([url, variant, seller_id, seller]),
+            card_id=stable_fingerprint([
+                url, variant, _reference_id(url, seller_id), seller,
+                _reference_id(url, offer_id), _reference_id(url, offer_url),
+            ]),
             variant_id=variant,
             title=title,
             seller=seller,
-            article=identity.get("sku", ""),
+            article=article,
             model=identity.get("model", ""),
             manufacturer=identity.get("manufacturer", ""),
             url=url,
@@ -370,14 +516,14 @@ def _product_cards(product: dict, locator: str, url: str, observed: datetime) ->
             attributes=attributes,
             evidence=item_evidence,
             terms=terms,
-            price=price if seller and identity else None,
+            price=price,
+            observation_conflicts=tuple(sorted(observation_conflicts)),
+            ambiguous_attributes=tuple(sorted(ambiguities)),
         ))
     return result
 
 
 def _reconcile(first: WebCard, second: WebCard) -> WebCard:
-    if first.price == second.price and first.terms == second.terms:
-        return first
     left, right = first.terms, second.terms
     evidence = dict(first.evidence)
     for key, proof in second.evidence.items():
@@ -386,9 +532,14 @@ def _reconcile(first: WebCard, second: WebCard) -> WebCard:
             evidence[key] = proof
         elif old.value != proof.value:
             evidence[f"{key} ({proof.locator})"] = proof
+    attributes = {**second.attributes, **first.attributes}
+    update = {"attributes": attributes, "evidence": evidence}
+    if left == right:
+        return first.model_copy(update=update)
     vats = {left.vat, right.vat} - {"unknown"}
     vat = "conflict" if len(vats) > 1 else next(iter(vats), "unknown")
     terms = WebTerms(
+        kind=left.kind if left.kind == right.kind and left.kind in {"minimum", "conditional"} else "unconfirmed",
         amount=left.amount if left.amount == right.amount else None,
         currency=left.currency if left.currency == right.currency else None,
         currency_verified=left.currency == right.currency and left.currency_verified and right.currency_verified,
@@ -396,7 +547,40 @@ def _reconcile(first: WebCard, second: WebCard) -> WebCard:
         unit_verified=left.unit == right.unit and left.unit_verified and right.unit_verified,
         vat=vat,
     )
-    return first.model_copy(update={"price": None, "terms": terms, "evidence": evidence})
+    return first.model_copy(update={**update, "price": None, "terms": terms})
+
+
+def _merge_group(group: list[WebCard]) -> list[WebCard]:
+    if len(group) == 1:
+        return group
+    known: dict[str, object] = {}
+    compatible = True
+    for card in group:
+        facts = card.offer().attributes
+        if card.observation_conflicts or card.ambiguous_attributes or any(
+            key in known and compare_web_values(known[key], value, key) != "match"
+            for key, value in facts.items()
+        ):
+            compatible = False
+            break
+        known.update(facts)
+
+    variants: dict[str, WebCard] = {}
+    for card in group:
+        if not compatible:
+            # There is no unique compatible variant for enrichment in this
+            # group. Keep each distinct set of observations with its own offer.
+            observations = sorted({
+                (name.split(" [", 1)[0], item.value)
+                for name, item in card.evidence.items() if name.startswith("attribute:")
+            })
+            card = card.model_copy(update={
+                "variant_id": stable_fingerprint([card.variant_id, observations]),
+                "card_id": stable_fingerprint([card.card_id, observations]),
+            })
+        prior = variants.get(card.card_id)
+        variants[card.card_id] = card if prior is None else _reconcile(prior, card)
+    return list(variants.values())
 
 
 def _json_claims(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -412,6 +596,19 @@ def _json_claims(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return record
 
 
+def _json_items(payload: object, locator: str, depth: int = 0):
+    if depth >= 32:
+        return
+    if isinstance(payload, list):
+        for index, item in enumerate(payload):
+            yield from _json_items(item, f"{locator}[{index}]", depth + 1)
+    elif isinstance(payload, dict):
+        if "@graph" in payload:
+            yield from _json_items(payload["@graph"], f"{locator}.@graph", depth + 1)
+        else:
+            yield payload, locator
+
+
 def page_cards(payload: bytes, url: str) -> list[WebCard]:
     if len(payload) > MAX_BODY or not source_url(url):
         raise InvalidWebContent("Invalid HTML source")
@@ -421,7 +618,7 @@ def page_cards(payload: bytes, url: str) -> list[WebCard]:
     except ParserError:
         return []
     observed = datetime.now(timezone.utc)
-    cards: dict[str, WebCard] = {}
+    groups: dict[str, list[WebCard]] = {}
     for index, node in enumerate(page.iter()):
         if any(_excluded_html(parent) for parent in node.iterancestors()):
             continue
@@ -430,15 +627,53 @@ def page_cards(payload: bytes, url: str) -> list[WebCard]:
                 raw = json.loads(node.text or "", parse_float=Decimal, object_pairs_hook=_json_claims)
             except (ValueError, RecursionError):
                 continue
-            products = _objects(raw.get("@graph")) if isinstance(raw, dict) and "@graph" in raw else _objects(raw)
-            source = f"JSON-LD[{index}]"
+            products = list(_json_items(raw, f"JSON-LD[{index}]"))
         elif not _excluded_html(node) and "itemscope" in node.attrib and _item_type(node) == "Product":
-            products = [_microdata(node)]
-            source = f"HTML[{index}]"
+            products = [(_microdata(node), f"HTML[{index}]")]
         else:
             continue
-        for offset, product in enumerate(products):
-            for card in _product_cards(product, f"{source}[{offset}]", url, observed):
-                earlier = cards.get(card.card_id)
-                cards[card.card_id] = card if earlier is None else _reconcile(earlier, card)
-    return list(cards.values())[:MAX_PAGES]
+        known_offers = {}
+        duplicate_ids = set()
+        for item, locator in products:
+            if item.get("@type") in ("Offer", "AggregateOffer") and isinstance(item.get("@id"), str):
+                key = _reference_id(url, item["@id"])
+                if not key:
+                    continue
+                if key in known_offers and known_offers[key][0] != item:
+                    duplicate_ids.add(key)
+                known_offers.setdefault(key, (item, locator))
+        for key in duplicate_ids:
+            known_offers.pop(key)
+        for product, locator in products:
+            for card in _product_cards(product, locator, url, observed, known_offers):
+                groups.setdefault(card.card_id, []).append(card)
+    merged = [card for group in groups.values() for card in _merge_group(group)]
+    offer_products: dict[str, set[str]] = {}
+    sku_products: dict[str, set[str]] = {}
+    for card in merged:
+        reference = card.evidence.get("offer_id")
+        if reference:
+            offer_products.setdefault(_reference_id(url, reference.value), set()).add(card.variant_id)
+        if card.article:
+            sku_products.setdefault(card.article, set()).add(card.variant_id)
+    cards = []
+    for card in merged[:MAX_PAGES]:
+        reference = card.evidence.get("offer_id")
+        sku_reference = card.evidence.get("offer_item_sku")
+        if sku_reference and len(sku_products.get(sku_reference.value, ())) > 1:
+            ambiguous = sku_reference
+        elif reference and len(offer_products[_reference_id(url, reference.value)]) > 1:
+            ambiguous = reference
+        else:
+            ambiguous = None
+        if ambiguous:
+            kind = "unconfirmed" if card.terms.kind == "exact" else card.terms.kind
+            card = card.model_copy(update={
+                "price": None,
+                "terms": card.terms.model_copy(update={"kind": kind}),
+                "evidence": {**card.evidence, "offer_binding": WebEvidence(
+                    locator=ambiguous.locator, value="Предложение может относиться к нескольким изделиям",
+                )},
+            })
+        cards.append(card)
+    return cards
