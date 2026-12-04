@@ -26,6 +26,8 @@ def _collect(entries: Iterable[tuple[str, Any]]) -> tuple[dict[str, Any], set[st
     conflicts: set[str] = set()
     for name, value in entries:
         key = web_attribute_key(name)
+        if isinstance(value, bool):
+            value = str(value).lower()
         if not key or value is None or (
             isinstance(value, str) and value.strip().casefold() in {"", "-", "—", "не указано", "unknown"}
         ):

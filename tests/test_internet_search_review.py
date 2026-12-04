@@ -258,3 +258,13 @@ def test_review_item_offered_contradicts_variant_characteristics():
         }),
     )), COMPENSATOR)
     assert card.attributes[characteristic["name"]] == "0,92" and card.price is None
+
+
+def test_review_false_arbitrary_requirement_matches_false_observation(scenario):
+    scenario.row["required_attributes"] = {"Импульсная синхронизация": False}
+    scenario.save_result()
+    _, card = run_with(scenario, product(additionalProperty=[
+        {"name": "Импульсная синхронизация", "value": False},
+    ]))
+    assert card["match"] == "MATCH"
+    assert "импульсная синхронизация" in card["match_details"]["matched_attributes"]
