@@ -12,8 +12,8 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict
 
 from averon_import.services.jobs import INTERNET_SOURCING, JobCoordinator, stable_fingerprint
-from averon_import.services.sourcing.models import ProductIntent
-from averon_import.services.sourcing.product_understanding import build_fallback_intent
+from averon_import.services.sourcing.models import MatchDecision, ProductIntent
+from averon_import.services.sourcing.web_requirements import build_web_intent
 from averon_import.services.sourcing.providers.contracts import (
     ProviderAffinity,
     ProviderFailureCategory,
@@ -33,6 +33,7 @@ from averon_import.services.sourcing.web_content import (
     WEB_PROVIDER,
     InvalidWebContent,
     WebCard,
+    WebMatchDetails,
     page_cards,
     search_urls,
 )
@@ -77,9 +78,10 @@ class _OfflineWebAdapter:
     affinity = ProviderAffinity(adapter_revision="offline-xml-v1")
 
     def __init__(
-        self, transport: OfflineWebTransport, publish: Callable[[WebCard], WebCard],
+        self, transport: OfflineWebTransport, public_name: str, publish: Callable[[WebCard], WebCard],
     ) -> None:
         self.transport = transport
+        self.public_name = public_name
         self.publish = publish
 
     def request_identity(
@@ -88,7 +90,7 @@ class _OfflineWebAdapter:
         return ProviderSearchRequestIdentity(
             execution_scope_id=execution_scope_id,
             provider_key=self.key,
-            request_fingerprint=stable_fingerprint([intent.source_text, limit]),
+            request_fingerprint=stable_fingerprint([self.public_name, intent.fingerprint, limit]),
             affinity=self.affinity,
             limit=limit,
         )
@@ -97,7 +99,7 @@ class _OfflineWebAdapter:
         self, intent: ProductIntent, *, limit: int, request_counter: ProviderRequestCounter,
     ) -> ProviderSearchOutcome:
         # Both calls are local fixture reads. The outbound counter remains zero.
-        urls = search_urls(self.transport.search_xml(intent.source_text))
+        urls = search_urls(self.transport.search_xml(self.public_name))
         offers = []
         seen = set()
         page_failed = False
@@ -177,11 +179,8 @@ class InternetSearchLite:
         service: SourcingService, jobs: JobCoordinator, enabled: Callable[[], bool],
     ) -> WebRun:
         fingerprint = stable_fingerprint(row)
-        name = row["name"]
-        # The exact saved name is the only fixture query. No AI or source rewrite.
-        intent = build_fallback_intent({**row, "source_text": name}).model_copy(
-            update={"source_text": name},
-        )
+        public_name = row["name"]
+        intent, source_conflicts = build_web_intent(row)
         with self.lock:
             previous = self.latest(folder)
             if (previous and previous.status in {"queued", "running"}
@@ -205,7 +204,7 @@ class InternetSearchLite:
 
         def execute(progress) -> None:
             if enabled():
-                self._execute(path, intent, service)
+                self._execute(path, public_name, intent, source_conflicts, service)
 
         try:
             jobs.submit(execute, lane=INTERNET_SOURCING, kind=WEB_PROVIDER, owner_id=owner,
@@ -217,14 +216,23 @@ class InternetSearchLite:
             raise
         return run
 
-    def _execute(self, path: Path, intent: ProductIntent, service: SourcingService) -> None:
+    def _execute(
+        self, path: Path, public_name: str, intent: ProductIntent,
+        source_conflicts: tuple[str, ...], service: SourcingService,
+    ) -> None:
         with self.lock:
             run = self._read(path)
             self._save(path, run.model_copy(update={"status": "running"}))
 
         def publish(card: WebCard) -> WebCard:
             match = service.matcher.match(intent, [card.offer()])[0]
-            card = card.model_copy(update={"match": match.decision})
+            decision = match.decision
+            if source_conflicts and decision != MatchDecision.REJECT:
+                decision = MatchDecision.REVIEW
+            card = card.model_copy(update={
+                "match": decision,
+                "match_details": WebMatchDetails.from_match(match, source_conflicts),
+            })
             with self.lock:
                 current = self._read(path)
                 self._save(path, current.model_copy(update={"cards": (*current.cards, card)}))
@@ -236,7 +244,7 @@ class InternetSearchLite:
                 selection=ProviderSelection(provider_keys=(WEB_PROVIDER,)),
                 limit=MAX_PAGES,
                 execution_scope=ProviderExecutionScope(execution_scope_id=run.run_id),
-                provider_runner=ProviderRunner({WEB_PROVIDER: _OfflineWebAdapter(self.transport, publish)}),
+                provider_runner=ProviderRunner({WEB_PROVIDER: _OfflineWebAdapter(self.transport, public_name, publish)}),
             )
             outcome = execution.outcomes[0]
             success = outcome.state in {ProviderSearchState.SUCCESS, ProviderSearchState.EMPTY}

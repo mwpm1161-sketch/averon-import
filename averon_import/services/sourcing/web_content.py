@@ -13,7 +13,8 @@ from xml.etree import ElementTree
 from pydantic import BaseModel, ConfigDict
 
 from averon_import.services.jobs import stable_fingerprint
-from averon_import.services.sourcing.models import MatchDecision, Offer
+from averon_import.services.sourcing.models import MatchDecision, MatchResult, Offer
+from averon_import.services.sourcing.web_requirements import web_offer_attributes
 
 
 WEB_PROVIDER = "internet"
@@ -80,6 +81,28 @@ class WebPrice(BaseModel):
     unit: str
 
 
+class WebMatchDetails(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    matched_attributes: tuple[str, ...] = ()
+    supporting_attributes: tuple[str, ...] = ()
+    conflicting_attributes: tuple[str, ...] = ()
+    missing_attributes: tuple[str, ...] = ()
+    source_conflicts: tuple[str, ...] = ()
+    explanation: str = ""
+
+    @classmethod
+    def from_match(cls, match: MatchResult, source_conflicts: tuple[str, ...]) -> WebMatchDetails:
+        return cls(
+            matched_attributes=tuple(match.matched_attributes),
+            supporting_attributes=tuple(match.supporting_attributes),
+            conflicting_attributes=tuple(match.conflicting_attributes),
+            missing_attributes=tuple(match.missing_attributes),
+            source_conflicts=source_conflicts,
+            explanation=match.explanation,
+        )
+
+
 class WebCard(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -94,6 +117,7 @@ class WebCard(BaseModel):
     attributes: dict[str, str]
     evidence: dict[str, WebEvidence]
     match: MatchDecision = MatchDecision.REVIEW
+    match_details: WebMatchDetails | None = None
 
     def offer(self) -> Offer:
         """Identity projection only. Commercial selection must never use it."""
@@ -106,7 +130,7 @@ class WebCard(BaseModel):
             price=None,
             price_unit="",
             url=self.url,
-            attributes=self.attributes,
+            attributes=web_offer_attributes(self.attributes),
             retrieved_at=self.retrieved_at,
         )
 
