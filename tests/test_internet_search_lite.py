@@ -160,21 +160,21 @@ def test_real_routes_extract_prove_and_save_offline(scenario):
     first, second = run["cards"]
     assert scenario.transport.queries == [NAME]
     assert scenario.transport.visits == [COMPENSATOR, UNPRICED]
-    assert first["url"] == COMPENSATOR and first["variant_id"] == "FQ-17"
+    assert first["url"] == COMPENSATOR and first["article"] == "FQ-17"
     assert first["seller"] == "Лабораторные системы"
     assert first["price"] == {"amount": "1250.40", "currency": "RUB", "unit": "комплект"}
     assert first["attributes"] == {"Когерентность фронта": "0,92", "Импульсная синхронизация": "false"}
     assert first["evidence"]["price"]["locator"].endswith("offers[1].price")
-    assert second["url"] == UNPRICED and second["variant_id"] == "FQ-17"
+    assert second["url"] == UNPRICED and second["article"] == "FQ-17"
     assert second["attributes"] == {"Геометрия волновода": "Трапециевидная"}
     assert second["price"] is None
-    assert "price" not in second["evidence"] and "unitText" not in second["evidence"]
+    assert second["evidence"]["price"]["value"] == "2590" and "unitText" not in second["evidence"]
 
     # A browsable card without a price can be selected. The repeat is idempotent.
     first_save = scenario.selection(path, second)
     assert first_save.status_code == 200
     chosen = first_save.json()["run"]["selection"]
-    assert chosen["card_id"] == second["card_id"] and chosen["variant_id"] == "FQ-17"
+    assert chosen["card_id"] == second["card_id"] and chosen["variant_id"] == second["variant_id"]
     assert scenario.selection(path, second).json()["run"]["selection"] == chosen
     assert scenario.request("GET").json()["run"]["selection"] == chosen
     assert scenario.workspace.result_path.read_bytes() == original
@@ -332,6 +332,6 @@ def test_html_product_block_preserves_arbitrary_characteristics_for_second_categ
     card, = scenario.wait(scenario.start(), status="completed")["cards"]
     assert scenario.transport.queries == ["Насос НЦ-4"]
     assert scenario.transport.visits == [PUMP]
-    assert card["variant_id"] == "НЦ-4"
+    assert card["article"] == "НЦ-4"
     assert card["attributes"] == {"Межосевое расстояние": "110 мм"}
     assert card["price"] is None
