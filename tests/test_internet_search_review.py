@@ -268,3 +268,16 @@ def test_review_false_arbitrary_requirement_matches_false_observation(scenario):
     ]))
     assert card["match"] == "MATCH"
     assert "импульсная синхронизация" in card["match_details"]["matched_attributes"]
+
+
+def test_review_conflicting_vat_observations_in_one_offer():
+    card, = page_cards(json_page(product(offers=offer(valueAddedTaxIncluded=[True, False]))), COMPENSATOR)
+    assert card.terms.vat == "conflict" and card.price is None
+
+
+def test_review_duplicate_json_keys_do_not_silently_discard_tax_conflict():
+    page = json_page(product(offers=offer(valueAddedTaxIncluded=True))).replace(
+        b'"valueAddedTaxIncluded": true', b'"valueAddedTaxIncluded": true, "valueAddedTaxIncluded": false',
+    )
+    card, = page_cards(page, COMPENSATOR)
+    assert card.terms.vat == "conflict" and card.price is None

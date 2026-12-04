@@ -238,11 +238,14 @@ def _commercial(offer: dict, base: str) -> tuple[WebTerms, WebPrice | None, dict
             if field not in item:
                 continue
             raw = item[field]
-            value = str(raw).lower() if isinstance(raw, bool) else _scalar(raw)
-            values.append(value)
-            if value:
-                key = field if field not in evidence else f"{field} [{index}]"
-                evidence[key] = WebEvidence(locator=f"{locator}.{field}", value=value)
+            observations_at_source = raw if isinstance(raw, list) else [raw]
+            for position, observation in enumerate(observations_at_source):
+                value = str(observation).lower() if isinstance(observation, bool) else _scalar(observation)
+                values.append(value)
+                if value:
+                    key = field if field not in evidence else f"{field} [{index}.{position}]"
+                    suffix = f"[{position}]" if isinstance(raw, list) else ""
+                    evidence[key] = WebEvidence(locator=f"{locator}.{field}{suffix}", value=value)
         return values
 
     amounts = {_amount(value) for value in observations("price")}
@@ -396,6 +399,19 @@ def _reconcile(first: WebCard, second: WebCard) -> WebCard:
     return first.model_copy(update={"price": None, "terms": terms, "evidence": evidence})
 
 
+def _json_claims(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    record: dict[str, object] = {}
+    for key, value in pairs:
+        if key in record:
+            prior = record[key]
+            left = prior if isinstance(prior, list) else [prior]
+            right = value if isinstance(value, list) else [value]
+            record[key] = [*left, *right]
+        else:
+            record[key] = value
+    return record
+
+
 def page_cards(payload: bytes, url: str) -> list[WebCard]:
     if len(payload) > MAX_BODY or not source_url(url):
         raise InvalidWebContent("Invalid HTML source")
@@ -411,7 +427,7 @@ def page_cards(payload: bytes, url: str) -> list[WebCard]:
             continue
         if node.tag == "script" and node.get("type", "").lower() == "application/ld+json" and "hidden" not in node.attrib:
             try:
-                raw = json.loads(node.text or "", parse_float=Decimal)
+                raw = json.loads(node.text or "", parse_float=Decimal, object_pairs_hook=_json_claims)
             except (ValueError, RecursionError):
                 continue
             products = _objects(raw.get("@graph")) if isinstance(raw, dict) and "@graph" in raw else _objects(raw)
