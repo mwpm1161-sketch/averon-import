@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+import base64
+import json
+
+import pytest
+
+from averon_import.services.sourcing.providers.contracts import ProviderFailureCategory
+from averon_import.services.sourcing.yandex_search_api import (
+    MAX_SEARCH_JSON_BYTES,
+    YandexSearchApiConfig,
+    YandexSearchApiError,
+    YandexSearchApiTransport,
+)
+
+
+_XML = b"<yandexsearch><response><results><grouping /></results></response></yandexsearch>"
+
+
+class _Response:
+    def __init__(self, status=200, body=b"", content_length=None, error=None):
+        self.status = status
+        self.body = body
+        self.content_length = content_length
+        self.error = error
+
+    def getheader(self, name):
+        return str(self.content_length) if name == "Content-Length" and self.content_length is not None else None
+
+    def read1(self, size):
+        if self.error is not None:
+            raise self.error
+        part, self.body = self.body[:size], self.body[size:]
+        return part
+
+
+class _Connection:
+    def __init__(self, response, **kwargs):
+        self.response = response
+        self.kwargs = kwargs
+        self.request_args = None
+        self.closed = False
+
+    def request(self, method, path, *, body, headers):
+        self.request_args = (method, path, body, headers)
+
+    def getresponse(self):
+        return self.response
+
+    def close(self):
+        self.closed = True
+
+
+def _client(response, seen):
+    return YandexSearchApiTransport(
+        YandexSearchApiConfig(folder_id="folder-test", api_key="fixture-secret"),
+        connection_factory=lambda host, **kwargs: seen.append((host, kwargs)) or _Connection(response, **kwargs),
+    )
+
+
+def _response(xml=_XML):
+    return json.dumps({"rawData": base64.b64encode(xml).decode("ascii")}).encode()
+
+
+def test_search_api_uses_current_rest_json_contract_and_decodes_base64_xml():
+    seen = []
+    created = []
+
+    def factory(host, **kwargs):
+        connection = _Connection(_Response(body=_response()), **kwargs)
+        created.append((host, connection))
+        return connection
+
+    transport = YandexSearchApiTransport(
+        YandexSearchApiConfig(folder_id="folder-test", api_key="fixture-secret"),
+        connection_factory=factory,
+    )
+
+    assert transport.search_xml("насос 1500 Вт") == _XML
+    host, connection = created[0]
+    method, path, body, headers = connection.request_args
+    request = json.loads(body)
+    assert host == "searchapi.api.cloud.yandex.net"
+    assert method == "POST" and path == "/v2/web/search"
+    assert request["folderId"] == "folder-test"
+    assert request["query"]["queryText"] == "насос 1500 Вт"
+    assert request["query"]["searchType"] == "SEARCH_TYPE_RU"
+    assert request["responseFormat"] == "FORMAT_XML"
+    assert headers["Authorization"] == "Api-Key fixture-secret"
+    assert "fixture-secret" not in path and "fixture-secret" not in body.decode()
+    assert connection.closed
+
+
+@pytest.mark.parametrize(
+    ("status", "category"),
+    [
+        (401, ProviderFailureCategory.AUTHENTICATION),
+        (403, ProviderFailureCategory.AUTHENTICATION),
+        (429, ProviderFailureCategory.RATE_LIMITED),
+        (503, ProviderFailureCategory.UNAVAILABLE),
+        (404, ProviderFailureCategory.INVALID_RESPONSE),
+    ],
+)
+def test_search_api_maps_http_failures_without_echoing_body(status, category):
+    seen = []
+    transport = _client(_Response(status=status, body=b"credential echo must not escape"), seen)
+    with pytest.raises(YandexSearchApiError) as caught:
+        transport.search_xml("насос")
+    assert caught.value.category is category
+    assert "credential echo" not in str(caught.value)
+    assert len(seen) == 1
+
+
+def test_search_api_timeout_is_unknown_failure_and_never_retried():
+    seen = []
+    transport = _client(_Response(error=TimeoutError("socket timed out")), seen)
+    with pytest.raises(YandexSearchApiError) as caught:
+        transport.search_xml("насос")
+    assert caught.value.category is ProviderFailureCategory.TIMEOUT
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("body", [b"not json", b"{}", b'{"rawData":"%%%"}'])
+def test_search_api_rejects_malformed_response(body):
+    transport = _client(_Response(body=body), [])
+    with pytest.raises(YandexSearchApiError) as caught:
+        transport.search_xml("насос")
+    assert caught.value.category is ProviderFailureCategory.INVALID_RESPONSE
+
+
+def test_search_api_rejects_oversized_http_and_xml_responses():
+    transport = _client(_Response(body=_response(), content_length=MAX_SEARCH_JSON_BYTES + 1), [])
+    with pytest.raises(YandexSearchApiError) as caught:
+        transport.search_xml("насос")
+    assert caught.value.category is ProviderFailureCategory.INVALID_RESPONSE
+
+    too_large_xml = b"x" * (512 * 1024 + 1)
+    transport = _client(_Response(body=_response(too_large_xml)), [])
+    with pytest.raises(YandexSearchApiError) as caught:
+        transport.search_xml("насос")
+    assert caught.value.category is ProviderFailureCategory.INVALID_RESPONSE
+
+
+def test_search_api_rejects_invalid_query_before_transport():
+    seen = []
+    transport = _client(_Response(body=_response()), seen)
+    with pytest.raises(YandexSearchApiError) as caught:
+        transport.search_xml("x" * 401)
+    assert caught.value.category is ProviderFailureCategory.MISCONFIGURED
+    assert seen == []
