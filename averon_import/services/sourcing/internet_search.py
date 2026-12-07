@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Callable
+from copy import deepcopy
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -149,6 +150,49 @@ def plan_web_search_queries(
     return tuple(queries)
 
 
+def _standalone_identity_queries(public_name: str, intent: ProductIntent) -> tuple[str, ...]:
+    queries: list[str] = []
+    seen = {" ".join(public_name.casefold().split())}
+    for value in (intent.article, intent.model):
+        query = _query_text(value)
+        key = " ".join(query.casefold().split())
+        if query and key not in seen:
+            seen.add(key)
+            queries.append(query)
+    return tuple(queries)
+
+
+def _combined_identity_query(public_name: str, intent: ProductIntent) -> str:
+    name = _query_text(intent.normalized_name or public_name)
+    parts = [name] if name else []
+    for value in (intent.model, intent.article):
+        part = _query_text(value)
+        if part and not _phrase_in(name, part) and all(part.casefold() != item.casefold() for item in parts):
+            parts.append(part)
+    return " ".join(parts) if len(parts) > 1 else ""
+
+
+def _interleave_unique_urls(result_sets: list[list[str]], *, limit: int) -> list[str]:
+    """Interleave by rank, redistributing skipped, duplicate, empty, and short results."""
+    if limit <= 0:
+        return []
+    selected: list[str] = []
+    seen: set[str] = set()
+    max_rank = max((len(results) for results in result_sets), default=0)
+    for rank in range(max_rank):
+        for results in result_sets:
+            if rank >= len(results):
+                continue
+            url = results[rank]
+            if url in seen:
+                continue
+            seen.add(url)
+            selected.append(url)
+            if len(selected) >= limit:
+                return selected
+    return selected
+
+
 class WebSelection(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -208,39 +252,72 @@ class _OfflineWebAdapter:
     def execute_search(
         self, intent: ProductIntent, *, limit: int, request_counter: ProviderRequestCounter,
     ) -> ProviderSearchOutcome:
+        card_limit = max(0, min(int(limit), MAX_PAGES))
+        if card_limit == 0:
+            return ProviderSearchOutcome(
+                provider_key=self.key,
+                state=ProviderSearchState.EMPTY,
+                request_count=request_counter.request_count,
+                affinity=self.affinity,
+            )
+
         # All reads are supplied by the offline transport. The outbound counter remains zero.
-        offers = []
-        seen_cards: set[str] = set()
-        seen_urls: set[str] = set()
+        primary_queries = self.queries[:MAX_SEARCH_QUERIES]
+        fallback_queries = _standalone_identity_queries(self.public_name, intent)
+        combined_identity = _combined_identity_query(self.public_name, intent)
+        primary_keys = [" ".join(query.casefold().split()) for query in primary_queries]
+        combined_key = " ".join(combined_identity.casefold().split())
+        fallback_rank = primary_keys.index(combined_key) if combined_key in primary_keys else 0
+
+        query_results: list[list[str]] = []
+        seen_result_urls: set[str] = set()
+        attempted_queries: set[str] = set()
         failed = False
-        for query in self.queries:
+
+        def collect(query: str) -> bool:
+            nonlocal failed
+            key = " ".join(query.casefold().split())
+            if key in attempted_queries or len(attempted_queries) >= MAX_SEARCH_QUERIES:
+                return False
+            attempted_queries.add(key)
             try:
                 urls = search_urls(self.transport.search_xml(query))
             except (InvalidWebContent, OSError):
                 failed = True
-                continue
-            for url in urls:
-                if url in seen_urls:
-                    continue
-                if len(seen_urls) >= MAX_PAGES:
-                    break
-                seen_urls.add(url)
-                try:
-                    cards = page_cards(self.transport.page_html(url), url)
-                except (InvalidWebContent, OSError):
-                    failed = True
-                    continue
-                for card in cards:
-                    if card.card_id in seen_cards:
-                        continue
-                    published = self.publish(card)
-                    offers.append(published.offer())
-                    seen_cards.add(card.card_id)
-                    if len(offers) >= limit:
-                        break
-            if len(offers) >= limit:
+                urls = []
+            novel = any(url not in seen_result_urls for url in urls)
+            seen_result_urls.update(urls)
+            query_results.append(urls)
+            return novel
+
+        for rank, query in enumerate(primary_queries):
+            if len(attempted_queries) >= MAX_SEARCH_QUERIES:
                 break
-            if len(seen_urls) >= MAX_PAGES:
+            novel = collect(query)
+            if rank == fallback_rank and not novel:
+                for fallback in fallback_queries:
+                    if len(attempted_queries) >= MAX_SEARCH_QUERIES:
+                        break
+                    collect(fallback)
+
+        urls = _interleave_unique_urls(query_results, limit=MAX_PAGES)
+        offers = []
+        seen_cards: set[str] = set()
+        for url in urls:
+            try:
+                cards = page_cards(self.transport.page_html(url), url)
+            except (InvalidWebContent, OSError):
+                failed = True
+                continue
+            for card in cards:
+                if card.card_id in seen_cards:
+                    continue
+                published = self.publish(card)
+                offers.append(published.offer())
+                seen_cards.add(card.card_id)
+                if len(offers) >= card_limit:
+                    break
+            if len(offers) >= card_limit:
                 break
         if failed:
             state = ProviderSearchState.PARTIAL_SUCCESS if offers else ProviderSearchState.FAILURE
@@ -315,15 +392,9 @@ class InternetSearchLite:
     ) -> WebRun:
         fingerprint = stable_fingerprint(row)
         public_name = row["name"]
+        row_snapshot = deepcopy(row)
         intent, source_conflicts = build_web_intent(row)
-        proposed_queries: tuple[str, ...] = ()
-        if self.offline_understanding is not None:
-            understanding = self.offline_understanding(dict(row), intent.model_copy(deep=True))
-            if understanding.baseline_intent.source_row_id == intent.source_row_id:
-                # ProductUnderstanding proposals may widen discovery only; matching keeps the baseline intent.
-                proposal = understanding.ai_proposal or understanding.resolved_intent
-                proposed_queries = tuple(proposal.search_queries)
-        queries = plan_web_search_queries(row, intent, proposed_queries=proposed_queries)
+        queries = plan_web_search_queries(row_snapshot, intent)
         with self.lock:
             previous = self.latest(folder)
             if (previous and previous.status in {"queued", "running"}
@@ -360,7 +431,9 @@ class InternetSearchLite:
 
         def execute(_progress) -> None:
             if enabled():
-                self._execute(path, public_name, queries, intent, source_conflicts, service)
+                self._execute(
+                    path, public_name, row_snapshot, queries, intent, source_conflicts, service,
+                )
 
         try:
             submit(execute, lane=INTERNET_SOURCING, kind=WEB_PROVIDER, owner_id=owner,
@@ -373,12 +446,27 @@ class InternetSearchLite:
         return run
 
     def _execute(
-        self, path: Path, public_name: str, queries: tuple[str, ...], intent: ProductIntent,
+        self, path: Path, public_name: str, row: dict, queries: tuple[str, ...], intent: ProductIntent,
         source_conflicts: tuple[str, ...], service: SourcingService,
     ) -> None:
         with self.lock:
             run = self._read(path)
             self._save(path, run.model_copy(update={"status": "running"}))
+
+        if self.offline_understanding is not None:
+            try:
+                understanding = self.offline_understanding(
+                    deepcopy(row), intent.model_copy(deep=True),
+                )
+                if understanding.baseline_intent.source_row_id == intent.source_row_id:
+                    # ProductUnderstanding proposals widen discovery only; matching keeps the baseline intent.
+                    proposal = understanding.ai_proposal or understanding.resolved_intent
+                    queries = plan_web_search_queries(
+                        row, intent, proposed_queries=tuple(proposal.search_queries),
+                    )
+            except Exception:
+                # Understanding is advisory; the deterministic search plan is always available.
+                queries = plan_web_search_queries(row, intent)
 
         def publish(card: WebCard) -> WebCard:
             validator = WebTechnicalValidator(card.observation_conflicts, card.ambiguous_attributes)
