@@ -129,6 +129,60 @@ def test_full_first_page_budget_is_shared_with_alternative_queries(scenario):
     assert len(exact) == 1 and exact[0]["match"] == "MATCH"
 
 
+@pytest.mark.parametrize("catalog_card_count", [19, 20])
+def test_saturated_catalog_page_cannot_consume_alternative_card_budget(scenario, catalog_card_count):
+    scenario.row.update({
+        "name": "Промышленный насос",
+        "code": "A17",
+        "required_attributes": {"Напор": "30 м"},
+    })
+    scenario.save_result()
+    catalog_url = "https://catalog.example/pumps"
+    target_url = "https://supplier.example/pump-a17"
+    calls = []
+    visits = []
+
+    def search_xml(query):
+        calls.append(query)
+        if query == "Промышленный насос":
+            return _search_xml(catalog_url)
+        if query == "Промышленный насос A17":
+            return _search_xml(target_url)
+        return _search_xml()
+
+    catalog_products = [
+        product(
+            **{"@id": f"#catalog-{index}"},
+            name=f"Насос серии {index}",
+            sku=f"C-{index}",
+            offers=offer(),
+        )
+        for index in range(catalog_card_count)
+    ]
+
+    def page_html(url):
+        visits.append(url)
+        if url == catalog_url:
+            return json_page(*catalog_products)
+        return json_page(product(
+            **{"@id": "#product-a17"},
+            name="Промышленный насос",
+            sku="A17",
+            offers=offer(),
+            additionalProperty=[{"name": "Напор", "value": "30 м"}],
+        ))
+
+    scenario.transport.search_xml = search_xml
+    scenario.transport.page_html = page_html
+
+    run = scenario.wait(scenario.start(), status="completed")
+
+    assert len(calls) <= 4
+    assert visits == [catalog_url, target_url]
+    assert len(run["cards"]) == 20
+    assert any(card["url"] == target_url and card["match"] == "MATCH" for card in run["cards"])
+
+
 def test_interleaving_deduplicates_overlapping_and_redistributes_short_results():
     from averon_import.services.sourcing.internet_search import _interleave_unique_urls
 

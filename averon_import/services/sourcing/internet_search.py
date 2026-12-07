@@ -193,6 +193,29 @@ def _interleave_unique_urls(result_sets: list[list[str]], *, limit: int) -> list
     return selected
 
 
+def _interleave_unique_cards(
+    result_sets: list[list[WebCard]], *, limit: int,
+) -> list[WebCard]:
+    """Select cards evenly across page results without reserving unused slots."""
+    if limit <= 0:
+        return []
+    selected: list[WebCard] = []
+    seen: set[str] = set()
+    max_rank = max((len(cards) for cards in result_sets), default=0)
+    for rank in range(max_rank):
+        for cards in result_sets:
+            if rank >= len(cards):
+                continue
+            card = cards[rank]
+            if card.card_id in seen:
+                continue
+            seen.add(card.card_id)
+            selected.append(card)
+            if len(selected) >= limit:
+                return selected
+    return selected
+
+
 class WebSelection(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -301,24 +324,40 @@ class _OfflineWebAdapter:
                     collect(fallback)
 
         urls = _interleave_unique_urls(query_results, limit=MAX_PAGES)
+        page_card_sets: list[list[WebCard]] = []
         offers = []
         seen_cards: set[str] = set()
+
+        def publish(card: WebCard) -> None:
+            published = self.publish(card)
+            offers.append(published.offer())
+            seen_cards.add(card.card_id)
+
         for url in urls:
             try:
                 cards = page_cards(self.transport.page_html(url), url)
             except (InvalidWebContent, OSError):
                 failed = True
                 continue
-            for card in cards:
-                if card.card_id in seen_cards:
-                    continue
-                published = self.publish(card)
-                offers.append(published.offer())
-                seen_cards.add(card.card_id)
-                if len(offers) >= card_limit:
-                    break
+            page_card_sets.append(cards)
+            # Publish one candidate per page as it arrives, so a later source
+            # failure does not erase already available partial results.
+            if len(offers) < card_limit:
+                first_unique = next((card for card in cards if card.card_id not in seen_cards), None)
+                if first_unique is not None:
+                    publish(first_unique)
             if len(offers) >= card_limit:
                 break
+
+        # Fill unused slots from successfully loaded pages, even if another
+        # source failed. Cycling keeps a full catalogue page from consuming them.
+        if len(offers) < card_limit:
+            for card in _interleave_unique_cards(page_card_sets, limit=card_limit):
+                if card.card_id in seen_cards:
+                    continue
+                publish(card)
+                if len(offers) >= card_limit:
+                    break
         if failed:
             state = ProviderSearchState.PARTIAL_SUCCESS if offers else ProviderSearchState.FAILURE
         else:
