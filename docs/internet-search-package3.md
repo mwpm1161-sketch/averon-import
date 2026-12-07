@@ -39,7 +39,7 @@ The DNS resolver uses a bounded worker pool. A timed-out resolution is treated a
 
 Search API operations are counted separately from money. The stored count is not converted into currency, because a current tariff must not be inferred by the application. An operator sets a conservative daily count only after separately agreeing the live-pilot monetary budget.
 
-Each Search API operation gets a durable reservation before the transport call. The row is retained even if the request times out, the process exits, or recording its final diagnostic outcome fails. This intentionally treats an unknown result as consumed. Reservations are scoped to UTC day and run ID. The server hard cap is 100 operations per UTC day and the per-job cap is at most four. The setting defaults to zero, which prevents paid requests. There are no blind retries.
+Each Search API operation first gets a pending reservation, then waits for its serialized rate slot. Immediately before sending, the operation is atomically authorized against the current UTC day and both the per-job and server quotas. A request that has started stays counted if it times out, the process exits, or recording its final diagnostic outcome fails; an unknown result is treated as consumed. Reservations that are stopped before sending are cancelled. The server hard cap is 100 started operations per UTC day, and the per-job cap is at most four across UTC days. The setting defaults to zero, which prevents paid requests. There are no automatic retries.
 
 Page traffic is capped independently: two initial queries, up to 12 initial unique result pages, and additional discovery only while no deterministic `MATCH` candidate exists. The total is at most four Search API queries, 20 HTTP page attempts including redirects/failures, and 20 published cards. Page and card limits are configurable only within those fixed ceilings. Unused capacity can be redistributed among alternative search results.
 
@@ -54,7 +54,9 @@ Page traffic is capped independently: two initial queries, up to 12 initial uniq
 | Published cards per job | 1–20 | 20 |
 | Parallel page downloads | 1–3 | 3 |
 
-The existing Yandex Folder ID is used. The Search API key has a dedicated write-only secret-store entry, separate from Vision/OCR and AI Studio credentials. Only the Windows Credential Manager backend is treated as secure for runtime composition. Readiness reports categories and booleans only; it performs no network check and exposes no secret. A second server-owned gate, `AVERON_INTERNET_SEARCH_SERVER_ENABLED=1`, is required. The server gate is off unless explicitly set.
+The existing Yandex Folder ID is used. The Search API key has a dedicated write-only secret-store entry, separate from Vision/OCR and AI Studio credentials. Only the Windows Credential Manager backend is treated as secure for runtime composition. Readiness reports categories and booleans only; it performs no network check and exposes no secret. A second server-owned gate, `AVERON_INTERNET_SEARCH_SERVER_ENABLED=1`, is required. The server gate is off unless explicitly set. The current feature setting and server gate are rechecked during an active run before understanding, each Search API send, and every page or redirect attempt. Turning the feature setting off stops new operations. The environment value is read dynamically for stopping active work, but turning it on does not compose a runtime that was omitted at startup; enabling it requires a process restart or runtime rebuild.
+
+Internet Search Lite does not initiate Qwen or other AI-provider calls. It may reuse a compatible cached ProductUnderstanding result; on a cache miss it uses the deterministic search plan. Qwen Vision/OCR and AI-backed features in other Averon subsystems keep their existing behavior.
 
 ## Limits
 

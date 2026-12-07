@@ -668,7 +668,11 @@ def _rebuild_internet_search_runtime() -> None:
         DATA_DIR,
         workspace_service.write_json,
         server_gate_enabled=os.environ.get("AVERON_INTERNET_SEARCH_SERVER_ENABLED", "").strip() == "1",
-        offline_understanding=lambda row, _baseline: sourcing_service.understand_row_result(row),
+        offline_understanding=lambda row, _baseline: sourcing_service.cached_understanding_row_result(row),
+        execution_enabled=lambda: (
+            app_settings_service.settings.sourcing.internet_search.enabled is True
+            and os.environ.get("AVERON_INTERNET_SEARCH_SERVER_ENABLED", "").strip() == "1"
+        ),
     )
     app.state.internet_search = runtime
     app.state.internet_search_enabled = runtime is not None

@@ -48,6 +48,7 @@ from averon_import.services.sourcing.internet_search_budget import (
     SERVER_DAILY_SEARCH_OPERATION_CAP,
     PageAttemptBudget,
     PageAttemptLimitExceeded,
+    SearchExecutionDisabled,
     SearchBudgetExceeded,
     SearchBudgetUnavailable,
     SearchOperationBudget,
@@ -55,8 +56,10 @@ from averon_import.services.sourcing.internet_search_budget import (
 
 
 class OfflineWebTransport(Protocol):
-    def search_xml(self, query: str) -> bytes: ...
-    def page_html(self, url: str) -> bytes: ...
+    def search_xml(self, query: str, *, before_request=None, before_send=None) -> bytes: ...
+    def page_html(
+        self, url: str, *, before_resolve=None, before_request=None, before_send=None,
+    ) -> bytes: ...
 
 
 MAX_SEARCH_QUERIES = 4
@@ -317,6 +320,7 @@ class _OfflineWebAdapter:
         per_job_search_limit: int = MAX_SEARCH_QUERIES, daily_search_limit: int = 0,
         page_limit: int = MAX_PAGES, card_limit: int = MAX_PUBLISHED_CARDS,
         parallel_downloads: int = MAX_PAGE_DOWNLOAD_CONCURRENCY,
+        execution_enabled: Callable[[], bool] | None = None,
     ) -> None:
         self.transport = transport
         self.public_name = public_name
@@ -332,10 +336,25 @@ class _OfflineWebAdapter:
         self.page_limit = min(max(0, int(page_limit)), MAX_PAGES)
         self.card_limit = min(max(0, int(card_limit)), MAX_PUBLISHED_CARDS)
         self.parallel_downloads = min(max(1, int(parallel_downloads)), MAX_PAGE_DOWNLOAD_CONCURRENCY)
+        self.execution_enabled = execution_enabled or (lambda: True)
         self.page_attempts = PageAttemptBudget(self.page_limit)
         self.candidate_count = 0
         self.stop_reason: str | None = None
         self._failure_category: ProviderFailureCategory | None = None
+        self.source_disabled = False
+
+    def _is_enabled(self) -> bool:
+        try:
+            enabled = self.execution_enabled() is True
+        except Exception:
+            enabled = False
+        if not enabled:
+            self._disable()
+        return enabled
+
+    def _disable(self) -> None:
+        self.source_disabled = True
+        self.stop_reason = "source_disabled"
 
     def request_identity(
         self, intent: ProductIntent, *, limit: int, execution_scope_id: str,
@@ -390,8 +409,12 @@ class _OfflineWebAdapter:
             key = " ".join(query.casefold().split())
             if key in attempted_queries or len(attempted_queries) >= query_limit or budget_blocked:
                 return False
+            if not self._is_enabled():
+                query_results.append([])
+                return False
             attempted_queries.add(key)
             reservation_id: int | None = None
+            authorized = False
             try:
                 if is_live:
                     reservation_id = self.search_budget.reserve_attempt(
@@ -400,8 +423,30 @@ class _OfflineWebAdapter:
                         daily_limit=self.daily_search_limit,
                     )
                     self.search_budget.wait_for_rate_slot(reservation_id)
-                    request_counter.record_outbound_attempt()
-                payload = self.transport.search_xml(query)
+                    if not self._is_enabled():
+                        raise SearchExecutionDisabled
+
+                    def authorize_start() -> None:
+                        nonlocal authorized
+                        if not self._is_enabled():
+                            raise SearchExecutionDisabled
+                        self.search_budget.authorize_attempt(
+                            reservation_id,
+                            per_job_limit=self.per_job_search_limit,
+                            daily_limit=self.daily_search_limit,
+                        )
+                        request_counter.record_outbound_attempt()
+                        authorized = True
+
+                    payload = self.transport.search_xml(
+                        query,
+                        before_request=lambda: self._require_enabled(),
+                        before_send=authorize_start,
+                    )
+                    if not authorized:
+                        raise SearchBudgetUnavailable
+                else:
+                    payload = self.transport.search_xml(query)
             except SearchBudgetExceeded:
                 budget_blocked = True
                 self.stop_reason = "search_budget_exhausted"
@@ -409,9 +454,17 @@ class _OfflineWebAdapter:
                 query_results.append([])
                 return False
             except SearchBudgetUnavailable:
+                if reservation_id is not None and not authorized:
+                    self.search_budget.cancel_attempt(reservation_id)
                 budget_blocked = True
                 self.stop_reason = "search_budget_unavailable"
                 self._failure_category = ProviderFailureCategory.MISCONFIGURED
+                query_results.append([])
+                return False
+            except SearchExecutionDisabled:
+                if reservation_id is not None and not authorized:
+                    self.search_budget.cancel_attempt(reservation_id)
+                self._disable()
                 query_results.append([])
                 return False
             except Exception as exc:
@@ -419,7 +472,10 @@ class _OfflineWebAdapter:
                 category = getattr(exc, "category", ProviderFailureCategory.TRANSPORT)
                 self._failure_category = category if isinstance(category, ProviderFailureCategory) else ProviderFailureCategory.TRANSPORT
                 if reservation_id is not None:
-                    self.search_budget.record_outcome(reservation_id, _budget_outcome(self._failure_category))
+                    if authorized:
+                        self.search_budget.record_outcome(reservation_id, _budget_outcome(self._failure_category))
+                    else:
+                        self.search_budget.cancel_attempt(reservation_id)
                 query_results.append([])
                 return False
             if reservation_id is not None:
@@ -437,7 +493,7 @@ class _OfflineWebAdapter:
 
         for query in primary_queries:
             collect(query)
-            if budget_blocked:
+            if budget_blocked or self.source_disabled:
                 break
 
         page_card_sets: list[list[WebCard]] = []
@@ -445,6 +501,8 @@ class _OfflineWebAdapter:
 
         def load_new_urls(candidates: list[str], maximum: int) -> None:
             nonlocal failed
+            if not self._is_enabled():
+                return
             urls_to_load = [url for url in candidates if url not in loaded_urls][:maximum]
             if not urls_to_load:
                 return
@@ -460,7 +518,7 @@ class _OfflineWebAdapter:
         load_new_urls(initial_urls, min(INITIAL_PAGE_BUDGET, page_limit))
         self.candidate_count = self._candidate_count(page_card_sets, intent)
 
-        if self.candidate_count < MIN_SEARCH_CANDIDATES and not budget_blocked:
+        if self.candidate_count < MIN_SEARCH_CANDIDATES and not budget_blocked and not self.source_disabled:
             expansion_queries = [
                 *_standalone_identity_queries(self.public_name, intent),
                 *self.queries[len(primary_queries):query_limit],
@@ -474,7 +532,7 @@ class _OfflineWebAdapter:
                 if len(attempted_queries) >= query_limit:
                     break
                 collect(query)
-                if budget_blocked:
+                if budget_blocked or self.source_disabled:
                     break
                 all_urls = _interleave_unique_urls(query_results, limit=page_limit)
                 load_new_urls(all_urls, max(0, page_limit - len(loaded_urls)))
@@ -485,7 +543,8 @@ class _OfflineWebAdapter:
         # A query may return more than the initial 12 pages even when it did
         # not provide enough relevant candidates. Continue only while the
         # validated-candidate threshold remains unmet.
-        if self.candidate_count < MIN_SEARCH_CANDIDATES and len(loaded_urls) < page_limit:
+        if (self.candidate_count < MIN_SEARCH_CANDIDATES and len(loaded_urls) < page_limit
+                and not self.source_disabled):
             all_urls = _interleave_unique_urls(query_results, limit=page_limit)
             load_new_urls(all_urls, page_limit - len(loaded_urls))
             self.candidate_count = self._candidate_count(page_card_sets, intent)
@@ -515,7 +574,7 @@ class _OfflineWebAdapter:
         insufficient_cards = bool(offers) and self.candidate_count < MIN_SEARCH_CANDIDATES
         if insufficient_cards and self.stop_reason is None:
             self.stop_reason = "insufficient_candidates"
-        has_issue = failed or budget_blocked or page_budget_blocked or insufficient_cards
+        has_issue = failed or budget_blocked or page_budget_blocked or insufficient_cards or self.source_disabled
         if has_issue:
             state = ProviderSearchState.PARTIAL_SUCCESS if offers else ProviderSearchState.FAILURE
         else:
@@ -563,8 +622,20 @@ class _OfflineWebAdapter:
             return (host or url).casefold().rstrip(".")
 
         def load(url: str) -> list[WebCard]:
+            if not self._is_enabled():
+                raise SearchExecutionDisabled
             if is_live:
-                payload = self.transport.page_html(url, before_request=self.page_attempts.reserve_attempt)
+                def before_attempt() -> None:
+                    if not self._is_enabled():
+                        raise SearchExecutionDisabled
+                    self.page_attempts.reserve_attempt()
+
+                payload = self.transport.page_html(
+                    url,
+                    before_resolve=lambda: self._require_enabled(),
+                    before_request=before_attempt,
+                    before_send=lambda: self._require_enabled(),
+                )
             else:
                 self.page_attempts.reserve_attempt()
                 payload = self.transport.page_html(url)
@@ -572,7 +643,8 @@ class _OfflineWebAdapter:
 
         with ThreadPoolExecutor(max_workers=self.parallel_downloads, thread_name_prefix="averon-web-page") as pool:
             while pending_indexes or in_flight:
-                while pending_indexes and len(in_flight) < self.parallel_downloads and not blocked_by_budget:
+                while (pending_indexes and len(in_flight) < self.parallel_downloads
+                       and not blocked_by_budget and not self.source_disabled):
                     selected_pos = next((
                         position for position, index in enumerate(pending_indexes)
                         if host_key(urls[index]) not in active_hosts
@@ -595,11 +667,17 @@ class _OfflineWebAdapter:
                     except PageAttemptLimitExceeded:
                         blocked_by_budget = True
                         self.stop_reason = "page_budget_exhausted"
+                    except SearchExecutionDisabled:
+                        self._disable()
                     except Exception:
                         failed = True
         if blocked_by_budget:
             return [page_sets[index] for index in sorted(page_sets)], failed
         return [page_sets[index] for index in sorted(page_sets)], failed
+
+    def _require_enabled(self) -> None:
+        if not self._is_enabled():
+            raise SearchExecutionDisabled
 
 
 def web_filesystem_path(path: Path) -> Path:
@@ -618,7 +696,10 @@ class InternetSearchLite:
 
     def __init__(
         self, transport: OfflineWebTransport, write_json: Callable[[Path, object], None],
-        *, offline_understanding: Callable[[dict, ProductIntent], ProductUnderstandingResult] | None = None,
+        *, offline_understanding: Callable[
+            [dict, ProductIntent], ProductUnderstandingResult | None,
+        ] | None = None,
+        execution_enabled: Callable[[], bool] | None = None,
         search_budget: SearchOperationBudget | None = None,
         per_job_search_limit: int = MAX_SEARCH_QUERIES,
         daily_search_limit: int = 0,
@@ -629,6 +710,7 @@ class InternetSearchLite:
         self.transport = transport
         self.write_json = write_json
         self.offline_understanding = offline_understanding
+        self.execution_enabled = execution_enabled or (lambda: True)
         self.search_budget = search_budget
         self.per_job_search_limit = min(max(1, int(per_job_search_limit)), MAX_SEARCH_QUERIES)
         self.daily_search_limit = min(max(0, int(daily_search_limit)), SERVER_DAILY_SEARCH_OPERATION_CAP)
@@ -711,10 +793,19 @@ class InternetSearchLite:
                     }))
 
         def execute(_progress) -> None:
-            if enabled():
+            def currently_enabled() -> bool:
+                try:
+                    return enabled() is True and self.execution_enabled() is True
+                except Exception:
+                    return False
+
+            if currently_enabled():
                 self._execute(
                     path, public_name, row_snapshot, queries, intent, source_conflicts, service,
+                    execution_enabled=currently_enabled,
                 )
+            else:
+                self._finish_disabled(path)
 
         try:
             submit(execute, lane=INTERNET_SOURCING, kind=WEB_PROVIDER, owner_id=owner,
@@ -729,17 +820,25 @@ class InternetSearchLite:
     def _execute(
         self, path: Path, public_name: str, row: dict, queries: tuple[str, ...], intent: ProductIntent,
         source_conflicts: tuple[str, ...], service: SourcingService,
+        *, execution_enabled: Callable[[], bool],
     ) -> None:
+        if not execution_enabled():
+            self._finish_disabled(path)
+            return
         with self.lock:
             run = self._read(path)
             self._save(path, run.model_copy(update={"status": "running"}))
 
         if self.offline_understanding is not None:
             try:
+                if not execution_enabled():
+                    self._finish_disabled(path)
+                    return
                 understanding = self.offline_understanding(
                     deepcopy(row), intent.model_copy(deep=True),
                 )
-                if understanding.baseline_intent.source_row_id == intent.source_row_id:
+                if (understanding is not None
+                        and understanding.baseline_intent.source_row_id == intent.source_row_id):
                     # ProductUnderstanding proposals widen discovery only; matching keeps the baseline intent.
                     proposal = understanding.ai_proposal or understanding.resolved_intent
                     queries = plan_web_search_queries(
@@ -769,6 +868,7 @@ class InternetSearchLite:
             page_limit=self.page_limit,
             card_limit=self.card_limit,
             parallel_downloads=self.parallel_downloads,
+            execution_enabled=execution_enabled,
         )
         outcome = None
         try:
@@ -800,6 +900,12 @@ class InternetSearchLite:
                 "page_http_attempts": adapter.page_attempts.count,
                 "qualified_candidates": adapter.candidate_count,
             }))
+
+    def _finish_disabled(self, path: Path) -> None:
+        with self.lock:
+            current = self._read(path)
+            status = "partial" if current.cards else "failed"
+            self._save(path, current.model_copy(update={"status": status, "reason": "source_disabled"}))
 
     def select(
         self, folder: Path, run_id: str, card_id: str, variant_id: str, card_version: str,

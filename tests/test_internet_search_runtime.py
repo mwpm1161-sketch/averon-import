@@ -78,6 +78,7 @@ def test_disabled_runtime_does_not_instantiate_any_transport(tmp_path):
 
 def test_ready_runtime_uses_dedicated_secret_and_bounded_settings_without_network(tmp_path):
     settings = _settings(enabled=True, daily_limit=7)
+    enabled = lambda: settings.sourcing.internet_search.enabled is True
     store = SecureMemorySecretStore()
     store.set(YANDEX_SEARCH_API_KEY, "fixture-search-key")
     captured = {}
@@ -90,6 +91,7 @@ def test_ready_runtime_uses_dedicated_secret_and_bounded_settings_without_networ
         settings, store, tmp_path, lambda *_: None,
         server_gate_enabled=True,
         offline_understanding=lambda *_: None,
+        execution_enabled=enabled,
         runtime_factory=factory,
     )
 
@@ -112,4 +114,7 @@ def test_ready_runtime_uses_dedicated_secret_and_bounded_settings_without_networ
     assert captured["card_limit"] == 20
     assert captured["parallel_downloads"] == 3
     assert captured["offline_understanding"] is not None
+    assert captured["execution_enabled"]() is True
+    settings.sourcing.internet_search.enabled = False
+    assert captured["execution_enabled"]() is False
     assert captured["transport"].is_live is True

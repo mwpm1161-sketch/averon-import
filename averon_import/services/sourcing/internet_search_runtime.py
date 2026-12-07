@@ -50,11 +50,16 @@ class YandexInternetWebTransport:
         self._search = search
         self._pages = pages
 
-    def search_xml(self, query: str) -> bytes:
-        return self._search.search_xml(query)
+    def search_xml(self, query: str, *, before_request=None, before_send=None) -> bytes:
+        return self._search.search_xml(
+            query, before_request=before_request, before_send=before_send,
+        )
 
-    def page_html(self, url: str, *, before_request=None) -> bytes:
-        return self._pages.page_html(url, before_request=before_request)
+    def page_html(self, url: str, *, before_resolve=None, before_request=None, before_send=None) -> bytes:
+        return self._pages.page_html(
+            url, before_resolve=before_resolve, before_request=before_request,
+            before_send=before_send,
+        )
 
 
 def _readiness(settings: Any, secret_store: Any, *, server_gate_enabled: bool) -> InternetSearchReadiness:
@@ -140,6 +145,7 @@ def prepare_internet_search_runtime(
     *,
     server_gate_enabled: bool,
     offline_understanding=None,
+    execution_enabled=None,
     runtime_factory: Callable[..., Any] | None = None,
 ) -> tuple[Any | None, InternetSearchReadiness]:
     """Build transports only when all local gates are satisfied; never probes network."""
@@ -172,6 +178,8 @@ def prepare_internet_search_runtime(
         }
         if offline_understanding is not None:
             options["offline_understanding"] = offline_understanding
+        if execution_enabled is not None:
+            options["execution_enabled"] = execution_enabled
         runtime = runtime_factory(transport, write_json, **options)
         return runtime, InternetSearchReadiness(
             status="ready",

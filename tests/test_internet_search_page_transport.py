@@ -14,7 +14,11 @@ from averon_import.services.sourcing.web_page_transport import (
     _PinnedHTTPSConnection,
     _Target,
 )
-from averon_import.services.sourcing.internet_search_budget import PageAttemptBudget, PageAttemptLimitExceeded
+from averon_import.services.sourcing.internet_search_budget import (
+    PageAttemptBudget,
+    PageAttemptLimitExceeded,
+    SearchExecutionDisabled,
+)
 
 
 _PUBLIC_A = "93.184.216.34"
@@ -260,6 +264,63 @@ def test_redirect_requests_share_the_same_page_attempt_budget():
     assert budget.count == 1
     assert len(connections) == 1
     assert connections[0][-1].request_args is not None
+
+
+def test_redirect_is_not_followed_after_source_is_disabled():
+    enabled = [True]
+
+    class DisableOnLocation(_Response):
+        def getheader(self, name):
+            value = super().getheader(name)
+            if name.casefold() == "location":
+                enabled[0] = False
+            return value
+
+    response = DisableOnLocation(status=302, headers={"Location": "/next"})
+    transport, connections = _downloader([response, _Response(_HTML)])
+    resolved = []
+
+    def resolver(host, port, *_args):
+        resolved.append(host)
+        return [_record(socket.AF_INET, _PUBLIC_A, port)]
+
+    transport._resolver = resolver
+
+    def require_enabled():
+        if not enabled[0]:
+            raise SearchExecutionDisabled
+
+    with pytest.raises(SearchExecutionDisabled):
+        transport.page_html(
+            "https://supplier.example/item",
+            before_resolve=require_enabled,
+        )
+    assert resolved == ["supplier.example"]
+    assert len(connections) == 1
+    assert connections[0][-1].request_args is not None
+
+
+def test_page_request_is_not_sent_if_disabled_after_dns_resolution():
+    enabled = [True]
+
+    def resolver(host, port, *_args):
+        enabled[0] = False
+        return [_record(socket.AF_INET, _PUBLIC_A, port)]
+
+    transport, connections = _downloader([_Response(_HTML)], resolver=resolver)
+
+    def require_enabled():
+        if not enabled[0]:
+            raise SearchExecutionDisabled
+
+    with pytest.raises(SearchExecutionDisabled):
+        transport.page_html(
+            "https://supplier.example/item",
+            before_resolve=require_enabled,
+            before_send=require_enabled,
+        )
+    assert len(connections) == 1
+    assert connections[0][-1].request_args is None
 
 
 def test_failed_connection_consumes_page_attempt_budget():

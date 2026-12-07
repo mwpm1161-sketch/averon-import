@@ -70,7 +70,7 @@ class YandexSearchApiTransport:
         self._connection_factory = connection_factory
         self._clock = clock
 
-    def search_xml(self, query: str) -> bytes:
+    def search_xml(self, query: str, *, before_request=None, before_send=None) -> bytes:
         if (
             not isinstance(query, str)
             or not query.strip()
@@ -102,6 +102,10 @@ class YandexSearchApiTransport:
                 SEARCH_API_HOST,
                 timeout=min(self.config.connect_timeout_s, self.config.total_timeout_s),
             )
+            if before_request is not None:
+                before_request()
+            if before_send is not None:
+                before_send()
             connection.request(
                 "POST",
                 SEARCH_API_PATH,

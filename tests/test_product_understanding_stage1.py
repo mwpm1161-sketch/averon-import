@@ -475,6 +475,21 @@ def test_cache_configured_qwen_success_is_cached(tmp_path):
     assert provider.calls == 1
 
 
+def test_internet_search_cache_lookup_never_calls_qwen_on_cache_miss(tmp_path):
+    ai, provider = ai_for({"normalized_name": "Конвектор"})
+    service = make_service(tmp_path, ai)
+
+    assert service.cached_understanding_row_result(source_row()) is None
+    assert provider.calls == 0
+
+    # A separate, explicitly authorized sourcing call can warm the shared
+    # cache; the Internet Search lookup then reuses it without another call.
+    expected = service.understand_row_result(source_row())
+    assert provider.calls == 1
+    assert service.cached_understanding_row_result(source_row()) == expected
+    assert provider.calls == 1
+
+
 def test_m6b_article_alias_participates_in_cold_warm_and_restart_cache_identity(tmp_path):
     ai, provider = ai_for({
         "normalized_name": "Клапан",

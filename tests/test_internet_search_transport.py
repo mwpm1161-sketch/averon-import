@@ -39,9 +39,11 @@ class _Connection:
         self.response = response
         self.kwargs = kwargs
         self.request_args = None
+        self.events = []
         self.closed = False
 
     def request(self, method, path, *, body, headers):
+        self.events.append("request")
         self.request_args = (method, path, body, headers)
 
     def getresponse(self):
@@ -89,6 +91,56 @@ def test_search_api_uses_current_rest_json_contract_and_decodes_base64_xml():
     assert headers["Authorization"] == "Api-Key fixture-secret"
     assert "fixture-secret" not in path and "fixture-secret" not in body.decode()
     assert connection.closed
+
+
+def test_search_api_runs_live_admission_callbacks_immediately_before_request():
+    created = []
+
+    def factory(host, **kwargs):
+        connection = _Connection(_Response(body=_response()), **kwargs)
+        created.append(connection)
+        return connection
+
+    events = []
+    transport = YandexSearchApiTransport(
+        YandexSearchApiConfig(folder_id="folder-test", api_key="fixture-secret"),
+        connection_factory=factory,
+    )
+    def admission_check():
+        assert created[0].request_args is None
+        events.append("admission")
+
+    def final_authorization():
+        assert created[0].request_args is None
+        events.append("authorize")
+
+    assert transport.search_xml(
+        "насос", before_request=admission_check, before_send=final_authorization,
+    ) == _XML
+    assert events == ["admission", "authorize"]
+    assert created[0].events == ["request"]
+
+
+def test_search_api_does_not_send_when_final_admission_check_fails():
+    created = []
+
+    def factory(host, **kwargs):
+        connection = _Connection(_Response(body=_response()), **kwargs)
+        created.append(connection)
+        return connection
+
+    transport = YandexSearchApiTransport(
+        YandexSearchApiConfig(folder_id="folder-test", api_key="fixture-secret"),
+        connection_factory=factory,
+    )
+
+    def disabled():
+        raise RuntimeError("disabled")
+
+    with pytest.raises(RuntimeError, match="disabled"):
+        transport.search_xml("насос", before_send=disabled)
+    assert created[0].request_args is None
+    assert created[0].closed
 
 
 @pytest.mark.parametrize(

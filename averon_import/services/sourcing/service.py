@@ -346,6 +346,17 @@ class SourcingService:
         result, _ = self._understand_row_result_with_cache(row)
         return result
 
+    def cached_understanding_row_result(self, row: dict[str, Any]) -> ProductUnderstandingResult | None:
+        """Return a compatible cached result without invoking any AI provider."""
+
+        source = dict(row)
+        cache_key = self._intent_cache_key(source)
+        current_ai_identity = self.ai.cache_identity()
+        cached = self.cache.get_understanding(cache_key)
+        if cached is not None and self._can_reuse_understanding(cached, current_ai_identity):
+            return cached
+        return None
+
     def _understand_row_result_with_cache(
         self,
         row: dict[str, Any],

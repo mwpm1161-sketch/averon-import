@@ -200,10 +200,16 @@ class SafeWebPageTransport:
         self.max_body_bytes = max_body_bytes
         self.max_redirects = max_redirects
 
-    def page_html(self, url: str, *, before_request: Callable[[], None] | None = None) -> bytes:
+    def page_html(
+        self, url: str, *, before_resolve: Callable[[], None] | None = None,
+        before_request: Callable[[], None] | None = None,
+        before_send: Callable[[], None] | None = None,
+    ) -> bytes:
         deadline = self._clock() + self.total_timeout_s
         current_url = url
         for redirect_count in range(self.max_redirects + 1):
+            if before_resolve is not None:
+                before_resolve()
             parts, scheme, port, host = _parse_public_url(current_url)
             target = _resolve_target(host, port, deadline, self._clock, self._resolver)
             remaining = deadline - self._clock()
@@ -219,6 +225,8 @@ class SafeWebPageTransport:
                 connection = self._open_connection(scheme, host, port, target, min(self.connect_timeout_s, remaining))
                 request_target = _request_target(parts)
                 host_header = f"[{host}]" if ":" in host else host
+                if before_send is not None:
+                    before_send()
                 _request(connection, request_target, host_header)
                 remaining = deadline - self._clock()
                 if remaining <= 0:
