@@ -357,3 +357,74 @@ def test_minimum_prefix_in_one_offer_does_not_change_adjacent_exact_offer():
     terms_by_offer = {card.evidence["offer_id"].value: (card.terms.kind, card.price) for card in cards}
     assert terms_by_offer["#minimum"][0] == "minimum" and terms_by_offer["#minimum"][1] is None
     assert terms_by_offer["#exact"][0] == "exact" and terms_by_offer["#exact"][1] is not None
+
+
+def test_shared_offer_id_blocks_prices_even_when_item_offered_references_are_unique():
+    first = product(**{
+        "@id": "#p1", "sku": "S1", "model": "M1",
+        "offers": offer(**{"@id": "#shared"},
+                         itemOffered={"@id": "#p1", "sku": "S1", "model": "M1"},
+                         price="50"),
+    })
+    second = product(**{
+        "@id": "#p2", "sku": "S2", "model": "M2",
+        "offers": offer(**{"@id": "#shared"},
+                         itemOffered={"@id": "#p2", "sku": "S2", "model": "M2"},
+                         price="60"),
+    })
+    cards = page_cards(json_page(first, second), COMPENSATOR)
+    assert len(cards) == 2
+    assert all(card.price is None and card.terms.kind == "unconfirmed" for card in cards)
+
+
+def test_minimum_prefix_before_nested_price_container_restricts_exact_price():
+    html = """
+      <section itemscope itemtype="https://schema.org/Product" itemid="#p">
+        <meta itemprop="name" content="Product"><meta itemprop="sku" content="S1">
+        <meta itemprop="model" content="M1">
+        <section itemscope itemprop="offers" itemtype="https://schema.org/Offer" itemid="#offer">
+          <span itemscope itemprop="seller" itemtype="https://schema.org/Organization">
+            <meta itemprop="name" content="Seller"></span>
+          <span>от</span>
+          <span><span itemprop="price" content="50">50</span></span>
+          <meta itemprop="priceCurrency" content="RUB"><meta itemprop="unitText" content="шт.">
+        </section>
+      </section>
+    """.encode("utf-8")
+    card, = page_cards(html, COMPENSATOR)
+    assert card.terms.kind == "minimum" and card.price is None
+
+
+def test_item_offered_sku_and_shared_offer_id_guards_both_apply():
+    first = product(**{
+        "@id": "#p1", "sku": "S1", "model": "M1",
+        "offers": offer(**{"@id": "#shared"}, itemOffered={"sku": "S1"}, price="50"),
+    })
+    second = product(**{
+        "@id": "#p2", "sku": "S1", "model": "M2",
+        "offers": offer(**{"@id": "#shared"}, itemOffered={"sku": "S1"}, price="60"),
+    })
+    cards = page_cards(json_page(first, second), COMPENSATOR)
+    assert len(cards) == 2 and all(card.price is None for card in cards)
+    for card in cards:
+        locators = {proof.locator for key, proof in card.evidence.items() if key.startswith("offer_binding")}
+        assert any(locator.endswith(".itemOffered.sku") for locator in locators)
+        assert any(locator.endswith(".@id") for locator in locators)
+
+
+def test_table_row_prefix_does_not_confirm_price_in_another_row():
+    html = """
+      <section itemscope itemtype="https://schema.org/Product" itemid="#p">
+        <meta itemprop="name" content="Product"><meta itemprop="sku" content="S1">
+        <meta itemprop="model" content="M1">
+        <section itemscope itemprop="offers" itemtype="https://schema.org/Offer">
+          <span itemscope itemprop="seller" itemtype="https://schema.org/Organization">
+            <meta itemprop="name" content="Seller"></span>
+          <table><tbody><tr><td><span>от</span></td></tr></tbody>
+            <tbody><tr><td><span itemprop="price" content="50">50</span></td></tr></tbody></table>
+          <meta itemprop="priceCurrency" content="RUB"><meta itemprop="unitText" content="шт.">
+        </section>
+      </section>
+    """.encode("utf-8")
+    card, = page_cards(html, COMPENSATOR)
+    assert card.price is None and card.terms.kind == "unconfirmed"

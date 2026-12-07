@@ -188,22 +188,47 @@ _PRICE_MINIMUM_PREFIX = re.compile(
 _INLINE_PRICE_PREFIX_TAGS = {"b", "em", "i", "label", "small", "span", "strong"}
 
 
-def _price_prefix_before(node) -> str:
-    parent = node.getparent()
-    if parent is None:
-        return ""
-    previous = node.getprevious()
-    if previous is None:
-        text = parent.text or ""
-    else:
-        text = previous.tail or ""
-        if (previous.tag in _INLINE_PRICE_PREFIX_TAGS
-                and "itemscope" not in previous.attrib and not _excluded_html(previous)):
-            text = f"{previous.text_content()} {text}"
-        elif ("itemscope" in previous.attrib and _item_type(previous) in {"Product", "ProductGroup"}):
+def _price_prefix_before(node, scope) -> str:
+    current = node
+    while current is not scope:
+        parent = current.getparent()
+        if parent is None or parent.tag in {"table", "thead", "tbody", "tfoot", "tr"}:
             return ""
-    match = _PRICE_MINIMUM_PREFIX.search(text)
-    return match.group("label") if match else ""
+        if parent is not scope and "itemscope" in parent.attrib:
+            return ""
+
+        previous = current.getprevious()
+        if previous is None:
+            text = parent.text or ""
+        else:
+            if previous.tag in {"table", "thead", "tbody", "tfoot", "tr", "td", "th"}:
+                return ""
+            if "itemscope" in previous.attrib and _item_type(previous) in {
+                "Product", "ProductGroup", "Offer", "AggregateOffer",
+            }:
+                return ""
+            if "price" in previous.get("itemprop", "").split() or any(
+                "price" in descendant.get("itemprop", "").split()
+                for descendant in previous.iterdescendants()
+            ):
+                return ""
+            text = previous.tail or ""
+            if (previous.tag in _INLINE_PRICE_PREFIX_TAGS
+                    and "itemscope" not in previous.attrib and not _excluded_html(previous)):
+                text = f"{previous.text_content()} {text}"
+            elif (not _excluded_html(previous) and "itemscope" not in previous.attrib
+                  and previous.text_content().strip() in {"от", "from", "starting at", "не менее", "≥", ">="}):
+                text = f"{previous.text_content()} {text}"
+
+        match = _PRICE_MINIMUM_PREFIX.search(text)
+        if match:
+            return match.group("label")
+        if text.strip() or parent is scope or parent.tag in {"td", "th"}:
+            return ""
+        if parent.tag not in _INLINE_PRICE_PREFIX_TAGS:
+            return ""
+        current = parent
+    return ""
 
 
 def _microdata(node) -> dict:
@@ -249,7 +274,7 @@ def _microdata(node) -> dict:
                 else:
                     add(name, content or visible)
                     if name == "price":
-                        prefix = _price_prefix_before(child)
+                        prefix = _price_prefix_before(child, node)
                         if prefix:
                             add("_visible_price", f"{prefix} {visible or content}".strip())
                         elif not scoped or visible and visible != content and content:
@@ -723,30 +748,39 @@ def page_cards(payload: bytes, url: str) -> list[WebCard]:
         reference = card.evidence.get("offer_id")
         item_reference = card.evidence.get("offer_item_reference")
         sku_reference = card.evidence.get("offer_item_sku")
+        ambiguous_bindings = []
         if item_reference:
             markers = json.loads(item_reference.value)
             matching_variants = {
                 candidate.variant_id for candidate in merged
                 if _item_reference_matches_card(markers, candidate, url)
             }
-            ambiguous = (
-                (sku_reference or item_reference)
-                if matching_variants != {card.variant_id} else None
-            )
-        elif sku_reference and len(sku_products.get(sku_reference.value, ())) > 1:
-            ambiguous = sku_reference
-        elif reference and len(offer_products[_reference_id(url, reference.value)]) > 1:
-            ambiguous = reference
-        else:
-            ambiguous = None
-        if ambiguous:
+            if matching_variants != {card.variant_id}:
+                ambiguous_bindings.append(sku_reference or item_reference)
+        if sku_reference and len(sku_products.get(sku_reference.value, ())) > 1:
+            if all(proof.locator != sku_reference.locator for proof in ambiguous_bindings):
+                ambiguous_bindings.append(sku_reference)
+        if reference and len(offer_products[_reference_id(url, reference.value)]) > 1:
+            ambiguous_bindings.append(reference)
+
+        if ambiguous_bindings:
             kind = "unconfirmed" if card.terms.kind == "exact" else card.terms.kind
+            evidence = dict(card.evidence)
+            index = 0
+            for proof in ambiguous_bindings:
+                key = "offer_binding" if index == 0 else f"offer_binding [{index}]"
+                while key in evidence:
+                    index += 1
+                    key = f"offer_binding [{index}]"
+                evidence[key] = WebEvidence(
+                    locator=proof.locator,
+                    value="Предложение может относиться к нескольким изделиям",
+                )
+                index += 1
             card = card.model_copy(update={
                 "price": None,
                 "terms": card.terms.model_copy(update={"kind": kind}),
-                "evidence": {**card.evidence, "offer_binding": WebEvidence(
-                    locator=ambiguous.locator, value="Предложение может относиться к нескольким изделиям",
-                )},
+                "evidence": evidence,
             })
         cards.append(card)
     return cards
