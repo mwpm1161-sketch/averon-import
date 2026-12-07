@@ -24,6 +24,7 @@ from averon_import.core.constants import PROCESSING_MODES
 _FORBIDDEN_FILE_KEYS = {
     "api_key",
     "api-key",
+    "search_api_key",
     "secret",
     "secrets",
     "password",
@@ -176,6 +177,19 @@ class TstnSettings(BaseModel):
     )
 
 
+class InternetSearchSettings(BaseModel):
+    """Bounded, non-secret controls for the optional Internet Search Lite source."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool = False
+    max_search_queries_per_job: int = Field(default=4, ge=2, le=4)
+    daily_search_operation_limit: int = Field(default=0, ge=0, le=100)
+    max_page_requests_per_job: int = Field(default=20, ge=1, le=20)
+    max_published_cards: int = Field(default=20, ge=1, le=20)
+    parallel_page_downloads: int = Field(default=3, ge=1, le=3)
+
+
 class SourcingSettings(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -185,6 +199,7 @@ class SourcingSettings(BaseModel):
     etm_ipro: EtmIproSettings = Field(default_factory=EtmIproSettings)
     vseinstrumenti: VseinstrumentiSettings = Field(default_factory=VseinstrumentiSettings)
     tstn: TstnSettings = Field(default_factory=TstnSettings)
+    internet_search: InternetSearchSettings = Field(default_factory=InternetSearchSettings)
 
     @field_validator("demo_store_base_url")
     @classmethod

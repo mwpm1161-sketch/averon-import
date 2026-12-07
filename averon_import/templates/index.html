@@ -621,6 +621,41 @@
       <div class="settings-admin-section"><p class="mode-status" id="settings-connection"></p>
       <p class="mode-status" id="settings-ai-connection"></p>
       <p class="mode-status" id="settings-etm-connection"></p></div>
+      <section class="settings-admin-section tstn-readiness-panel" aria-labelledby="settings-internet-search-title">
+        <div class="one-c-history-heading"><div><span class="eyebrow">Отдельный источник · Интернет</span><h3 id="settings-internet-search-title">Internet Search Lite</h3><p>Использует существующий Folder ID, но отдельный ключ Yandex Search API. Ключ записывается только в secret store.</p></div></div>
+        <label class="check-row"><input type="checkbox" id="settings-internet-search-enabled"><span>Разрешить интернет-поиск</span></label>
+        <div class="settings-grid">
+          <div>
+            <label class="field-label" for="settings-internet-search-api-key">Yandex Search API key</label>
+            <input class="input" id="settings-internet-search-api-key" type="password" autocomplete="new-password" placeholder="Оставьте пустым, чтобы не менять">
+            <p class="hint">Не используется для Vision/OCR или Qwen; значение не возвращается в браузер.</p>
+          </div>
+          <div>
+            <label class="field-label" for="settings-internet-search-queries">Максимум поисковых запросов на задание</label>
+            <input class="input" id="settings-internet-search-queries" type="number" min="2" max="4" step="1">
+          </div>
+          <div>
+            <label class="field-label" for="settings-internet-search-daily">Общий дневной лимит платных поисковых операций</label>
+            <input class="input" id="settings-internet-search-daily" type="number" min="0" max="100" step="1">
+            <p class="hint">0 блокирует Search API; серверный максимум — 100 операций в UTC-сутки.</p>
+          </div>
+          <div>
+            <label class="field-label" for="settings-internet-search-pages">Максимум HTTP-попыток страниц на задание</label>
+            <input class="input" id="settings-internet-search-pages" type="number" min="1" max="20" step="1">
+          </div>
+          <div>
+            <label class="field-label" for="settings-internet-search-cards">Максимум опубликованных карточек</label>
+            <input class="input" id="settings-internet-search-cards" type="number" min="1" max="20" step="1">
+          </div>
+          <div>
+            <label class="field-label" for="settings-internet-search-concurrency">Параллельная загрузка страниц</label>
+            <input class="input" id="settings-internet-search-concurrency" type="number" min="1" max="3" step="1">
+          </div>
+        </div>
+        <p class="mode-status" id="settings-internet-search-status" role="status">Статус ещё не загружен.</p>
+        <button class="button text" type="button" id="settings-delete-internet-search-key" disabled>Удалить сохранённый ключ Search API</button>
+        <p class="hint">Для запуска также нужен серверный флаг AVERON_INTERNET_SEARCH_SERVER_ENABLED=1. При включении источника сеть используется только после отдельного запуска поиска.</p>
+      </section>
       <section class="settings-admin-section tstn-readiness-panel" aria-labelledby="settings-tstn-title">
         <div class="one-c-history-heading"><div><span class="eyebrow">ТСТН · только локальный статус</span><h3 id="settings-tstn-title">Готовность ТЕХНОНИКОЛЬ</h3></div><button class="button ghost" type="button" id="settings-tstn-refresh">Обновить статус</button></div>
         <p class="mode-status" id="settings-tstn-readiness" role="status">Статус ещё не загружен.</p>

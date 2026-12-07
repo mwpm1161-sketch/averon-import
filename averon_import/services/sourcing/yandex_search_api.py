@@ -41,7 +41,12 @@ class YandexSearchApiConfig:
     def __post_init__(self) -> None:
         if not isinstance(self.folder_id, str) or not self.folder_id.strip() or len(self.folder_id) > 50:
             raise ValueError("invalid_search_folder_id")
-        if not isinstance(self.api_key, str) or not self.api_key.strip() or len(self.api_key) > 4096:
+        if (
+            not isinstance(self.api_key, str)
+            or not self.api_key.strip()
+            or len(self.api_key) > 4096
+            or any(ord(char) < 32 or ord(char) == 127 for char in self.api_key)
+        ):
             raise ValueError("invalid_search_api_key")
         if not 0 < self.connect_timeout_s <= 30 or not 0 < self.total_timeout_s <= 60:
             raise ValueError("invalid_search_timeout")

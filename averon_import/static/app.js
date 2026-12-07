@@ -414,7 +414,7 @@ function clearProtectedUi() {
   $("#support-report-error").hidden = true;
   $("#export-reportable-error").hidden = true;
   $("#export-safety").textContent = "";
-  ["#settings-api-key", "#settings-ai-api-key", "#settings-etm-login", "#settings-etm-password"]
+  ["#settings-api-key", "#settings-ai-api-key", "#settings-internet-search-api-key", "#settings-etm-login", "#settings-etm-password"]
     .forEach((selector) => { $(selector).value = ""; });
   $("#toast-root").replaceChildren();
   $("#pdf-file").value = "";
@@ -1053,11 +1053,20 @@ function initializeSettings(settings) {
     ? sourcingProvider : "local_catalog";
   $("#settings-demo-store-url").value = settings?.sourcing?.demo_store_base_url || "http://127.0.0.1:8877";
   const etm = settings?.sourcing?.etm_ipro || {};
+  const internetSearch = settings?.sourcing?.internet_search || {};
   $("#settings-etm-environment").value = etm.environment || "test";
   $("#settings-etm-warehouses").value = (etm.warehouse_codes || []).join(",");
   $("#settings-etm-base-url").value = etm.base_url_override || "";
   $("#settings-etm-login").value = "";
   $("#settings-etm-password").value = "";
+  $("#settings-internet-search-enabled").checked = internetSearch.enabled === true;
+  $("#settings-internet-search-queries").value = String(internetSearch.max_search_queries_per_job ?? 4);
+  $("#settings-internet-search-daily").value = String(internetSearch.daily_search_operation_limit ?? 0);
+  $("#settings-internet-search-pages").value = String(internetSearch.max_page_requests_per_job ?? 20);
+  $("#settings-internet-search-cards").value = String(internetSearch.max_published_cards ?? 20);
+  $("#settings-internet-search-concurrency").value = String(internetSearch.parallel_page_downloads ?? 3);
+  $("#settings-internet-search-api-key").value = "";
+  $("#settings-delete-internet-search-key").disabled = !Boolean(settings?.sourcing?.internet_search_readiness?.search_api_key_configured);
   updateSourcingProviderFields();
   const ready = Boolean(state.ocrHealth?.available);
   const visionKeyReady = Boolean(settings?.yandex?.vision_api_key_configured ?? settings?.yandex?.api_key_configured);
@@ -1083,6 +1092,26 @@ function initializeSettings(settings) {
     etmStatus.className = etmLoginReady && etmPasswordReady ? "mode-status ok" : "mode-status warning";
   }
   updateSourcingStatus();
+  updateInternetSearchStatus(settings?.sourcing?.internet_search_readiness || {});
+}
+
+function updateInternetSearchStatus(readiness) {
+  const labels = {
+    disabled: "Источник выключен в настройках.",
+    server_gate_off: "Локальная настройка сохранена; серверный флаг выключен.",
+    secret_store_error: "Не удалось проверить secret store; источник закрыт.",
+    secret_store_insecure: "Secret store помечен как небезопасный; источник закрыт.",
+    search_api_key_missing: "Не настроен отдельный ключ Yandex Search API.",
+    folder_id_missing: "Не задан Yandex Folder ID.",
+    daily_limit_zero: "Дневной лимит Search API равен нулю.",
+    runtime_not_ready: "Runtime ещё не готов; источник остаётся закрытым.",
+    runtime_preparation_error: "Не удалось безопасно собрать runtime; источник закрыт.",
+    configuration_error: "Ошибка локальной конфигурации; источник закрыт.",
+    ready: "Источник готов. Сетевые обращения начнутся только после запуска поиска.",
+  };
+  const element = $("#settings-internet-search-status");
+  element.textContent = labels[readiness?.status] || "Статус интернет-поиска не подтверждён.";
+  element.className = readiness?.status === "ready" ? "mode-status ok" : "mode-status warning";
 }
 
 const ONE_C_HISTORY_FIELDS = [
@@ -2138,6 +2167,7 @@ async function saveSettings() {
   if (!codes.length) { toast("Укажите хотя бы один язык OCR", "error"); return; }
   const apiKey = $("#settings-api-key").value.trim();
   const aiApiKey = $("#settings-ai-api-key").value.trim();
+  const internetSearchApiKey = $("#settings-internet-search-api-key").value.trim();
   const etmLogin = $("#settings-etm-login").value.trim();
   const etmPassword = $("#settings-etm-password").value.trim();
   const etmWarehouses = $("#settings-etm-warehouses").value.split(",").map((value) => value.trim()).filter(Boolean);
@@ -2159,6 +2189,14 @@ async function saveSettings() {
         warehouse_codes: etmWarehouses,
         base_url_override: $("#settings-etm-base-url").value.trim(),
       },
+      internet_search: {
+        enabled: $("#settings-internet-search-enabled").checked === true,
+        max_search_queries_per_job: Number($("#settings-internet-search-queries").value),
+        daily_search_operation_limit: Number($("#settings-internet-search-daily").value),
+        max_page_requests_per_job: Number($("#settings-internet-search-pages").value),
+        max_published_cards: Number($("#settings-internet-search-cards").value),
+        parallel_page_downloads: Number($("#settings-internet-search-concurrency").value),
+      },
     },
     one_c_history: {
       structure_ai_enabled: $("#settings-one-c-structure-ai-enabled").checked === true,
@@ -2167,6 +2205,7 @@ async function saveSettings() {
   };
   if (apiKey) payload.api_key = apiKey;
   if (aiApiKey) payload.ai_api_key = aiApiKey;
+  if (internetSearchApiKey) payload.internet_search_api_key = internetSearchApiKey;
   if (etmLogin) payload.etm_login = etmLogin;
   if (etmPassword) payload.etm_password = etmPassword;
   try {
@@ -2180,13 +2219,25 @@ async function saveSettings() {
     state.sourcingHealth = health.sourcing || null;
     $("#settings-api-key").value = "";
     $("#settings-ai-api-key").value = "";
+    $("#settings-internet-search-api-key").value = "";
     $("#settings-etm-login").value = "";
     $("#settings-etm-password").value = "";
     initializeSettings(state.settings);
     updateCloudStatus();
     updateSourcingStatus();
     $("#settings-modal").close();
-    toast("Настройки Yandex Vision сохранены", "success");
+    toast("Системные настройки сохранены", "success");
+  } catch (error) { toast(error.message, "error"); }
+}
+
+async function deleteInternetSearchApiKey() {
+  if (state.currentUser?.capabilities?.settings !== true) return;
+  if (!window.confirm("Удалить сохранённый ключ Yandex Search API?")) return;
+  try {
+    await api("/api/settings/internet-search-api-key", {method: "DELETE"});
+    state.settings = await api("/api/settings");
+    initializeSettings(state.settings);
+    toast("Ключ Yandex Search API удалён", "success");
   } catch (error) { toast(error.message, "error"); }
 }
 
@@ -7843,6 +7894,7 @@ function setupEvents() {
   });
   $("#save-settings").addEventListener("click",saveSettings);
   $("#settings-sourcing-provider").addEventListener("change",updateSourcingProviderFields);
+  $("#settings-delete-internet-search-key").addEventListener("click",deleteInternetSearchApiKey);
   $("#table-search").addEventListener("input", () => {
     if (state.tableSearchTimer) clearTimeout(state.tableSearchTimer);
     state.tableSearchTimer = setTimeout(() => {

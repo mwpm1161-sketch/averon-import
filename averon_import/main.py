@@ -196,6 +196,7 @@ from averon_import.services.secrets import (
     VSEINSTRUMENTI_BEARER_TOKEN_CONFIGURED,
     YANDEX_AI_API_KEY,
     YANDEX_API_KEY,
+    YANDEX_SEARCH_API_KEY,
     create_secret_store,
     resolve_secret,
 )
@@ -219,6 +220,10 @@ from averon_import.services.sourcing.demo_catalog import (
 )
 from averon_import.services.sourcing.internet_search import (
     InternetSearchLite, StaleWebRun, UnknownWebCard, web_filesystem_path,
+)
+from averon_import.services.sourcing.internet_search_runtime import (
+    internet_search_readiness,
+    prepare_internet_search_runtime,
 )
 from averon_import.services.sourcing.models import ProductIntent, SourcingSourceMode
 from averon_import.services.sourcing.runtime import VI_CREDENTIAL_LOCK, create_sourcing_runtime
@@ -565,6 +570,7 @@ def _rebuild_sourcing_runtime() -> None:
         sourcing_provider = rebuilt.providers["local_catalog"]
         demo_store_provider = rebuilt.providers["demo_store_http"]
         sourcing_service = rebuilt.service
+    _rebuild_internet_search_runtime()
 
 
 def _durable_runtime_enabled() -> bool:
@@ -637,9 +643,39 @@ app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static
 templates = Jinja2Templates(directory=PACKAGE_DIR / "templates")
 
 
-# Both switches are required. Package 1 ships no transport composition.
+# Internet Search Lite requires both a local setting and a server-owned gate.
 app.state.internet_search_enabled = False
 app.state.internet_search = None
+app.state.internet_search_readiness = {"status": "server_gate_off", "runtime_available": False}
+
+
+def _internet_search_readiness_payload() -> dict[str, Any]:
+    state = internet_search_readiness(
+        app_settings_service.settings,
+        secret_store,
+        server_gate_enabled=os.environ.get("AVERON_INTERNET_SEARCH_SERVER_ENABLED", "").strip() == "1",
+        runtime_available=_internet_search_runtime() is not None,
+    )
+    return state.public()
+
+
+def _rebuild_internet_search_runtime() -> None:
+    """Compose optional transports only after all fail-closed gates pass."""
+
+    runtime, readiness = prepare_internet_search_runtime(
+        app_settings_service.settings,
+        secret_store,
+        DATA_DIR,
+        workspace_service.write_json,
+        server_gate_enabled=os.environ.get("AVERON_INTERNET_SEARCH_SERVER_ENABLED", "").strip() == "1",
+        offline_understanding=lambda row, _baseline: sourcing_service.understand_row_result(row),
+    )
+    app.state.internet_search = runtime
+    app.state.internet_search_enabled = runtime is not None
+    app.state.internet_search_readiness = readiness.public()
+
+
+_rebuild_internet_search_runtime()
 
 
 def _internet_search_runtime() -> InternetSearchLite | None:
@@ -710,6 +746,7 @@ def admin_health():
         "secret_backend": secret_store.backend_name,
         "secret_insecure": secret_store.is_insecure,
     }
+    payload["internet_search"] = _internet_search_readiness_payload()
     return payload
 
 
@@ -1505,6 +1542,17 @@ class TstnSettingsUpdate(BaseModel):
     request_timeout_s: float | None = None
 
 
+class InternetSearchSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: StrictBool | None = None
+    max_search_queries_per_job: StrictInt | None = Field(default=None, ge=2, le=4)
+    daily_search_operation_limit: StrictInt | None = Field(default=None, ge=0, le=100)
+    max_page_requests_per_job: StrictInt | None = Field(default=None, ge=1, le=20)
+    max_published_cards: StrictInt | None = Field(default=None, ge=1, le=20)
+    parallel_page_downloads: StrictInt | None = Field(default=None, ge=1, le=3)
+
+
 class SourcingSettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -1514,6 +1562,7 @@ class SourcingSettingsUpdate(BaseModel):
     etm_ipro: EtmIproSettingsUpdate | None = None
     vseinstrumenti: VseinstrumentiSettingsUpdate | None = None
     tstn: TstnSettingsUpdate | None = None
+    internet_search: InternetSearchSettingsUpdate | None = None
 
 
 class OneCHistorySettingsUpdate(BaseModel):
@@ -1548,7 +1597,10 @@ class SettingsUpdate(BaseModel):
     tstn_service_identifier: Any = None
     tstn_client_key: Any = None
     tstn_x_sp_secret: Any = None
+    # Dedicated Internet Search API key; write-only and never returned.
+    internet_search_api_key: Any = None
     delete_yandex_api_key: bool = False
+    delete_internet_search_api_key: StrictBool = False
     delete_yandex_ai_api_key: bool = False
     delete_lemana_client_secret: bool = False
     delete_etm_login: bool = False
@@ -1562,6 +1614,7 @@ class SettingsUpdate(BaseModel):
             "tstn_service_identifier",
             "tstn_client_key",
             "tstn_x_sp_secret",
+            "internet_search_api_key",
         }
         for name, value in super().__repr_args__():
             yield name, "<write-only>" if name in write_only and value is not None else value
@@ -1569,6 +1622,7 @@ class SettingsUpdate(BaseModel):
 
 def _settings_public() -> dict:
     payload = app_settings_service.public()
+    payload["sourcing"]["internet_search_readiness"] = _internet_search_readiness_payload()
     vision_key_configured = resolve_secret(
         os.environ.get("AVERON_YANDEX_VISION_API_KEY"),
         secret_store,
@@ -1887,6 +1941,20 @@ def put_settings(request: SettingsUpdate):
     global demo_store_provider, sourcing_provider, sourcing_repository, sourcing_runtime, sourcing_service
 
     tstn_credentials = _tstn_credentials_from_request(request)
+    raw_internet_search_key = request.internet_search_api_key
+    if raw_internet_search_key is not None and not isinstance(raw_internet_search_key, str):
+        raise HTTPException(400, "Ключ Yandex Search API имеет недопустимый формат.")
+    internet_search_key = (
+        raw_internet_search_key.strip()
+        if isinstance(raw_internet_search_key, str) else ""
+    )
+    if internet_search_key and (
+        len(internet_search_key) > 4096
+        or any(ord(char) < 32 or ord(char) == 127 for char in internet_search_key)
+    ):
+        raise HTTPException(400, "Ключ Yandex Search API имеет недопустимый формат.")
+    if internet_search_key and request.delete_internet_search_api_key:
+        raise HTTPException(400, "Нельзя одновременно сохранить и удалить ключ Yandex Search API.")
     vi_token = (request.vseinstrumenti_bearer_token or "").strip()
     if vi_token and request.delete_vseinstrumenti_bearer_token:
         raise HTTPException(400, "Нельзя одновременно сохранить и удалить токен ВсеИнструменты.")
@@ -1902,6 +1970,8 @@ def put_settings(request: SettingsUpdate):
         request.etm_login is not None and bool(request.etm_login.strip()),
         request.etm_password is not None and bool(request.etm_password.strip()),
         request.delete_yandex_api_key,
+        bool(internet_search_key),
+        request.delete_internet_search_api_key,
         request.delete_yandex_ai_api_key,
         request.delete_lemana_client_secret,
         request.delete_etm_login,
@@ -1912,6 +1982,8 @@ def put_settings(request: SettingsUpdate):
 
     if request.api_key is not None and request.api_key.strip():
         secret_store.set(YANDEX_API_KEY, request.api_key.strip())
+    if internet_search_key:
+        secret_store.set(YANDEX_SEARCH_API_KEY, internet_search_key)
     if request.ai_api_key is not None and request.ai_api_key.strip():
         secret_store.set(YANDEX_AI_API_KEY, request.ai_api_key.strip())
     if request.lemana_client_secret is not None and request.lemana_client_secret.strip():
@@ -1922,6 +1994,8 @@ def put_settings(request: SettingsUpdate):
         secret_store.set(ETM_IPRO_PASSWORD, request.etm_password.strip())
     if request.delete_yandex_api_key:
         secret_store.delete(YANDEX_API_KEY)
+    if request.delete_internet_search_api_key:
+        secret_store.delete(YANDEX_SEARCH_API_KEY)
     if request.delete_yandex_ai_api_key:
         secret_store.delete(YANDEX_AI_API_KEY)
     if request.delete_lemana_client_secret:
@@ -1937,6 +2011,8 @@ def put_settings(request: SettingsUpdate):
             "ai_api_key",
             "lemana_client_secret",
             "delete_yandex_api_key",
+            "internet_search_api_key",
+            "delete_internet_search_api_key",
             "delete_yandex_ai_api_key",
             "delete_lemana_client_secret",
             "etm_login",
@@ -1982,6 +2058,13 @@ def put_settings(request: SettingsUpdate):
 @app.delete("/api/settings/yandex-api-key", dependencies=[Depends(require_admin)])
 def delete_yandex_api_key():
     secret_store.delete(YANDEX_API_KEY)
+    return {"deleted": True}
+
+
+@app.delete("/api/settings/internet-search-api-key", dependencies=[Depends(require_admin)])
+def delete_internet_search_api_key():
+    secret_store.delete(YANDEX_SEARCH_API_KEY)
+    _rebuild_sourcing_runtime()
     return {"deleted": True}
 
 

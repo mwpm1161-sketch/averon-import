@@ -148,3 +148,8 @@ def test_search_api_rejects_invalid_query_before_transport():
         transport.search_xml("x" * 401)
     assert caught.value.category is ProviderFailureCategory.MISCONFIGURED
     assert seen == []
+
+
+def test_search_api_config_rejects_header_control_characters():
+    with pytest.raises(ValueError, match="invalid_search_api_key"):
+        YandexSearchApiConfig(folder_id="folder-test", api_key="fixture-key\nInjected: value")

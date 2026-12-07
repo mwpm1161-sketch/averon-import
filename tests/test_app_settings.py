@@ -356,6 +356,46 @@ def test_processing_modes_constant():
     assert PROCESSING_MODES == ("local", "cloud", "hybrid")
 
 
+def test_internet_search_settings_default_off_and_enforce_server_caps(tmp_path):
+    service = AppSettingsService(tmp_path)
+    internet = service.settings.sourcing.internet_search
+    assert internet.enabled is False
+    assert internet.max_search_queries_per_job == 4
+    assert internet.daily_search_operation_limit == 0
+    assert internet.max_page_requests_per_job == 20
+    assert internet.max_published_cards == 20
+    assert internet.parallel_page_downloads == 3
+
+    service.update({"sourcing": {"internet_search": {
+        "enabled": True,
+        "max_search_queries_per_job": 3,
+        "daily_search_operation_limit": 12,
+        "max_page_requests_per_job": 10,
+        "max_published_cards": 8,
+        "parallel_page_downloads": 2,
+    }}})
+    assert service.settings.sourcing.internet_search.daily_search_operation_limit == 12
+    assert service.settings.sourcing.internet_search.parallel_page_downloads == 2
+    with pytest.raises(ValidationError):
+        service.update({"sourcing": {"internet_search": {"daily_search_operation_limit": 101}}})
+    with pytest.raises(ValidationError):
+        service.update({"sourcing": {"internet_search": {"max_page_requests_per_job": 21}}})
+
+
+def test_search_api_key_like_settings_file_field_is_scrubbed(tmp_path):
+    (tmp_path / "settings.json").write_text(json.dumps({
+        "sourcing": {"internet_search": {
+            "enabled": True,
+            "search_api_key": "fixture-secret-must-not-persist",
+        }},
+    }), encoding="utf-8")
+    service = AppSettingsService(tmp_path)
+    assert service.settings.sourcing.internet_search.enabled is True
+    assert any("search_api_key" in warning for warning in service.warnings)
+    service.save()
+    assert "fixture-secret-must-not-persist" not in service.path.read_text(encoding="utf-8")
+
+
 # ---------- SecretStore implementations ----------
 
 
