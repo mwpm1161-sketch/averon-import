@@ -53,7 +53,8 @@ def test_review_mains_requirements_outside_public_name(scenario, required):
     _, card = run_with(scenario, product(additionalProperty=[
         {"name": "Напряжение", "value": "110 В"},
     ]))
-    assert scenario.transport.queries == [NAME]
+    assert scenario.transport.queries[0] == NAME
+    assert len(scenario.transport.queries) <= 4
     assert card["match"] == "REJECT"
     assert card["match_details"]["conflicting_attributes"] == ["voltage"]
 

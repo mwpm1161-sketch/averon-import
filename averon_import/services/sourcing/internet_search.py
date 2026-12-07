@@ -5,6 +5,7 @@ import os
 import re
 from collections.abc import Callable
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from threading import RLock
 from typing import Literal, Protocol
@@ -14,7 +15,7 @@ from pydantic import BaseModel, ConfigDict
 
 from averon_import.services.jobs import INTERNET_SOURCING, Job, stable_fingerprint
 from averon_import.services.sourcing.matching import OfferMatcher
-from averon_import.services.sourcing.models import MatchDecision, ProductIntent
+from averon_import.services.sourcing.models import MatchDecision, ProductIntent, ProductUnderstandingResult
 from averon_import.services.sourcing.web_requirements import WebTechnicalValidator, build_web_intent
 from averon_import.services.sourcing.providers.contracts import (
     ProviderAffinity,
@@ -42,8 +43,110 @@ from averon_import.services.sourcing.web_content import (
 
 
 class OfflineWebTransport(Protocol):
-    def search_xml(self, public_name: str) -> bytes: ...
+    def search_xml(self, query: str) -> bytes: ...
     def page_html(self, url: str) -> bytes: ...
+
+
+MAX_SEARCH_QUERIES = 4
+_MAX_QUERY_LENGTH = 512
+_QUERY_IDENTIFIERS = frozenset({"article", "sku", "model", "mpn", "variant", "gtin", "@id"})
+
+
+def _query_text(value: object) -> str:
+    if value is None or isinstance(value, bool):
+        return ""
+    if isinstance(value, dict):
+        if "value" not in value:
+            return ""
+        parts = [_query_text(value.get("value")), _query_text(value.get("unit"))]
+        value = " ".join(part for part in parts if part)
+    if not isinstance(value, (str, int, float, Decimal)):
+        return ""
+    text = " ".join(str(value).split())
+    if (
+        not text
+        or len(text) > _MAX_QUERY_LENGTH
+        or any(ord(char) < 32 or ord(char) == 127 for char in text)
+    ):
+        return ""
+    return text
+
+
+def _phrase_in(text: str, phrase: str) -> bool:
+    normalized_text = " ".join(text.casefold().split())
+    normalized_phrase = " ".join(phrase.casefold().split())
+    return bool(normalized_phrase) and f" {normalized_phrase} " in f" {normalized_text} "
+
+
+def _query_values(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (list, tuple)):
+        return [item for item in value if isinstance(item, str)]
+    return []
+
+
+def plan_web_search_queries(
+    row: dict, intent: ProductIntent, *, proposed_queries: tuple[str, ...] = (),
+) -> tuple[str, ...]:
+    """Create bounded discovery queries while leaving the matching intent untouched."""
+    name = _query_text(intent.normalized_name or row.get("name") or row.get("title"))
+    queries: list[str] = []
+    seen: set[str] = set()
+
+    def add(value: object) -> None:
+        query = _query_text(value)
+        key = " ".join(query.casefold().split())
+        if query and key not in seen and len(queries) < MAX_SEARCH_QUERIES:
+            seen.add(key)
+            queries.append(query)
+
+    add(name)
+
+    identity = [name] if name else []
+    for value in (intent.model, intent.article):
+        part = _query_text(value)
+        if part and not _phrase_in(name, part) and all(part.casefold() != item.casefold() for item in identity):
+            identity.append(part)
+    if identity and (len(identity) > 1 or not name):
+        add(" ".join(identity))
+
+    descriptors: list[str] = []
+    manufacturer = _query_text(intent.manufacturer or row.get("manufacturer"))
+    if manufacturer and not _phrase_in(name, manufacturer):
+        descriptors.append(manufacturer)
+    for key, value in intent.required_attributes.items():
+        if str(key).strip().casefold() in _QUERY_IDENTIFIERS:
+            continue
+        label = _query_text(key)
+        observed = _query_text(value)
+        if label and observed and not _phrase_in(name, f"{label} {observed}"):
+            descriptors.append(f"{label} {observed}")
+        if len(descriptors) >= 3:
+            break
+    if descriptors:
+        add(" ".join(part for part in (name, *descriptors) if part))
+
+    synonyms = _query_values(row.get("search_synonyms"))
+    for synonym in synonyms:
+        add(synonym)
+    for synonym in proposed_queries:
+        add(synonym)
+
+    baseline_queries = {
+        " ".join(query.casefold().split())
+        for query in (
+            name,
+            " ".join(part for part in (name, _query_text(intent.model)) if part),
+            _query_text(intent.article),
+        )
+        if query
+    }
+    for proposed in intent.search_queries:
+        if " ".join(_query_text(proposed).casefold().split()) not in baseline_queries:
+            add(proposed)
+
+    return tuple(queries)
 
 
 class WebSelection(BaseModel):
@@ -78,13 +181,15 @@ class UnknownWebCard(ValueError):
 
 class _OfflineWebAdapter:
     key = WEB_PROVIDER
-    affinity = ProviderAffinity(adapter_revision="offline-xml-v1")
+    affinity = ProviderAffinity(adapter_revision="offline-xml-v2")
 
     def __init__(
-        self, transport: OfflineWebTransport, public_name: str, publish: Callable[[WebCard], WebCard],
+        self, transport: OfflineWebTransport, public_name: str, queries: tuple[str, ...],
+        publish: Callable[[WebCard], WebCard],
     ) -> None:
         self.transport = transport
         self.public_name = public_name
+        self.queries = queries
         self.publish = publish
 
     def request_identity(
@@ -93,7 +198,9 @@ class _OfflineWebAdapter:
         return ProviderSearchRequestIdentity(
             execution_scope_id=execution_scope_id,
             provider_key=self.key,
-            request_fingerprint=stable_fingerprint([self.public_name, intent.fingerprint, limit]),
+            request_fingerprint=stable_fingerprint([
+                self.public_name, self.queries, intent.fingerprint, limit,
+            ]),
             affinity=self.affinity,
             limit=limit,
         )
@@ -101,28 +208,41 @@ class _OfflineWebAdapter:
     def execute_search(
         self, intent: ProductIntent, *, limit: int, request_counter: ProviderRequestCounter,
     ) -> ProviderSearchOutcome:
-        # Both calls are local fixture reads. The outbound counter remains zero.
-        urls = search_urls(self.transport.search_xml(self.public_name))
+        # All reads are supplied by the offline transport. The outbound counter remains zero.
         offers = []
-        seen = set()
-        page_failed = False
-        for url in urls:
+        seen_cards: set[str] = set()
+        seen_urls: set[str] = set()
+        failed = False
+        for query in self.queries:
             try:
-                cards = page_cards(self.transport.page_html(url), url)
+                urls = search_urls(self.transport.search_xml(query))
             except (InvalidWebContent, OSError):
-                page_failed = True
+                failed = True
                 continue
-            for card in cards:
-                if card.card_id in seen:
+            for url in urls:
+                if url in seen_urls:
                     continue
-                published = self.publish(card)
-                offers.append(published.offer())
-                seen.add(card.card_id)
-                if len(offers) >= limit:
+                if len(seen_urls) >= MAX_PAGES:
                     break
+                seen_urls.add(url)
+                try:
+                    cards = page_cards(self.transport.page_html(url), url)
+                except (InvalidWebContent, OSError):
+                    failed = True
+                    continue
+                for card in cards:
+                    if card.card_id in seen_cards:
+                        continue
+                    published = self.publish(card)
+                    offers.append(published.offer())
+                    seen_cards.add(card.card_id)
+                    if len(offers) >= limit:
+                        break
             if len(offers) >= limit:
                 break
-        if page_failed:
+            if len(seen_urls) >= MAX_PAGES:
+                break
+        if failed:
             state = ProviderSearchState.PARTIAL_SUCCESS if offers else ProviderSearchState.FAILURE
         else:
             state = ProviderSearchState.SUCCESS if offers else ProviderSearchState.EMPTY
@@ -131,7 +251,7 @@ class _OfflineWebAdapter:
             state=state,
             offers=tuple(offers),
             request_count=request_counter.request_count,
-            failure_category=ProviderFailureCategory.INVALID_RESPONSE if page_failed else None,
+            failure_category=ProviderFailureCategory.INVALID_RESPONSE if failed else None,
             affinity=self.affinity,
         )
 
@@ -148,13 +268,15 @@ def web_filesystem_path(path: Path) -> Path:
 
 
 class InternetSearchLite:
-    """Durable run snapshots in one process. Constructed only by test fixtures in package 1."""
+    """Durable one-row snapshots over a bounded offline search transport."""
 
     def __init__(
         self, transport: OfflineWebTransport, write_json: Callable[[Path, object], None],
+        *, offline_understanding: Callable[[dict, ProductIntent], ProductUnderstandingResult] | None = None,
     ) -> None:
         self.transport = transport
         self.write_json = write_json
+        self.offline_understanding = offline_understanding
         self.lock = RLock()
         self.active: set[Path] = set()
 
@@ -194,6 +316,14 @@ class InternetSearchLite:
         fingerprint = stable_fingerprint(row)
         public_name = row["name"]
         intent, source_conflicts = build_web_intent(row)
+        proposed_queries: tuple[str, ...] = ()
+        if self.offline_understanding is not None:
+            understanding = self.offline_understanding(dict(row), intent.model_copy(deep=True))
+            if understanding.baseline_intent.source_row_id == intent.source_row_id:
+                # ProductUnderstanding proposals may widen discovery only; matching keeps the baseline intent.
+                proposal = understanding.ai_proposal or understanding.resolved_intent
+                proposed_queries = tuple(proposal.search_queries)
+        queries = plan_web_search_queries(row, intent, proposed_queries=proposed_queries)
         with self.lock:
             previous = self.latest(folder)
             if (previous and previous.status in {"queued", "running"}
@@ -230,7 +360,7 @@ class InternetSearchLite:
 
         def execute(_progress) -> None:
             if enabled():
-                self._execute(path, public_name, intent, source_conflicts, service)
+                self._execute(path, public_name, queries, intent, source_conflicts, service)
 
         try:
             submit(execute, lane=INTERNET_SOURCING, kind=WEB_PROVIDER, owner_id=owner,
@@ -243,7 +373,7 @@ class InternetSearchLite:
         return run
 
     def _execute(
-        self, path: Path, public_name: str, intent: ProductIntent,
+        self, path: Path, public_name: str, queries: tuple[str, ...], intent: ProductIntent,
         source_conflicts: tuple[str, ...], service: SourcingService,
     ) -> None:
         with self.lock:
@@ -274,7 +404,9 @@ class InternetSearchLite:
                 selection=ProviderSelection(provider_keys=(WEB_PROVIDER,)),
                 limit=MAX_PAGES,
                 execution_scope=ProviderExecutionScope(execution_scope_id=run.run_id),
-                provider_runner=ProviderRunner({WEB_PROVIDER: _OfflineWebAdapter(self.transport, public_name, publish)}),
+                provider_runner=ProviderRunner({
+                    WEB_PROVIDER: _OfflineWebAdapter(self.transport, public_name, queries, publish),
+                }),
             )
             outcome = execution.outcomes[0]
             success = outcome.state in {ProviderSearchState.SUCCESS, ProviderSearchState.EMPTY}
