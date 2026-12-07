@@ -66,7 +66,12 @@ class YandexSearchApiTransport:
         self._clock = clock
 
     def search_xml(self, query: str) -> bytes:
-        if not isinstance(query, str) or not query.strip() or len(query) > MAX_SEARCH_QUERY_LENGTH:
+        if (
+            not isinstance(query, str)
+            or not query.strip()
+            or len(query) > MAX_SEARCH_QUERY_LENGTH
+            or len(query.split()) > 40
+        ):
             raise YandexSearchApiError(ProviderFailureCategory.MISCONFIGURED)
         payload = {
             "query": {

@@ -200,7 +200,7 @@ class SafeWebPageTransport:
         self.max_body_bytes = max_body_bytes
         self.max_redirects = max_redirects
 
-    def page_html(self, url: str) -> bytes:
+    def page_html(self, url: str, *, before_request: Callable[[], None] | None = None) -> bytes:
         deadline = self._clock() + self.total_timeout_s
         current_url = url
         for redirect_count in range(self.max_redirects + 1):
@@ -211,6 +211,11 @@ class SafeWebPageTransport:
                 raise PageDownloadError("timeout")
             connection = None
             try:
+                # Count the page/redirect attempt before opening a socket. A
+                # connection failure is still an attempt and must consume the
+                # same per-run allowance as a successful response.
+                if before_request is not None:
+                    before_request()
                 connection = self._open_connection(scheme, host, port, target, min(self.connect_timeout_s, remaining))
                 request_target = _request_target(parts)
                 host_header = f"[{host}]" if ":" in host else host

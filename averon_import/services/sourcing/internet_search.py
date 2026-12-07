@@ -1,6 +1,7 @@
 """Offline-only composition for single-row internet sourcing."""
 from __future__ import annotations
 
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 import os
 import re
 from collections.abc import Callable
@@ -10,9 +11,10 @@ from decimal import Decimal
 from pathlib import Path
 from threading import RLock
 from typing import Literal, Protocol
+from urllib.parse import urlsplit
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from averon_import.services.jobs import INTERNET_SOURCING, Job, stable_fingerprint
 from averon_import.services.sourcing.matching import OfferMatcher
@@ -41,6 +43,15 @@ from averon_import.services.sourcing.web_content import (
     page_cards,
     search_urls,
 )
+from averon_import.services.sourcing.internet_search_budget import (
+    MAX_SEARCH_OPERATIONS_PER_JOB,
+    SERVER_DAILY_SEARCH_OPERATION_CAP,
+    PageAttemptBudget,
+    PageAttemptLimitExceeded,
+    SearchBudgetExceeded,
+    SearchBudgetUnavailable,
+    SearchOperationBudget,
+)
 
 
 class OfflineWebTransport(Protocol):
@@ -49,7 +60,12 @@ class OfflineWebTransport(Protocol):
 
 
 MAX_SEARCH_QUERIES = 4
-_MAX_QUERY_LENGTH = 512
+INITIAL_SEARCH_QUERIES = 2
+INITIAL_PAGE_BUDGET = 12
+MIN_SEARCH_CANDIDATES = 1
+MAX_PAGE_DOWNLOAD_CONCURRENCY = 3
+MAX_PUBLISHED_CARDS = 20
+_MAX_QUERY_LENGTH = 400
 _QUERY_IDENTIFIERS = frozenset({"article", "sku", "model", "mpn", "variant", "gtin", "@id"})
 
 
@@ -67,10 +83,50 @@ def _query_text(value: object) -> str:
     if (
         not text
         or len(text) > _MAX_QUERY_LENGTH
+        or len(text.split()) > 40
         or any(ord(char) < 32 or ord(char) == 127 for char in text)
     ):
         return ""
     return text
+
+
+def _assess_web_card(
+    card: WebCard, intent: ProductIntent, source_conflicts: tuple[str, ...],
+) -> WebCard:
+    validator = WebTechnicalValidator(card.observation_conflicts, card.ambiguous_attributes)
+    match = OfferMatcher(validator).match(intent, [card.offer()])[0]
+    decision = match.decision
+    if (source_conflicts or card.observation_conflicts) and decision != MatchDecision.REJECT:
+        decision = MatchDecision.REVIEW
+    return card.model_copy(update={
+        "match": decision,
+        "match_details": WebMatchDetails.from_match(match, source_conflicts, card.observation_conflicts),
+    })
+
+
+def _budget_outcome(category: ProviderFailureCategory) -> str:
+    return {
+        ProviderFailureCategory.AUTHENTICATION: "authentication",
+        ProviderFailureCategory.RATE_LIMITED: "rate_limited",
+        ProviderFailureCategory.UNAVAILABLE: "unavailable",
+        ProviderFailureCategory.TIMEOUT: "timeout_unknown",
+        ProviderFailureCategory.INVALID_RESPONSE: "invalid_response",
+    }.get(category, "transport")
+
+
+def _outcome_reason(outcome: ProviderSearchOutcome | None) -> str:
+    if outcome is None or outcome.failure_category is None:
+        return "source_error"
+    return {
+        ProviderFailureCategory.AUTHENTICATION: "api_authentication",
+        ProviderFailureCategory.INVALID_RESPONSE: "invalid_response",
+        ProviderFailureCategory.MISCONFIGURED: "misconfigured",
+        ProviderFailureCategory.RATE_LIMITED: "provider_rate_limited",
+        ProviderFailureCategory.TIMEOUT: "provider_timeout",
+        ProviderFailureCategory.TRANSPORT: "source_error",
+        ProviderFailureCategory.UNAVAILABLE: "provider_unavailable",
+        ProviderFailureCategory.UNKNOWN: "source_error",
+    }.get(outcome.failure_category, "source_error")
 
 
 def _phrase_in(text: str, phrase: str) -> bool:
@@ -236,6 +292,9 @@ class WebRun(BaseModel):
     cards: tuple[WebCard, ...] = ()
     reason: str | None = None
     selection: WebSelection | None = None
+    search_operations: int = Field(default=0, ge=0, le=MAX_SEARCH_QUERIES)
+    page_http_attempts: int = Field(default=0, ge=0, le=MAX_PAGES)
+    qualified_candidates: int = Field(default=0, ge=0, le=MAX_PAGES * MAX_PUBLISHED_CARDS)
 
 
 class StaleWebRun(ValueError):
@@ -248,16 +307,35 @@ class UnknownWebCard(ValueError):
 
 class _OfflineWebAdapter:
     key = WEB_PROVIDER
-    affinity = ProviderAffinity(adapter_revision="offline-xml-v2")
+    affinity = ProviderAffinity(adapter_revision="web-search-v3")
 
     def __init__(
         self, transport: OfflineWebTransport, public_name: str, queries: tuple[str, ...],
         publish: Callable[[WebCard], WebCard],
+        *, source_conflicts: tuple[str, ...] = (),
+        search_budget: SearchOperationBudget | None = None, run_id: str = "offline-run",
+        per_job_search_limit: int = MAX_SEARCH_QUERIES, daily_search_limit: int = 0,
+        page_limit: int = MAX_PAGES, card_limit: int = MAX_PUBLISHED_CARDS,
+        parallel_downloads: int = MAX_PAGE_DOWNLOAD_CONCURRENCY,
     ) -> None:
         self.transport = transport
         self.public_name = public_name
         self.queries = queries
         self.publish = publish
+        self.source_conflicts = source_conflicts
+        self.search_budget = search_budget
+        self.run_id = run_id
+        self.per_job_search_limit = min(
+            max(1, int(per_job_search_limit)), MAX_SEARCH_QUERIES, MAX_SEARCH_OPERATIONS_PER_JOB,
+        )
+        self.daily_search_limit = min(max(0, int(daily_search_limit)), SERVER_DAILY_SEARCH_OPERATION_CAP)
+        self.page_limit = min(max(0, int(page_limit)), MAX_PAGES)
+        self.card_limit = min(max(0, int(card_limit)), MAX_PUBLISHED_CARDS)
+        self.parallel_downloads = min(max(1, int(parallel_downloads)), MAX_PAGE_DOWNLOAD_CONCURRENCY)
+        self.page_attempts = PageAttemptBudget(self.page_limit)
+        self.candidate_count = 0
+        self.stop_reason: str | None = None
+        self._failure_category: ProviderFailureCategory | None = None
 
     def request_identity(
         self, intent: ProductIntent, *, limit: int, execution_scope_id: str,
@@ -267,6 +345,8 @@ class _OfflineWebAdapter:
             provider_key=self.key,
             request_fingerprint=stable_fingerprint([
                 self.public_name, self.queries, intent.fingerprint, limit,
+                self.per_job_search_limit, self.daily_search_limit,
+                self.page_limit, self.card_limit, self.parallel_downloads,
             ]),
             affinity=self.affinity,
             limit=limit,
@@ -275,8 +355,9 @@ class _OfflineWebAdapter:
     def execute_search(
         self, intent: ProductIntent, *, limit: int, request_counter: ProviderRequestCounter,
     ) -> ProviderSearchOutcome:
-        card_limit = max(0, min(int(limit), MAX_PAGES))
-        if card_limit == 0:
+        card_limit = min(max(0, int(limit)), self.card_limit, MAX_PUBLISHED_CARDS)
+        page_limit = self.page_limit
+        if card_limit == 0 or page_limit == 0:
             return ProviderSearchOutcome(
                 provider_key=self.key,
                 state=ProviderSearchState.EMPTY,
@@ -284,28 +365,69 @@ class _OfflineWebAdapter:
                 affinity=self.affinity,
             )
 
-        # All reads are supplied by the offline transport. The outbound counter remains zero.
-        primary_queries = self.queries[:MAX_SEARCH_QUERIES]
-        fallback_queries = _standalone_identity_queries(self.public_name, intent)
-        combined_identity = _combined_identity_query(self.public_name, intent)
-        primary_keys = [" ".join(query.casefold().split()) for query in primary_queries]
-        combined_key = " ".join(combined_identity.casefold().split())
-        fallback_rank = primary_keys.index(combined_key) if combined_key in primary_keys else 0
+        is_live = getattr(self.transport, "is_live", False) is True
+        if is_live and self.search_budget is None:
+            self.stop_reason = "search_budget_unavailable"
+            self._failure_category = ProviderFailureCategory.MISCONFIGURED
+            return ProviderSearchOutcome(
+                provider_key=self.key,
+                state=ProviderSearchState.FAILURE,
+                request_count=request_counter.request_count,
+                failure_category=self._failure_category,
+                affinity=self.affinity,
+            )
 
+        query_limit = min(self.per_job_search_limit, MAX_SEARCH_QUERIES)
+        primary_queries = self.queries[:min(INITIAL_SEARCH_QUERIES, query_limit)]
         query_results: list[list[str]] = []
         seen_result_urls: set[str] = set()
         attempted_queries: set[str] = set()
         failed = False
+        budget_blocked = False
 
         def collect(query: str) -> bool:
-            nonlocal failed
+            nonlocal failed, budget_blocked
             key = " ".join(query.casefold().split())
-            if key in attempted_queries or len(attempted_queries) >= MAX_SEARCH_QUERIES:
+            if key in attempted_queries or len(attempted_queries) >= query_limit or budget_blocked:
                 return False
             attempted_queries.add(key)
+            reservation_id: int | None = None
             try:
-                urls = search_urls(self.transport.search_xml(query))
+                if is_live:
+                    reservation_id = self.search_budget.reserve_attempt(
+                        self.run_id,
+                        per_job_limit=self.per_job_search_limit,
+                        daily_limit=self.daily_search_limit,
+                    )
+                    self.search_budget.wait_for_rate_slot(reservation_id)
+                    request_counter.record_outbound_attempt()
+                payload = self.transport.search_xml(query)
+            except SearchBudgetExceeded:
+                budget_blocked = True
+                self.stop_reason = "search_budget_exhausted"
+                self._failure_category = ProviderFailureCategory.RATE_LIMITED
+                query_results.append([])
+                return False
+            except SearchBudgetUnavailable:
+                budget_blocked = True
+                self.stop_reason = "search_budget_unavailable"
+                self._failure_category = ProviderFailureCategory.MISCONFIGURED
+                query_results.append([])
+                return False
+            except Exception as exc:
+                failed = True
+                category = getattr(exc, "category", ProviderFailureCategory.TRANSPORT)
+                self._failure_category = category if isinstance(category, ProviderFailureCategory) else ProviderFailureCategory.TRANSPORT
+                if reservation_id is not None:
+                    self.search_budget.record_outcome(reservation_id, _budget_outcome(self._failure_category))
+                query_results.append([])
+                return False
+            if reservation_id is not None:
+                self.search_budget.record_outcome(reservation_id, "completed")
+            try:
+                urls = search_urls(payload)
             except (InvalidWebContent, OSError):
+                self._failure_category = ProviderFailureCategory.INVALID_RESPONSE
                 failed = True
                 urls = []
             novel = any(url not in seen_result_urls for url in urls)
@@ -313,63 +435,171 @@ class _OfflineWebAdapter:
             query_results.append(urls)
             return novel
 
-        for rank, query in enumerate(primary_queries):
-            if len(attempted_queries) >= MAX_SEARCH_QUERIES:
+        for query in primary_queries:
+            collect(query)
+            if budget_blocked:
                 break
-            novel = collect(query)
-            if rank == fallback_rank and not novel:
-                for fallback in fallback_queries:
-                    if len(attempted_queries) >= MAX_SEARCH_QUERIES:
-                        break
-                    collect(fallback)
 
-        urls = _interleave_unique_urls(query_results, limit=MAX_PAGES)
         page_card_sets: list[list[WebCard]] = []
-        offers = []
+        loaded_urls: set[str] = set()
+
+        def load_new_urls(candidates: list[str], maximum: int) -> None:
+            nonlocal failed
+            urls_to_load = [url for url in candidates if url not in loaded_urls][:maximum]
+            if not urls_to_load:
+                return
+            loaded_urls.update(urls_to_load)
+            results, had_failure = self._download_pages(urls_to_load)
+            failed = failed or had_failure
+            page_card_sets.extend(results)
+
+        initial_urls = _interleave_unique_urls(
+            query_results,
+            limit=min(INITIAL_PAGE_BUDGET, page_limit),
+        )
+        load_new_urls(initial_urls, min(INITIAL_PAGE_BUDGET, page_limit))
+        self.candidate_count = self._candidate_count(page_card_sets, intent)
+
+        if self.candidate_count < MIN_SEARCH_CANDIDATES and not budget_blocked:
+            expansion_queries = [
+                *_standalone_identity_queries(self.public_name, intent),
+                *self.queries[len(primary_queries):query_limit],
+            ]
+            seen_expansion: set[str] = set()
+            for query in expansion_queries:
+                key = " ".join(query.casefold().split())
+                if not query or key in seen_expansion or key in attempted_queries:
+                    continue
+                seen_expansion.add(key)
+                if len(attempted_queries) >= query_limit:
+                    break
+                collect(query)
+                if budget_blocked:
+                    break
+                all_urls = _interleave_unique_urls(query_results, limit=page_limit)
+                load_new_urls(all_urls, max(0, page_limit - len(loaded_urls)))
+                self.candidate_count = self._candidate_count(page_card_sets, intent)
+                if self.candidate_count >= MIN_SEARCH_CANDIDATES:
+                    break
+
+        # A query may return more than the initial 12 pages even when it did
+        # not provide enough relevant candidates. Continue only while the
+        # validated-candidate threshold remains unmet.
+        if self.candidate_count < MIN_SEARCH_CANDIDATES and len(loaded_urls) < page_limit:
+            all_urls = _interleave_unique_urls(query_results, limit=page_limit)
+            load_new_urls(all_urls, page_limit - len(loaded_urls))
+            self.candidate_count = self._candidate_count(page_card_sets, intent)
+
+        assessed_sets: list[list[WebCard]] = []
+        rejected_sets: list[list[WebCard]] = []
         seen_cards: set[str] = set()
-
-        def publish(card: WebCard) -> None:
-            published = self.publish(card)
-            offers.append(published.offer())
-            seen_cards.add(card.card_id)
-
-        for url in urls:
-            try:
-                cards = page_cards(self.transport.page_html(url), url)
-            except (InvalidWebContent, OSError):
-                failed = True
-                continue
-            page_card_sets.append(cards)
-            # Publish one candidate per page as it arrives, so a later source
-            # failure does not erase already available partial results.
-            if len(offers) < card_limit:
-                first_unique = next((card for card in cards if card.card_id not in seen_cards), None)
-                if first_unique is not None:
-                    publish(first_unique)
-            if len(offers) >= card_limit:
-                break
-
-        # Fill unused slots from successfully loaded pages, even if another
-        # source failed. Cycling keeps a full catalogue page from consuming them.
-        if len(offers) < card_limit:
-            for card in _interleave_unique_cards(page_card_sets, limit=card_limit):
+        for cards in page_card_sets:
+            eligible: list[WebCard] = []
+            rejected: list[WebCard] = []
+            for card in cards[:MAX_PUBLISHED_CARDS]:
                 if card.card_id in seen_cards:
                     continue
-                publish(card)
-                if len(offers) >= card_limit:
-                    break
-        if failed:
+                seen_cards.add(card.card_id)
+                assessed = _assess_web_card(card, intent, self.source_conflicts)
+                (rejected if assessed.match == MatchDecision.REJECT else eligible).append(assessed)
+            assessed_sets.append(eligible)
+            rejected_sets.append(rejected)
+        selected_cards = _interleave_unique_cards(assessed_sets, limit=card_limit)
+        if len(selected_cards) < card_limit:
+            selected_cards.extend(_interleave_unique_cards(
+                rejected_sets, limit=card_limit - len(selected_cards),
+            ))
+        offers = tuple(self.publish(card).offer() for card in selected_cards[:card_limit])
+
+        page_budget_blocked = self.stop_reason == "page_budget_exhausted"
+        insufficient_cards = bool(offers) and self.candidate_count < MIN_SEARCH_CANDIDATES
+        if insufficient_cards and self.stop_reason is None:
+            self.stop_reason = "insufficient_candidates"
+        has_issue = failed or budget_blocked or page_budget_blocked or insufficient_cards
+        if has_issue:
             state = ProviderSearchState.PARTIAL_SUCCESS if offers else ProviderSearchState.FAILURE
         else:
             state = ProviderSearchState.SUCCESS if offers else ProviderSearchState.EMPTY
+        failure_category = self._failure_category
+        if failed and failure_category is None:
+            failure_category = ProviderFailureCategory.INVALID_RESPONSE
+        if budget_blocked and failure_category is None:
+            failure_category = ProviderFailureCategory.RATE_LIMITED
         return ProviderSearchOutcome(
             provider_key=self.key,
             state=state,
-            offers=tuple(offers),
+            offers=offers,
             request_count=request_counter.request_count,
-            failure_category=ProviderFailureCategory.INVALID_RESPONSE if failed else None,
+            failure_category=failure_category if has_issue else None,
             affinity=self.affinity,
         )
+
+    def _candidate_count(self, page_card_sets: list[list[WebCard]], intent: ProductIntent) -> int:
+        matched: set[str] = set()
+        for cards in page_card_sets:
+            for card in cards:
+                if card.card_id in matched:
+                    continue
+                if _assess_web_card(card, intent, self.source_conflicts).match == MatchDecision.MATCH:
+                    matched.add(card.card_id)
+        return len(matched)
+
+    def _download_pages(self, urls: list[str]) -> tuple[list[list[WebCard]], bool]:
+        if not urls:
+            return [], False
+        page_sets: dict[int, list[WebCard]] = {}
+        failed = False
+        blocked_by_budget = False
+        pending_indexes = list(range(len(urls)))
+        active_hosts: set[str] = set()
+        in_flight: dict[Future, tuple[int, str]] = {}
+        is_live = getattr(self.transport, "is_live", False) is True
+
+        def host_key(url: str) -> str:
+            try:
+                host = urlsplit(url).hostname
+            except ValueError:
+                host = None
+            return (host or url).casefold().rstrip(".")
+
+        def load(url: str) -> list[WebCard]:
+            if is_live:
+                payload = self.transport.page_html(url, before_request=self.page_attempts.reserve_attempt)
+            else:
+                self.page_attempts.reserve_attempt()
+                payload = self.transport.page_html(url)
+            return page_cards(payload, url)[:MAX_PUBLISHED_CARDS]
+
+        with ThreadPoolExecutor(max_workers=self.parallel_downloads, thread_name_prefix="averon-web-page") as pool:
+            while pending_indexes or in_flight:
+                while pending_indexes and len(in_flight) < self.parallel_downloads and not blocked_by_budget:
+                    selected_pos = next((
+                        position for position, index in enumerate(pending_indexes)
+                        if host_key(urls[index]) not in active_hosts
+                    ), None)
+                    if selected_pos is None:
+                        break
+                    index = pending_indexes.pop(selected_pos)
+                    host = host_key(urls[index])
+                    active_hosts.add(host)
+                    future = pool.submit(load, urls[index])
+                    in_flight[future] = (index, host)
+                if not in_flight:
+                    break
+                done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+                for future in done:
+                    index, host = in_flight.pop(future)
+                    active_hosts.discard(host)
+                    try:
+                        page_sets[index] = future.result()
+                    except PageAttemptLimitExceeded:
+                        blocked_by_budget = True
+                        self.stop_reason = "page_budget_exhausted"
+                    except Exception:
+                        failed = True
+        if blocked_by_budget:
+            return [page_sets[index] for index in sorted(page_sets)], failed
+        return [page_sets[index] for index in sorted(page_sets)], failed
 
 
 def web_filesystem_path(path: Path) -> Path:
@@ -384,15 +614,27 @@ def web_filesystem_path(path: Path) -> Path:
 
 
 class InternetSearchLite:
-    """Durable one-row snapshots over a bounded offline search transport."""
+    """Durable one-row snapshots over a bounded web search transport."""
 
     def __init__(
         self, transport: OfflineWebTransport, write_json: Callable[[Path, object], None],
         *, offline_understanding: Callable[[dict, ProductIntent], ProductUnderstandingResult] | None = None,
+        search_budget: SearchOperationBudget | None = None,
+        per_job_search_limit: int = MAX_SEARCH_QUERIES,
+        daily_search_limit: int = 0,
+        page_limit: int = MAX_PAGES,
+        card_limit: int = MAX_PUBLISHED_CARDS,
+        parallel_downloads: int = MAX_PAGE_DOWNLOAD_CONCURRENCY,
     ) -> None:
         self.transport = transport
         self.write_json = write_json
         self.offline_understanding = offline_understanding
+        self.search_budget = search_budget
+        self.per_job_search_limit = min(max(1, int(per_job_search_limit)), MAX_SEARCH_QUERIES)
+        self.daily_search_limit = min(max(0, int(daily_search_limit)), SERVER_DAILY_SEARCH_OPERATION_CAP)
+        self.page_limit = min(max(0, int(page_limit)), MAX_PAGES)
+        self.card_limit = min(max(0, int(card_limit)), MAX_PUBLISHED_CARDS)
+        self.parallel_downloads = min(max(1, int(parallel_downloads)), MAX_PAGE_DOWNLOAD_CONCURRENCY)
         self.lock = RLock()
         self.active: set[Path] = set()
 
@@ -508,15 +750,7 @@ class InternetSearchLite:
                 queries = plan_web_search_queries(row, intent)
 
         def publish(card: WebCard) -> WebCard:
-            validator = WebTechnicalValidator(card.observation_conflicts, card.ambiguous_attributes)
-            match = OfferMatcher(validator).match(intent, [card.offer()])[0]
-            decision = match.decision
-            if (source_conflicts or card.observation_conflicts) and decision != MatchDecision.REJECT:
-                decision = MatchDecision.REVIEW
-            card = card.model_copy(update={
-                "match": decision,
-                "match_details": WebMatchDetails.from_match(match, source_conflicts, card.observation_conflicts),
-            })
+            card = _assess_web_card(card, intent, source_conflicts)
             card = card.model_copy(update={"card_version": stable_fingerprint([
                 run.run_id, run.revision, run.row_fingerprint, card.model_dump(mode="json"),
             ])})
@@ -525,14 +759,26 @@ class InternetSearchLite:
                 self._save(path, current.model_copy(update={"cards": (*current.cards, card)}))
             return card
 
+        adapter = _OfflineWebAdapter(
+            self.transport, public_name, queries, publish,
+            source_conflicts=source_conflicts,
+            search_budget=self.search_budget,
+            run_id=run.run_id,
+            per_job_search_limit=self.per_job_search_limit,
+            daily_search_limit=self.daily_search_limit,
+            page_limit=self.page_limit,
+            card_limit=self.card_limit,
+            parallel_downloads=self.parallel_downloads,
+        )
+        outcome = None
         try:
             execution = service.execute_provider_selection(
                 intent,
                 selection=ProviderSelection(provider_keys=(WEB_PROVIDER,)),
-                limit=MAX_PAGES,
+                limit=self.card_limit,
                 execution_scope=ProviderExecutionScope(execution_scope_id=run.run_id),
                 provider_runner=ProviderRunner({
-                    WEB_PROVIDER: _OfflineWebAdapter(self.transport, public_name, queries, publish),
+                    WEB_PROVIDER: adapter,
                 }),
             )
             outcome = execution.outcomes[0]
@@ -546,8 +792,14 @@ class InternetSearchLite:
                 status = "completed" if success else "partial"
             else:
                 status = "empty" if success else "failed"
-            reason = None if success else "source_error"
-            self._save(path, current.model_copy(update={"status": status, "reason": reason}))
+            reason = None if success else adapter.stop_reason or _outcome_reason(outcome)
+            self._save(path, current.model_copy(update={
+                "status": status,
+                "reason": reason,
+                "search_operations": outcome.request_count if outcome is not None else 0,
+                "page_http_attempts": adapter.page_attempts.count,
+                "qualified_candidates": adapter.candidate_count,
+            }))
 
     def select(
         self, folder: Path, run_id: str, card_id: str, variant_id: str, card_version: str,

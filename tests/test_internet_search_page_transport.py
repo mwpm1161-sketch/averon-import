@@ -14,6 +14,7 @@ from averon_import.services.sourcing.web_page_transport import (
     _PinnedHTTPSConnection,
     _Target,
 )
+from averon_import.services.sourcing.internet_search_budget import PageAttemptBudget, PageAttemptLimitExceeded
 
 
 _PUBLIC_A = "93.184.216.34"
@@ -247,6 +248,35 @@ def test_timeout_and_redirect_count_are_fail_closed():
         transport.page_html("https://supplier.example/item")
     assert caught.value.code == "redirect_limit"
     assert len(connections) == 4
+
+
+def test_redirect_requests_share_the_same_page_attempt_budget():
+    first = _Response(status=302, headers={"Location": "/next"})
+    second = _Response(_HTML, headers={"Content-Type": "text/html"})
+    transport, connections = _downloader([first, second])
+    budget = PageAttemptBudget(limit=1)
+    with pytest.raises(PageAttemptLimitExceeded):
+        transport.page_html("https://supplier.example/item", before_request=budget.reserve_attempt)
+    assert budget.count == 1
+    assert len(connections) == 1
+    assert connections[0][-1].request_args is not None
+
+
+def test_failed_connection_consumes_page_attempt_budget():
+    budget = PageAttemptBudget(limit=1)
+
+    def fail_connect(*_args):
+        raise OSError("fixture connection failure")
+
+    transport = SafeWebPageTransport(
+        resolver=_resolver_for(_PUBLIC_A),
+        connection_factory=fail_connect,
+    )
+    with pytest.raises(PageDownloadError):
+        transport.page_html("https://supplier.example/item", before_request=budget.reserve_attempt)
+    assert budget.count == 1
+    with pytest.raises(PageAttemptLimitExceeded):
+        transport.page_html("https://supplier.example/other", before_request=budget.reserve_attempt)
 
 
 def test_https_connection_uses_vetted_ip_and_hostname_verification():
