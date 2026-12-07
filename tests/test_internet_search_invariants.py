@@ -270,3 +270,90 @@ def test_visible_price_with_unrelated_nested_item_cannot_confirm_amount():
         </span>
     """), COMPENSATOR) if card.model == "M1"]
     assert card.price is None and card.terms.kind == "unconfirmed"
+@pytest.mark.parametrize(("key", "required", "observed", "expected"), [
+    ("power_w", 1500, "1.5 kW", "MATCH"),
+    ("power_w", 1500, "1500 kW", "REJECT"),
+    ("power_kw", 1.5, "1500 W", "MATCH"),
+    ("power_w", "1500 W", "1.5 kW", "MATCH"),
+    ("power_w", "1500 kW", "1500 kW", "REVIEW"),
+])
+def test_power_alias_units_are_preserved_in_web_requirements(scenario, key, required, observed, expected):
+    scenario.row["required_attributes"] = {key: required}
+    scenario.save_result()
+    _, card = run_with(scenario, product(additionalProperty=[property_value("power", observed)]))
+    assert card["match"] == expected
+
+
+def test_model_only_item_offered_reference_is_ambiguous_with_duplicate_models():
+    first = product(**{
+        "@id": "#p1", "sku": "S1", "model": "M1",
+        "offers": offer(itemOffered={"model": "M1"}, price="50"),
+    })
+    second = product(**{
+        "@id": "#p2", "sku": "S2", "model": "M1",
+        "offers": offer(price="60"),
+    })
+    cards = page_cards(json_page(first, second), COMPENSATOR)
+    by_sku = {card.article: card for card in cards}
+    assert by_sku["S1"].price is None
+    assert by_sku["S1"].terms.kind == "unconfirmed"
+    assert by_sku["S2"].price is not None and by_sku["S2"].price.amount == 60
+
+
+def test_full_item_offered_identity_combination_remains_confirmed():
+    first = product(**{
+        "@id": "#p1", "sku": "S1", "model": "M1",
+        "offers": offer(itemOffered={"sku": "S1", "model": "M1"}, price="50"),
+    })
+    second = product(**{
+        "@id": "#p2", "sku": "S2", "model": "M1",
+        "offers": offer(price="60"),
+    })
+    cards = page_cards(json_page(first, second), COMPENSATOR)
+    by_sku = {card.article: card for card in cards}
+    assert by_sku["S1"].price is not None and by_sku["S1"].price.amount == 50
+    assert by_sku["S2"].price is not None and by_sku["S2"].price.amount == 60
+
+
+@pytest.mark.parametrize("prefix", ["от ", "<span>от</span> "])
+def test_microdata_preceding_minimum_qualifier_restricts_exact_price(prefix):
+    card, = page_cards(microdata(relation=prefix), COMPENSATOR)
+    assert card.terms.kind == "minimum" and card.price is None
+    assert any("от 50" in proof.value.casefold() for proof in card.evidence.values())
+
+
+def test_minimum_qualifier_in_neighbor_product_does_not_change_exact_price():
+    neighbor = """
+      <section itemscope itemtype="https://schema.org/Product" itemid="#neighbor">
+        <meta itemprop="name" content="Другой товар"><meta itemprop="sku" content="N-1">
+        <span>от</span>
+      </section>
+    """
+    cards = page_cards(neighbor.encode() + microdata(), COMPENSATOR)
+    card, = [item for item in cards if item.model == "M1"]
+    assert card.terms.kind == "exact" and card.price is not None
+
+
+def test_minimum_prefix_in_one_offer_does_not_change_adjacent_exact_offer():
+    page = """
+      <section itemscope itemtype="https://schema.org/Product" itemid="#p">
+        <meta itemprop="name" content="Product"><meta itemprop="sku" content="S1">
+        <meta itemprop="model" content="M1">
+        <section itemscope itemprop="offers" itemtype="https://schema.org/Offer" itemid="#minimum">
+          <span itemscope itemprop="seller" itemtype="https://schema.org/Organization">
+            <meta itemprop="name" content="Seller"></span>
+          <span>от</span> <span itemprop="price" content="50">50</span>
+          <meta itemprop="priceCurrency" content="RUB"><meta itemprop="unitText" content="шт.">
+        </section>
+        <section itemscope itemprop="offers" itemtype="https://schema.org/Offer" itemid="#exact">
+          <span itemscope itemprop="seller" itemtype="https://schema.org/Organization">
+            <meta itemprop="name" content="Seller"></span>
+          <span itemprop="price" content="60">60</span>
+          <meta itemprop="priceCurrency" content="RUB"><meta itemprop="unitText" content="шт.">
+        </section>
+      </section>
+    """.encode("utf-8")
+    cards = page_cards(page, COMPENSATOR)
+    terms_by_offer = {card.evidence["offer_id"].value: (card.terms.kind, card.price) for card in cards}
+    assert terms_by_offer["#minimum"][0] == "minimum" and terms_by_offer["#minimum"][1] is None
+    assert terms_by_offer["#exact"][0] == "exact" and terms_by_offer["#exact"][1] is not None

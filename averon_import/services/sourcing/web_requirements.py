@@ -41,6 +41,39 @@ def web_attribute_key(key: str) -> str:
     return normalize_attribute_key(label) or label
 
 
+def _power_alias_value(name: str, value: Any) -> tuple[Any, bool]:
+    source = re.sub(r"[^a-z0-9_]+", "_", name.strip().casefold()).strip("_")
+    expected = {"power_w": "W", "power_kw": "kW"}.get(source)
+    if expected is None:
+        return value, False
+
+    explicit_unit = ""
+    if isinstance(value, dict):
+        if "value" not in value:
+            return value, False
+        explicit_unit = str(value.get("unit") or "").strip()
+    elif isinstance(value, str):
+        parsed = _MEASURE.fullmatch(_text(value))
+        if parsed:
+            explicit_unit = parsed.group("unit") or ""
+
+    if explicit_unit:
+        unit = re.sub(r"[\s.]", "", explicit_unit.casefold())
+        if unit in {"w", "вт"}:
+            actual = "W"
+        elif unit in {"kw", "квт"}:
+            actual = "kW"
+        else:
+            return value, False
+        return value, actual != expected
+
+    if isinstance(value, dict):
+        return {**value, "unit": expected}, False
+    if isinstance(value, (str, int, float, Decimal)) and not isinstance(value, bool):
+        return f"{value} {expected}", False
+    return value, False
+
+
 def _text(value: object) -> str:
     return " ".join(unicodedata.normalize("NFC", str(value)).translate(_SIGN_NORMALIZATION).split())
 
@@ -114,6 +147,10 @@ def collect_web_attributes(
     ambiguities: set[str] = set()
     for name, value in entries:
         key = web_attribute_key(name)
+        value, unit_conflict = _power_alias_value(name, value)
+        if unit_conflict:
+            ambiguities.add(key)
+            continue
         if isinstance(value, bool):
             value = str(value).lower()
         if not key or value is None or (
@@ -142,7 +179,7 @@ def build_web_intent(row: dict[str, Any]) -> tuple[ProductIntent, tuple[str, ...
         for clause in re.split(r"[\n;]", text):
             label, sep, value = clause.partition(":")
             if field in {"source_text", "note"} and sep and re.fullmatch(r"[^\W\d_][\w /().-]{0,80}", label.strip()):
-                key = web_attribute_key(label)
+                key = label.strip()
                 entries.append((key, value.strip()))
             else:
                 key = ""

@@ -181,6 +181,31 @@ def _item_type(node) -> str:
     return node.get("itemtype", "").split("/")[-1]
 
 
+_PRICE_MINIMUM_PREFIX = re.compile(
+    r"(?:^|[\s:])(?P<label>от|from|starting\s+at|не\s+менее|≥|>=)\s*$",
+    re.IGNORECASE,
+)
+_INLINE_PRICE_PREFIX_TAGS = {"b", "em", "i", "label", "small", "span", "strong"}
+
+
+def _price_prefix_before(node) -> str:
+    parent = node.getparent()
+    if parent is None:
+        return ""
+    previous = node.getprevious()
+    if previous is None:
+        text = parent.text or ""
+    else:
+        text = previous.tail or ""
+        if (previous.tag in _INLINE_PRICE_PREFIX_TAGS
+                and "itemscope" not in previous.attrib and not _excluded_html(previous)):
+            text = f"{previous.text_content()} {text}"
+        elif ("itemscope" in previous.attrib and _item_type(previous) in {"Product", "ProductGroup"}):
+            return ""
+    match = _PRICE_MINIMUM_PREFIX.search(text)
+    return match.group("label") if match else ""
+
+
 def _microdata(node) -> dict:
     item: dict = {"@type": _item_type(node)}
     if node.get("itemid"):
@@ -223,8 +248,12 @@ def _microdata(node) -> dict:
                     add(name, {"@id": reference} if reference else None)
                 else:
                     add(name, content or visible)
-                    if name == "price" and (not scoped or visible and visible != content and content):
-                        add("_visible_price", visible if scoped else None)
+                    if name == "price":
+                        prefix = _price_prefix_before(child)
+                        if prefix:
+                            add("_visible_price", f"{prefix} {visible or content}".strip())
+                        elif not scoped or visible and visible != content and content:
+                            add("_visible_price", visible if scoped else None)
             collect(child)
 
     collect(node)
@@ -491,6 +520,15 @@ def _product_cards(
         if seller_id:
             item_evidence["seller_id"] = WebEvidence(locator=f"{base}.seller.@id", value=seller_id)
         item_offered = offer.get("itemOffered")
+        item_reference = (
+            {"@id": item_offered} if isinstance(item_offered, str)
+            else _identity(item_offered) if isinstance(item_offered, dict) else {}
+        )
+        if item_reference:
+            item_evidence["offer_item_reference"] = WebEvidence(
+                locator=f"{base}.itemOffered",
+                value=json.dumps(item_reference, ensure_ascii=False, sort_keys=True),
+            )
         if isinstance(item_offered, dict):
             markers = _identity(item_offered)
             if "sku" in markers and not {"@id", "gtin", "model"}.intersection(markers):
@@ -616,6 +654,23 @@ def _json_items(payload: object, locator: str, depth: int = 0):
             yield payload, locator
 
 
+def _item_reference_matches_card(markers: dict[str, str], card: WebCard, url: str) -> bool:
+    for key, wanted in markers.items():
+        proofs = [
+            proof.value for label, proof in card.evidence.items()
+            if label == key or label.startswith(f"{key} [")
+        ]
+        if not proofs:
+            return False
+        if key == "@id":
+            expected = _reference_id(url, wanted)
+            if not expected or not any(_reference_id(url, value) == expected for value in proofs):
+                return False
+        elif not any(compare_web_values(value, wanted, key) == "match" for value in proofs):
+            return False
+    return True
+
+
 def page_cards(payload: bytes, url: str) -> list[WebCard]:
     if len(payload) > MAX_BODY or not source_url(url):
         raise InvalidWebContent("Invalid HTML source")
@@ -666,8 +721,19 @@ def page_cards(payload: bytes, url: str) -> list[WebCard]:
     cards = []
     for card in merged[:MAX_PAGES]:
         reference = card.evidence.get("offer_id")
+        item_reference = card.evidence.get("offer_item_reference")
         sku_reference = card.evidence.get("offer_item_sku")
-        if sku_reference and len(sku_products.get(sku_reference.value, ())) > 1:
+        if item_reference:
+            markers = json.loads(item_reference.value)
+            matching_variants = {
+                candidate.variant_id for candidate in merged
+                if _item_reference_matches_card(markers, candidate, url)
+            }
+            ambiguous = (
+                (sku_reference or item_reference)
+                if matching_variants != {card.variant_id} else None
+            )
+        elif sku_reference and len(sku_products.get(sku_reference.value, ())) > 1:
             ambiguous = sku_reference
         elif reference and len(offer_products[_reference_id(url, reference.value)]) > 1:
             ambiguous = reference
