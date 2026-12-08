@@ -10,9 +10,71 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
+from collections.abc import MutableMapping
 from pathlib import Path
 from typing import Protocol
+
+DEFAULT_WINDOWS_CREDENTIAL_PREFIX = "Averon Import"
+WINDOWS_CREDENTIAL_PREFIX_ENV = "AVERON_SECRET_STORE_PREFIX"
+SECRET_STORE_KIND_ENV = "AVERON_SECRET_STORE"
+
+_ISOLATED_CREDENTIAL_ENV_NAME = re.compile(
+    r"(?:^|_)(?:API[_-]?KEY|ACCESS[_-]?KEY|KEY|SECRET|TOKEN|PASSWORD|PASSWD|LOGIN|CREDENTIALS?|AUTHORIZATION)(?:_|$)",
+    re.IGNORECASE,
+)
+
+
+def _configured_windows_credential_prefix(
+    environ: MutableMapping[str, str] | None = None,
+) -> str:
+    source = os.environ if environ is None else environ
+    raw_prefix = source.get(WINDOWS_CREDENTIAL_PREFIX_ENV)
+    if raw_prefix is None or not raw_prefix.strip():
+        return DEFAULT_WINDOWS_CREDENTIAL_PREFIX
+
+    prefix = raw_prefix.strip()
+    if (
+        len(prefix) > 128
+        or ":" in prefix
+        or any(ord(character) < 32 or ord(character) == 127 for character in prefix)
+    ):
+        raise SecretStoreError(
+            f"{WINDOWS_CREDENTIAL_PREFIX_ENV} must be a distinct, valid credential namespace"
+        )
+    return prefix
+
+
+def isolate_secret_environment(
+    environ: MutableMapping[str, str] | None = None,
+) -> tuple[str, ...]:
+    """Remove inherited credential environment values for a custom namespace.
+
+    The default namespace leaves the process environment unchanged for
+    backwards compatibility. The namespace and store-selection settings are
+    retained; credential values and systemd credential-directory discovery are
+    cleared before provider configuration is built.
+    """
+
+    source = os.environ if environ is None else environ
+    prefix = _configured_windows_credential_prefix(source)
+    if prefix == DEFAULT_WINDOWS_CREDENTIAL_PREFIX:
+        return ()
+
+    retained = {
+        WINDOWS_CREDENTIAL_PREFIX_ENV.casefold(),
+        SECRET_STORE_KIND_ENV.casefold(),
+    }
+    removed: list[str] = []
+    for name in tuple(source):
+        normalized = name.casefold()
+        if normalized in retained:
+            continue
+        if normalized == "credentials_directory" or _ISOLATED_CREDENTIAL_ENV_NAME.search(name):
+            source.pop(name, None)
+            removed.append(name)
+    return tuple(removed)
 
 YANDEX_API_KEY = "yandex.api_key"
 # Dedicated Search API credential. It is intentionally separate from Vision/OCR
@@ -234,8 +296,18 @@ if os.name == "nt":
         backend_name = "windows-credential-manager"
         is_insecure = False
 
-        def __init__(self, prefix: str = "Averon Import"):
-            self._prefix = prefix
+        def __init__(self, prefix: str = DEFAULT_WINDOWS_CREDENTIAL_PREFIX):
+            if not isinstance(prefix, str):
+                raise SecretStoreError("Префикс Credential Manager должен быть строкой")
+            normalized_prefix = prefix.strip()
+            if (
+                not normalized_prefix
+                or len(normalized_prefix) > 128
+                or ":" in normalized_prefix
+                or any(ord(character) < 32 or ord(character) == 127 for character in normalized_prefix)
+            ):
+                raise SecretStoreError("Префикс Credential Manager имеет недопустимый формат")
+            self._prefix = normalized_prefix
 
         def _target(self, key: str) -> str:
             return f"{self._prefix}:{key}"
@@ -292,7 +364,19 @@ else:
 
 
 def create_secret_store(data_dir: Path | None = None, kind: str | None = None) -> SecretStore:
-    requested = (kind or os.environ.get("AVERON_SECRET_STORE") or "auto").strip().lower()
+    requested = (kind or os.environ.get(SECRET_STORE_KIND_ENV) or "auto").strip().lower()
+    prefix = _configured_windows_credential_prefix()
+    if prefix != DEFAULT_WINDOWS_CREDENTIAL_PREFIX:
+        if requested not in {"auto", "wincred"}:
+            raise SecretStoreError(
+                "A custom credential namespace requires Windows Credential Manager"
+            )
+        if os.name != "nt" or WindowsCredentialStore is None:
+            raise SecretStoreError(
+                "A custom credential namespace is available only through Windows Credential Manager"
+            )
+        return WindowsCredentialStore(prefix=prefix)
+
     if requested == "memory":
         return MemorySecretStore()
     if requested == "insecure-file":
@@ -304,8 +388,9 @@ def create_secret_store(data_dir: Path | None = None, kind: str | None = None) -
 
 
 def resolve_secret(env_value: str | None, store: SecretStore, key: str) -> str | None:
-    """Deterministic resolution: environment overrides the secret store."""
-    if env_value and env_value.strip():
+    """Resolve env overrides normally, but never across a custom credential namespace."""
+    isolated_prefix = _configured_windows_credential_prefix() != DEFAULT_WINDOWS_CREDENTIAL_PREFIX
+    if not isolated_prefix and env_value and env_value.strip():
         return env_value.strip()
     value = store.get(key)
     if value and value.strip():

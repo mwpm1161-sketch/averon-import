@@ -198,6 +198,7 @@ from averon_import.services.secrets import (
     YANDEX_API_KEY,
     YANDEX_SEARCH_API_KEY,
     create_secret_store,
+    isolate_secret_environment,
     resolve_secret,
 )
 from averon_import.services.sourcing.providers.tstn.authorization import TSTN_CREDENTIAL_LOCK
@@ -230,6 +231,10 @@ from averon_import.services.sourcing.runtime import VI_CREDENTIAL_LOCK, create_s
 from averon_import.services.sourcing.product_understanding import build_fallback_intent
 from averon_import.services.sourcing.run_history import SourcingRunHistory
 from averon_import.services.workspace import WorkspaceService, validate_document_id
+
+# A custom Credential Manager namespace is an isolated pilot boundary. Clear
+# inherited credential values before any provider configuration is composed.
+isolate_secret_environment()
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = PACKAGE_DIR.parent

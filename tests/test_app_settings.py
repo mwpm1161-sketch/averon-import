@@ -13,6 +13,7 @@ from averon_import.services.app_settings import (
     AppSettingsService,
 )
 from averon_import.services.secrets import (
+    DEFAULT_WINDOWS_CREDENTIAL_PREFIX,
     ETM_IPRO_LOGIN,
     ETM_IPRO_PASSWORD,
     LEMANA_B2B_CLIENT_SECRET,
@@ -23,6 +24,8 @@ from averon_import.services.secrets import (
     TSTN_X_SP_SECRET_CONFIGURED,
     VSEINSTRUMENTI_BEARER_TOKEN,
     VSEINSTRUMENTI_BEARER_TOKEN_CONFIGURED,
+    WINDOWS_CREDENTIAL_PREFIX_ENV,
+    WindowsCredentialStore,
     YANDEX_AI_API_KEY,
     YANDEX_API_KEY,
     YANDEX_SEARCH_API_KEY,
@@ -30,8 +33,10 @@ from averon_import.services.secrets import (
     MemorySecretStore,
     SecretStoreError,
     create_secret_store,
+    isolate_secret_environment,
     resolve_secret,
 )
+from averon_import.services import secrets as secrets_module
 
 SECRET_VALUE = "yc-test-key-12345"
 
@@ -440,9 +445,170 @@ def test_factory_routing_without_touching_os_store():
         store = create_secret_store(kind="wincred")
         assert store.backend_name == "windows-credential-manager"
         assert not store.is_insecure
+        assert store._target(YANDEX_SEARCH_API_KEY) == (
+            f"{DEFAULT_WINDOWS_CREDENTIAL_PREFIX}:{YANDEX_SEARCH_API_KEY}"
+        )
+
+
+def test_custom_prefix_selects_a_distinct_windows_credential_namespace(monkeypatch):
+    if WindowsCredentialStore is None:
+        pytest.skip("Windows Credential Manager is only available on Windows")
+
+    pilot_prefix = "Averon Import Lite Pilot"
+    monkeypatch.setenv(WINDOWS_CREDENTIAL_PREFIX_ENV, pilot_prefix)
+    monkeypatch.delenv("AVERON_SECRET_STORE", raising=False)
+
+    store = create_secret_store()
+
+    assert isinstance(store, WindowsCredentialStore)
+    assert store._target(YANDEX_SEARCH_API_KEY) == (
+        f"{pilot_prefix}:{YANDEX_SEARCH_API_KEY}"
+    )
+    assert store._target(YANDEX_SEARCH_API_KEY) != (
+        f"{DEFAULT_WINDOWS_CREDENTIAL_PREFIX}:{YANDEX_SEARCH_API_KEY}"
+    )
+
+
+@pytest.mark.parametrize("kind", ["memory", "insecure-file"])
+def test_custom_prefix_refuses_non_windows_or_insecure_stores(monkeypatch, kind):
+    monkeypatch.setenv(WINDOWS_CREDENTIAL_PREFIX_ENV, "Averon Import Lite Pilot")
+
+    with pytest.raises(SecretStoreError, match="requires Windows Credential Manager"):
+        create_secret_store(kind=kind)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["Averon:Import", "A" * 129, "Pilot\nStore"],
+)
+def test_custom_credential_prefix_rejects_invalid_or_colliding_values(monkeypatch, prefix):
+    monkeypatch.setenv(WINDOWS_CREDENTIAL_PREFIX_ENV, prefix)
+
+    with pytest.raises(SecretStoreError):
+        create_secret_store()
+
+
+@pytest.mark.parametrize("prefix", ["", DEFAULT_WINDOWS_CREDENTIAL_PREFIX])
+def test_empty_or_default_prefix_preserves_legacy_store_selection(monkeypatch, prefix):
+    monkeypatch.setenv(WINDOWS_CREDENTIAL_PREFIX_ENV, prefix)
+
+    assert isinstance(create_secret_store(kind="memory"), MemorySecretStore)
+
+
+def test_isolated_prefix_clears_inherited_credentials_without_clearing_runtime_config():
+    environment = {
+        WINDOWS_CREDENTIAL_PREFIX_ENV: "Averon Import Lite Pilot",
+        "AVERON_SECRET_STORE": "wincred",
+        "AVERON_YANDEX_AI_API_KEY": "synthetic-ai-key",
+        "AVERON_LOCAL_AI_API_KEY": "synthetic-local-key",
+        "AVERON_YANDEX_VISION_API_KEY": "synthetic-vision-key",
+        "AVERON_LEMANA_B2B_CLIENT_SECRET": "synthetic-client-secret",
+        "AVERON_ETM_IPRO_LOGIN": "synthetic-login",
+        "AVERON_ETM_IPRO_PASSWORD": "synthetic-password",
+        "AVERON_VSEINSTRUMENTI_BEARER_TOKEN": "synthetic-bearer-token",
+        "AVERON_PROXY_SECRET": "synthetic-proxy-secret",
+        "CREDENTIALS_DIRECTORY": "C:\\pilot\\credentials",
+        "OPENAI_API_KEY": "synthetic-openai-key",
+        "AWS_SECRET_ACCESS_KEY": "synthetic-cloud-secret",
+        "AVERON_DATA_DIR": "C:\\pilot\\data",
+        "AVERON_AUTH_MODE": "local_dev",
+        "AVERON_INTERNET_SEARCH_SERVER_ENABLED": "0",
+    }
+
+    removed = isolate_secret_environment(environment)
+
+    assert {
+        "AVERON_YANDEX_AI_API_KEY",
+        "AVERON_LOCAL_AI_API_KEY",
+        "AVERON_YANDEX_VISION_API_KEY",
+        "AVERON_LEMANA_B2B_CLIENT_SECRET",
+        "AVERON_ETM_IPRO_LOGIN",
+        "AVERON_ETM_IPRO_PASSWORD",
+        "AVERON_VSEINSTRUMENTI_BEARER_TOKEN",
+        "AVERON_PROXY_SECRET",
+        "CREDENTIALS_DIRECTORY",
+        "OPENAI_API_KEY",
+        "AWS_SECRET_ACCESS_KEY",
+    }.issubset(set(removed))
+    assert WINDOWS_CREDENTIAL_PREFIX_ENV in environment
+    assert environment["AVERON_SECRET_STORE"] == "wincred"
+    assert environment["AVERON_DATA_DIR"] == "C:\\pilot\\data"
+    assert environment["AVERON_AUTH_MODE"] == "local_dev"
+    assert environment["AVERON_INTERNET_SEARCH_SERVER_ENABLED"] == "0"
+
+
+def test_default_namespace_leaves_environment_unchanged():
+    environment = {"AVERON_YANDEX_AI_API_KEY": "synthetic-key"}
+
+    assert isolate_secret_environment(environment) == ()
+    assert environment["AVERON_YANDEX_AI_API_KEY"] == "synthetic-key"
+
+
+def test_isolated_startup_clears_inherited_keys_before_ai_settings_are_read(monkeypatch):
+    monkeypatch.setenv(WINDOWS_CREDENTIAL_PREFIX_ENV, "Averon Import Lite Pilot")
+    monkeypatch.setenv("AVERON_YANDEX_AI_API_KEY", "synthetic-main-qwen-key")
+    monkeypatch.setenv("AVERON_LOCAL_AI_API_KEY", "synthetic-local-key")
+
+    isolate_secret_environment()
+
+    from averon_import.ai.config import AiSettings
+
+    settings = AiSettings.from_env()
+    assert settings.yandex.api_key == ""
+    assert settings.local.api_key == ""
+
+
+def test_custom_prefix_never_uses_an_inherited_environment_secret(monkeypatch):
+    monkeypatch.setenv(WINDOWS_CREDENTIAL_PREFIX_ENV, "Averon Import Lite Pilot")
+    store = MemorySecretStore()
+    store.set(YANDEX_API_KEY, "pilot-store-value")
+
+    assert resolve_secret("inherited-main-key", store, YANDEX_API_KEY) == "pilot-store-value"
+
+
+def test_windows_store_operations_use_only_the_custom_namespace_offline(monkeypatch):
+    if WindowsCredentialStore is None:
+        pytest.skip("Windows Credential Manager is only available on Windows")
+
+    class FakeAdvapi32:
+        def __init__(self):
+            self.calls = []
+
+        def CredReadW(self, target, _kind, _flags, _pointer):
+            self.calls.append(("read", target))
+            return False
+
+        def CredWriteW(self, credential_pointer, _flags):
+            credential = secrets_module.ctypes.cast(
+                credential_pointer,
+                secrets_module.ctypes.POINTER(secrets_module._CREDENTIAL),
+            ).contents
+            self.calls.append(("write", credential.TargetName))
+            return True
+
+        def CredDeleteW(self, target, _kind, _flags):
+            self.calls.append(("delete", target))
+            return True
+
+    fake_advapi32 = FakeAdvapi32()
+    monkeypatch.setattr(secrets_module, "_advapi32", fake_advapi32)
+    monkeypatch.setattr(secrets_module.ctypes, "get_last_error", lambda: secrets_module._ERROR_NOT_FOUND)
+    store = WindowsCredentialStore(prefix="Averon Import Lite Pilot")
+
+    assert store.get(YANDEX_SEARCH_API_KEY) is None
+    store.set(YANDEX_SEARCH_API_KEY, "synthetic-offline-value")
+    store.delete(YANDEX_SEARCH_API_KEY)
+
+    expected_target = f"Averon Import Lite Pilot:{YANDEX_SEARCH_API_KEY}"
+    assert fake_advapi32.calls == [
+        ("read", expected_target),
+        ("write", expected_target),
+        ("delete", expected_target),
+    ]
 
 
 def test_env_key_has_priority_over_store(monkeypatch, tmp_path):
+    monkeypatch.delenv(WINDOWS_CREDENTIAL_PREFIX_ENV, raising=False)
     store = MemorySecretStore()
     store.set(YANDEX_API_KEY, "from-store")
     monkeypatch.delenv("AVERON_YANDEX_AI_API_KEY", raising=False)
