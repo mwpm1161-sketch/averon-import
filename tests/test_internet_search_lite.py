@@ -230,6 +230,43 @@ def test_published_card_survives_page_failure_and_catalog_lane_runs(scenario):
     assert scenario.selection(path, partial["cards"][0]).status_code == 200
 
 
+def test_running_progress_snapshot_keeps_cards_and_selection_after_recovery(scenario):
+    scenario.transport.fail_page = UNPRICED
+    path = scenario.start()
+    assert scenario.transport.entered_failure.wait(3)
+    snapshot = scenario.request("GET", path).json()["run"]
+    assert snapshot["status"] == "running" and len(snapshot["cards"]) == 1
+    assert snapshot["page_http_attempts"] >= 1
+    chosen_card = snapshot["cards"][0]
+    selected = scenario.selection(path, chosen_card)
+    assert selected.status_code == 200
+    saved_selection = selected.json()["run"]["selection"]
+
+    scenario.restart()
+    interrupted = scenario.request("GET", path).json()["run"]
+    assert interrupted["status"] == "interrupted"
+    assert interrupted["cards"] == snapshot["cards"]
+    assert interrupted["selection"] == saved_selection
+
+    scenario.transport.release_failure.set()
+    scenario.jobs.executor.shutdown(wait=True)
+    recovered = scenario.request("GET", path).json()["run"]
+    assert recovered["status"] == "interrupted"
+    assert recovered["cards"] == snapshot["cards"]
+    assert recovered["selection"] == saved_selection
+
+
+def test_no_match_is_completed_with_insufficient_candidates_reason(scenario):
+    scenario.row["required_attributes"] = {"Напор": "999 м"}
+    scenario.save_result()
+    path = scenario.start()
+    run = scenario.wait(path, status="completed")
+    assert run["cards"] and all(card["match"] != "MATCH" for card in run["cards"])
+    assert run["status"] == "completed"
+    assert run["reason"] == "insufficient_candidates"
+    assert run["qualified_candidates"] == 0
+
+
 def test_interrupted_snapshot_keeps_card_and_choice_without_resuming(scenario):
     path = scenario.start()
     run = scenario.wait(path, status="completed")

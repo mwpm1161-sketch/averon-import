@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import socket
 import ssl
@@ -9,6 +10,7 @@ import time
 
 import pytest
 
+from averon_import.services.sourcing.internet_search_http import DeadlineSocket
 from averon_import.services.sourcing.providers.contracts import ProviderFailureCategory
 from averon_import.services.sourcing.yandex_search_api import (
     MAX_SEARCH_JSON_BYTES,
@@ -289,3 +291,164 @@ def test_default_search_transport_bounds_slow_http_headers_with_socketpair():
     assert elapsed < 0.5
     assert finished.wait(0.1)
     assert not worker.is_alive()
+
+
+def _deadline_socket_httpclient_exchange(response_parts, *, deadline_s=1.0):
+    client, server = socket.socketpair()
+    finished = threading.Event()
+
+    def serve():
+        request = bytearray()
+        try:
+            while b"\r\n\r\n" not in request:
+                chunk = server.recv(4096)
+                if not chunk:
+                    return
+                request.extend(chunk)
+            for payload, delay_s in response_parts:
+                if delay_s:
+                    time.sleep(delay_s)
+                server.sendall(payload)
+        except OSError:
+            pass
+        finally:
+            server.close()
+            finished.set()
+
+    worker = threading.Thread(target=serve, name="fixture-deadline-httpclient")
+    worker.start()
+    connection = http.client.HTTPConnection("fixture.example")
+    connection.sock = DeadlineSocket(client, time.monotonic() + deadline_s, time.monotonic)
+    response = None
+    status = None
+    body = None
+    error = None
+    try:
+        connection.request("GET", "/")
+        response = connection.getresponse()
+        status = response.status
+        body = response.read()
+    except Exception as exc:
+        error = exc
+    finally:
+        if response is not None:
+            response.close()
+        connection.close()
+        worker.join(timeout=1)
+        released = client.fileno() == -1
+        client.close()
+    return status, body, error, released, finished.is_set(), worker.is_alive()
+
+
+@pytest.mark.parametrize("response_parts", [
+    pytest.param([
+        (b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 5\r\n\r\n", 0),
+        (b"hello", 0.03),
+    ], id="connection-close-delayed-body"),
+    pytest.param([
+        (b"HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\n", 0),
+        (b"hello", 0.03),
+    ], id="http-1-0-delayed-body"),
+    pytest.param([
+        (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n", 0),
+        (b"2\r\nhe\r\n", 0.02),
+        (b"3\r\nllo\r\n", 0.02),
+        (b"0\r\n\r\n", 0),
+    ], id="chunked-response"),
+])
+def test_httpclient_deadline_socket_retains_response_stream(response_parts):
+    status, body, error, released, server_finished, worker_alive = (
+        _deadline_socket_httpclient_exchange(response_parts)
+    )
+
+    assert error is None
+    assert status == 200
+    assert body == b"hello"
+    assert released
+    assert server_finished and not worker_alive
+
+
+def test_httpclient_deadline_socket_closes_after_read_timeout():
+    parts = [
+        (b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 5\r\n\r\n", 0),
+        (b"hello", 0.25),
+    ]
+    started = time.monotonic()
+    _status, _body, error, released, server_finished, worker_alive = (
+        _deadline_socket_httpclient_exchange(parts, deadline_s=0.08)
+    )
+
+    assert isinstance(error, (socket.timeout, TimeoutError))
+    assert time.monotonic() - started < 0.5
+    assert released
+    assert server_finished and not worker_alive
+
+
+def test_httpclient_deadline_socket_closes_after_invalid_response():
+    parts = [(b"NOT HTTP\r\n\r\n", 0)]
+    status, body, error, released, server_finished, worker_alive = (
+        _deadline_socket_httpclient_exchange(parts)
+    )
+
+    assert status is None and body is None
+    assert isinstance(error, http.client.HTTPException)
+    assert released
+    assert server_finished and not worker_alive
+
+
+def test_default_search_transport_reads_json_body_after_connection_close():
+    client, server = socket.socketpair()
+    finished = threading.Event()
+    body = _response()
+
+    class PassthroughTLSContext:
+        check_hostname = True
+        verify_mode = ssl.CERT_REQUIRED
+
+        def wrap_socket(self, sock, *, server_hostname, do_handshake_on_connect=False):
+            assert server_hostname == "searchapi.api.cloud.yandex.net"
+            return sock
+
+    def serve():
+        request = bytearray()
+        try:
+            while b"\r\n\r\n" not in request:
+                chunk = server.recv(4096)
+                if not chunk:
+                    return
+                request.extend(chunk)
+            header = (
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                + f"Content-Length: {len(body)}\r\n".encode()
+                + b"Connection: close\r\n\r\n"
+            )
+            server.sendall(header)
+            time.sleep(0.03)
+            server.sendall(body)
+        except OSError:
+            pass
+        finally:
+            server.close()
+            finished.set()
+
+    worker = threading.Thread(target=serve, name="fixture-search-json-close")
+    worker.start()
+    transport = YandexSearchApiTransport(
+        YandexSearchApiConfig(
+            folder_id="folder-test", api_key="fixture-secret",
+            connect_timeout_s=0.5, total_timeout_s=1.0,
+        ),
+        resolver=lambda _host, port, *_args: [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", port))
+        ],
+        socket_factory=lambda *_args: _SocketPairAdapter(client),
+        ssl_context=PassthroughTLSContext(),
+    )
+    try:
+        assert transport.search_xml("насос") == _XML
+    finally:
+        worker.join(timeout=1)
+        released = client.fileno() == -1
+        client.close()
+    assert released
+    assert finished.is_set() and not worker.is_alive()

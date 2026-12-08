@@ -624,3 +624,48 @@ def test_cross_host_redirect_cycle_finishes_without_lock_deadlock():
     assert caught.value.code == "redirect_limit"
     assert connections == ["a.example", "b.example", "a.example", "b.example"]
     assert transport._host_locks == {}
+
+
+def test_page_transport_reads_html_body_after_connection_close():
+    client, server = socket.socketpair()
+    finished = threading.Event()
+    body = _HTML
+
+    def serve():
+        request = bytearray()
+        try:
+            while b"\r\n\r\n" not in request:
+                chunk = server.recv(4096)
+                if not chunk:
+                    return
+                request.extend(chunk)
+            header = (
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"
+                + f"Content-Length: {len(body)}\r\n".encode()
+                + b"Connection: close\r\n\r\n"
+            )
+            server.sendall(header)
+            time.sleep(0.03)
+            server.sendall(body)
+        except OSError:
+            pass
+        finally:
+            server.close()
+            finished.set()
+
+    worker = threading.Thread(target=serve, name="fixture-html-close-body")
+    worker.start()
+    transport = SafeWebPageTransport(
+        resolver=_resolver_for(),
+        socket_factory=lambda *_args: _SocketPairAdapter(client),
+        connect_timeout_s=0.5,
+        total_timeout_s=1.0,
+    )
+    try:
+        assert transport.page_html("http://supplier.example/item") == body
+    finally:
+        worker.join(timeout=1)
+        released = client.fileno() == -1
+        client.close()
+    assert released
+    assert finished.is_set() and not worker.is_alive()

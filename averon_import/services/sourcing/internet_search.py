@@ -275,6 +275,45 @@ def _interleave_unique_cards(
     return selected
 
 
+def _select_web_cards(
+    page_card_sets: list[list[WebCard]], intent: ProductIntent,
+    source_conflicts: tuple[str, ...], limit: int,
+) -> list[WebCard]:
+    assessed_sets: list[list[WebCard]] = []
+    rejected_sets: list[list[WebCard]] = []
+    seen_cards: set[str] = set()
+    for cards in page_card_sets:
+        eligible: list[WebCard] = []
+        rejected: list[WebCard] = []
+        for card in cards[:MAX_PUBLISHED_CARDS]:
+            if card.card_id in seen_cards:
+                continue
+            seen_cards.add(card.card_id)
+            assessed = _assess_web_card(card, intent, source_conflicts)
+            (rejected if assessed.match == MatchDecision.REJECT else eligible).append(assessed)
+        assessed_sets.append(eligible)
+        rejected_sets.append(rejected)
+    confirmed_sets = [
+        [card for card in cards if card.match == MatchDecision.MATCH]
+        for cards in assessed_sets
+    ]
+    selected_cards = _interleave_unique_cards(confirmed_sets, limit=limit)
+    selected_ids = {card.card_id for card in selected_cards}
+    remaining_eligible_sets = [
+        [card for card in cards if card.card_id not in selected_ids]
+        for cards in assessed_sets
+    ]
+    if len(selected_cards) < limit:
+        selected_cards.extend(_interleave_unique_cards(
+            remaining_eligible_sets, limit=limit - len(selected_cards),
+        ))
+    if len(selected_cards) < limit:
+        selected_cards.extend(_interleave_unique_cards(
+            rejected_sets, limit=limit - len(selected_cards),
+        ))
+    return selected_cards[:limit]
+
+
 class WebSelection(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -314,7 +353,7 @@ class _OfflineWebAdapter:
 
     def __init__(
         self, transport: OfflineWebTransport, public_name: str, queries: tuple[str, ...],
-        publish: Callable[[WebCard], WebCard],
+        publish: Callable[[list[WebCard], int, int, int], list[WebCard]],
         *, source_conflicts: tuple[str, ...] = (),
         search_budget: SearchOperationBudget | None = None, run_id: str = "offline-run",
         per_job_search_limit: int = MAX_SEARCH_QUERIES, daily_search_limit: int = 0,
@@ -508,7 +547,18 @@ class _OfflineWebAdapter:
             if not urls_to_load:
                 return
             loaded_urls.update(urls_to_load)
-            results, had_failure = self._download_pages(urls_to_load)
+            def publish_completed_pages(partial_results: list[list[WebCard]]) -> None:
+                combined = [*page_card_sets, *partial_results]
+                self.candidate_count = self._candidate_count(combined, intent)
+                selected = _select_web_cards(combined, intent, self.source_conflicts, card_limit)
+                self.publish(
+                    selected, request_counter.request_count, self.page_attempts.count,
+                    self.candidate_count,
+                )
+
+            results, had_failure = self._download_pages(
+                urls_to_load, on_page_complete=publish_completed_pages,
+            )
             failed = failed or had_failure
             page_card_sets.extend(results)
 
@@ -550,45 +600,18 @@ class _OfflineWebAdapter:
             load_new_urls(all_urls, page_limit - len(loaded_urls))
             self.candidate_count = self._candidate_count(page_card_sets, intent)
 
-        assessed_sets: list[list[WebCard]] = []
-        rejected_sets: list[list[WebCard]] = []
-        seen_cards: set[str] = set()
-        for cards in page_card_sets:
-            eligible: list[WebCard] = []
-            rejected: list[WebCard] = []
-            for card in cards[:MAX_PUBLISHED_CARDS]:
-                if card.card_id in seen_cards:
-                    continue
-                seen_cards.add(card.card_id)
-                assessed = _assess_web_card(card, intent, self.source_conflicts)
-                (rejected if assessed.match == MatchDecision.REJECT else eligible).append(assessed)
-            assessed_sets.append(eligible)
-            rejected_sets.append(rejected)
-        confirmed_sets = [
-            [card for card in cards if card.match == MatchDecision.MATCH]
-            for cards in assessed_sets
-        ]
-        selected_cards = _interleave_unique_cards(confirmed_sets, limit=card_limit)
-        selected_ids = {card.card_id for card in selected_cards}
-        remaining_eligible_sets = [
-            [card for card in cards if card.card_id not in selected_ids]
-            for cards in assessed_sets
-        ]
-        if len(selected_cards) < card_limit:
-            selected_cards.extend(_interleave_unique_cards(
-                remaining_eligible_sets, limit=card_limit - len(selected_cards),
-            ))
-        if len(selected_cards) < card_limit:
-            selected_cards.extend(_interleave_unique_cards(
-                rejected_sets, limit=card_limit - len(selected_cards),
-            ))
-        offers = tuple(self.publish(card).offer() for card in selected_cards[:card_limit])
+        selected_cards = _select_web_cards(page_card_sets, intent, self.source_conflicts, card_limit)
+        selected_cards = self.publish(
+            selected_cards, request_counter.request_count, self.page_attempts.count,
+            self.candidate_count,
+        )
+        offers = tuple(card.offer() for card in selected_cards)
 
         page_budget_blocked = self.stop_reason == "page_budget_exhausted"
         insufficient_cards = bool(offers) and self.candidate_count < MIN_SEARCH_CANDIDATES
-        if insufficient_cards and self.stop_reason is None:
+        has_issue = failed or budget_blocked or page_budget_blocked or self.source_disabled
+        if insufficient_cards and not has_issue and self.stop_reason is None:
             self.stop_reason = "insufficient_candidates"
-        has_issue = failed or budget_blocked or page_budget_blocked or insufficient_cards or self.source_disabled
         if has_issue:
             state = ProviderSearchState.PARTIAL_SUCCESS if offers else ProviderSearchState.FAILURE
         else:
@@ -617,7 +640,10 @@ class _OfflineWebAdapter:
                     matched.add(card.card_id)
         return len(matched)
 
-    def _download_pages(self, urls: list[str]) -> tuple[list[list[WebCard]], bool]:
+    def _download_pages(
+        self, urls: list[str], *,
+        on_page_complete: Callable[[list[list[WebCard]]], None] | None = None,
+    ) -> tuple[list[list[WebCard]], bool]:
         if not urls:
             return [], False
         page_sets: dict[int, list[WebCard]] = {}
@@ -697,6 +723,9 @@ class _OfflineWebAdapter:
                         self._disable()
                     except Exception:
                         failed = True
+                    else:
+                        if on_page_complete is not None:
+                            on_page_complete([page_sets[i] for i in sorted(page_sets)])
         if blocked_by_budget:
             return [page_sets[index] for index in sorted(page_sets)], failed
         return [page_sets[index] for index in sorted(page_sets)], failed
@@ -874,15 +903,43 @@ class InternetSearchLite:
                 # Understanding is advisory; the deterministic search plan is always available.
                 queries = plan_web_search_queries(row, intent)
 
-        def publish(card: WebCard) -> WebCard:
-            card = _assess_web_card(card, intent, source_conflicts)
-            card = card.model_copy(update={"card_version": stable_fingerprint([
+        def publish(
+            cards: list[WebCard], search_operations: int, page_http_attempts: int,
+            qualified_candidates: int,
+        ) -> list[WebCard]:
+            versioned = [card.model_copy(update={"card_version": stable_fingerprint([
                 run.run_id, run.revision, run.row_fingerprint, card.model_dump(mode="json"),
-            ])})
+            ])}) for card in cards]
             with self.lock:
                 current = self._read(path)
-                self._save(path, current.model_copy(update={"cards": (*current.cards, card)}))
-            return card
+                if current.status != "running":
+                    return list(current.cards)
+                if current.selection is not None:
+                    selected = next((card for card in current.cards if (
+                        card.card_id == current.selection.card_id
+                        and card.variant_id == current.selection.variant_id
+                        and card.card_version == current.selection.card_version
+                    )), None)
+                    selected_is_current = selected is not None and any(
+                        card.card_id == selected.card_id
+                        and card.variant_id == selected.variant_id
+                        and card.card_version == selected.card_version
+                        for card in versioned
+                    )
+                    if selected is not None and not selected_is_current:
+                        versioned = [card for card in versioned if not (
+                            card.card_id == selected.card_id and card.variant_id == selected.variant_id
+                        )]
+                        if len(versioned) >= self.card_limit:
+                            versioned = versioned[:max(0, self.card_limit - 1)]
+                        versioned.append(selected)
+                self._save(path, current.model_copy(update={
+                    "cards": tuple(versioned),
+                    "search_operations": search_operations,
+                    "page_http_attempts": page_http_attempts,
+                    "qualified_candidates": qualified_candidates,
+                }))
+            return versioned
 
         adapter = _OfflineWebAdapter(
             self.transport, public_name, queries, publish,
@@ -914,11 +971,16 @@ class InternetSearchLite:
 
         with self.lock:
             current = self._read(path)
+            if current.status != "running":
+                return
             if current.cards:
                 status = "completed" if success else "partial"
             else:
                 status = "empty" if success else "failed"
-            reason = None if success else adapter.stop_reason or _outcome_reason(outcome)
+            reason = (
+                "insufficient_candidates" if success and adapter.stop_reason == "insufficient_candidates"
+                else (None if success else adapter.stop_reason or _outcome_reason(outcome))
+            )
             self._save(path, current.model_copy(update={
                 "status": status,
                 "reason": reason,

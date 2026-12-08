@@ -197,12 +197,42 @@ def connect_deadline_socket(
         raise
 
 
+class _DeadlineSocketState:
+    """Share the physical socket until both connection and file stream close."""
+
+    def __init__(self, sock):
+        self.sock = sock
+        self._lock = threading.Lock()
+        self._references = 1  # DeadlineSocket connection reference.
+        self._closed = False
+
+    def retain(self) -> None:
+        with self._lock:
+            if self._closed:
+                raise OSError("socket is closed")
+            self._references += 1
+
+    def release(self) -> None:
+        sock = None
+        with self._lock:
+            if self._references <= 0:
+                return
+            self._references -= 1
+            if self._references == 0:
+                self._closed = True
+                sock = self.sock
+        if sock is not None:
+            sock.close()
+
+
 class _DeadlineSocketReader(io.RawIOBase):
-    def __init__(self, sock, deadline: float, clock):
+    def __init__(self, state: _DeadlineSocketState, deadline: float, clock):
         super().__init__()
-        self._sock = sock
+        self._state = state
         self._deadline = deadline
         self._clock = clock
+        self._released = False
+        self._state.retain()
 
     def readable(self) -> bool:
         return True
@@ -213,20 +243,31 @@ class _DeadlineSocketReader(io.RawIOBase):
         remaining = self._deadline - self._clock()
         if remaining <= 0:
             raise socket.timeout("operation deadline exceeded")
-        self._sock.settimeout(remaining)
+        self._state.sock.settimeout(remaining)
         try:
-            return self._sock.recv_into(buffer)
+            return self._state.sock.recv_into(buffer)
         except (socket.timeout, TimeoutError) as exc:
             raise socket.timeout("operation deadline exceeded") from exc
 
+    def close(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        try:
+            super().close()
+        finally:
+            self._state.release()
+
 
 class DeadlineSocket:
-    """Socket facade that recomputes remaining total time before every I/O."""
+    """Socket facade with an absolute deadline and shared file/socket lifetime."""
 
     def __init__(self, sock, deadline: float, clock: Callable[[], float]):
         self._sock = sock
+        self._state = _DeadlineSocketState(sock)
         self._deadline = deadline
         self._clock = clock
+        self._connection_released = False
 
     def _remaining(self) -> float:
         remaining = self._deadline - self._clock()
@@ -273,12 +314,19 @@ class DeadlineSocket:
     def makefile(self, mode="rb", buffering=-1):
         if mode not in {"rb", "r"}:
             raise ValueError("deadline socket supports read-only makefile")
-        raw = _DeadlineSocketReader(self._sock, self._deadline, self._clock)
+        raw = _DeadlineSocketReader(self._state, self._deadline, self._clock)
         size = io.DEFAULT_BUFFER_SIZE if buffering is None or buffering < 0 else max(1, buffering)
-        return io.BufferedReader(raw, buffer_size=size)
+        try:
+            return io.BufferedReader(raw, buffer_size=size)
+        except Exception:
+            raw.close()
+            raise
 
     def close(self) -> None:
-        self._sock.close()
+        if self._connection_released:
+            return
+        self._connection_released = True
+        self._state.release()
 
     def fileno(self) -> int:
         return self._sock.fileno()

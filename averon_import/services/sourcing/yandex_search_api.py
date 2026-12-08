@@ -146,6 +146,7 @@ class YandexSearchApiTransport:
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         deadline = self._clock() + self.config.total_timeout_s
         connection = None
+        response = None
         try:
             if self._connection_factory is None:
                 connection = _DeadlineHTTPSConnection(
@@ -210,6 +211,11 @@ class YandexSearchApiTransport:
         except (OSError, http.client.HTTPException) as exc:
             raise YandexSearchApiError(ProviderFailureCategory.TRANSPORT) from exc
         finally:
+            if response is not None:
+                try:
+                    response.close()
+                except Exception:
+                    pass
             if connection is not None:
                 try:
                     connection.close()

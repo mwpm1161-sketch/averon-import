@@ -229,6 +229,7 @@ class SafeWebPageTransport:
             parts, scheme, port, host = _parse_public_url(current_url)
             host_entry = self._acquire_host_lock(host, deadline)
             connection = None
+            response = None
             try:
                 if before_resolve is not None:
                     before_resolve()
@@ -293,6 +294,11 @@ class SafeWebPageTransport:
             except (OSError, http.client.HTTPException, ssl.SSLError) as exc:
                 raise PageDownloadError("transport") from exc
             finally:
+                if response is not None:
+                    try:
+                        response.close()
+                    except Exception:
+                        pass
                 if connection is not None:
                     try:
                         connection.close()

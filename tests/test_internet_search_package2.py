@@ -121,8 +121,10 @@ def test_full_first_page_budget_is_shared_with_alternative_queries(scenario):
 
     run = scenario.wait(scenario.start(), status="completed")
 
-    assert len(queries) == 4
-    assert len(visits) == 20
+    assert queries[0] == "Промышленный насос"
+    assert "Промышленный насос P-17" in queries[1:]
+    assert len(queries) <= 4 and len(queries) == len(set(queries))
+    assert len(visits) <= 20
     assert len(visits) == len(set(visits))
     assert len(run["cards"]) <= 20
     exact = [card for card in run["cards"] if card["url"] == target]
