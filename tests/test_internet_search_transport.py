@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import base64
 import json
+import socket
+import ssl
+import threading
+import time
 
 import pytest
 
@@ -51,6 +55,34 @@ class _Connection:
 
     def close(self):
         self.closed = True
+
+
+class _SocketPairAdapter:
+    def __init__(self, sock):
+        self._sock = sock
+
+    def connect_ex(self, _address):
+        return 0
+
+    def setblocking(self, value):
+        self._sock.setblocking(value)
+
+    def settimeout(self, value):
+        self._sock.settimeout(value)
+
+    def send(self, data, flags=0):
+        return self._sock.send(data, flags)
+
+    def recv_into(self, buffer, nbytes=0, flags=0):
+        if not nbytes:
+            return self._sock.recv_into(buffer)
+        return self._sock.recv_into(buffer, nbytes, flags)
+
+    def fileno(self):
+        return self._sock.fileno()
+
+    def close(self):
+        self._sock.close()
 
 
 def _client(response, seen):
@@ -205,3 +237,55 @@ def test_search_api_rejects_invalid_query_before_transport():
 def test_search_api_config_rejects_header_control_characters():
     with pytest.raises(ValueError, match="invalid_search_api_key"):
         YandexSearchApiConfig(folder_id="folder-test", api_key="fixture-key\nInjected: value")
+
+
+def test_default_search_transport_bounds_slow_http_headers_with_socketpair():
+    client, server = socket.socketpair()
+    finished = threading.Event()
+
+    class PassthroughTLSContext:
+        check_hostname = True
+        verify_mode = ssl.CERT_REQUIRED
+
+        def wrap_socket(self, sock, *, server_hostname, do_handshake_on_connect=False):
+            assert server_hostname == "searchapi.api.cloud.yandex.net"
+            return sock
+
+    def serve_slow_headers():
+        try:
+            headers = (
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                b"X-Slow: drip\r\n\r\n"
+            )
+            for byte in headers:
+                server.sendall(bytes((byte,)))
+                time.sleep(0.02)
+        except OSError:
+            pass
+        finally:
+            server.close()
+            finished.set()
+
+    worker = threading.Thread(target=serve_slow_headers, name="fixture-slow-search-headers")
+    worker.start()
+    transport = YandexSearchApiTransport(
+        YandexSearchApiConfig(
+            folder_id="folder-test", api_key="fixture-secret",
+            connect_timeout_s=0.5, total_timeout_s=0.12,
+        ),
+        resolver=lambda _host, port, *_args: [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", port))
+        ],
+        socket_factory=lambda *_args: _SocketPairAdapter(client),
+        ssl_context=PassthroughTLSContext(),
+    )
+    started = time.monotonic()
+    with pytest.raises(YandexSearchApiError) as caught:
+        transport.search_xml("насос")
+    elapsed = time.monotonic() - started
+
+    worker.join(timeout=1)
+    assert caught.value.category is ProviderFailureCategory.TIMEOUT
+    assert elapsed < 0.5
+    assert finished.wait(0.1)
+    assert not worker.is_alive()

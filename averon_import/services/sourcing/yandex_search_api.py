@@ -6,12 +6,18 @@ import binascii
 import http.client
 import json
 import socket
+import ssl
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from averon_import.services.sourcing.providers.contracts import ProviderFailureCategory
+from averon_import.services.sourcing.internet_search_http import (
+    BoundedResolutionError,
+    connect_deadline_socket,
+    resolve_public_target,
+)
 
 
 SEARCH_API_HOST = "searchapi.api.cloud.yandex.net"
@@ -54,6 +60,43 @@ class YandexSearchApiConfig:
             raise ValueError("invalid_search_response_limit")
 
 
+class _DeadlineHTTPSConnection(http.client.HTTPSConnection):
+    """Fixed-host TLS connection with bounded DNS, connect and handshake."""
+
+    def __init__(
+        self, host: str, *, deadline: float, clock: Callable[[], float],
+        resolver, socket_factory, context: ssl.SSLContext | None,
+        connect_timeout_s: float,
+    ):
+        super().__init__(host, timeout=min(connect_timeout_s, max(0.001, deadline - clock())),
+                         context=context or ssl.create_default_context())
+        self._deadline = deadline
+        self._clock = clock
+        self._resolver = resolver
+        self._socket_factory = socket_factory
+        self._connect_timeout_s = connect_timeout_s
+
+    def connect(self) -> None:
+        if self._tunnel_host:
+            raise OSError("proxy_tunnel_forbidden")
+        target = resolve_public_target(
+            self.host, self.port, self._deadline, self._clock, self._resolver,
+        )
+        raw = self._socket_factory(target.family, target.socktype, target.proto)
+        try:
+            self.sock = connect_deadline_socket(
+                raw, target.sockaddr, host=self.host, deadline=self._deadline,
+                connect_timeout_s=self._connect_timeout_s, clock=self._clock,
+                tls_context=self._context,
+            )
+        except BoundedResolutionError as exc:
+            raw.close()
+            raise OSError(exc.code) from exc
+        except Exception:
+            raw.close()
+            raise
+
+
 class YandexSearchApiTransport:
     """Direct TLS client. It never uses environment proxies or retries requests."""
 
@@ -63,12 +106,18 @@ class YandexSearchApiTransport:
         self,
         config: YandexSearchApiConfig,
         *,
-        connection_factory: Callable[..., Any] = http.client.HTTPSConnection,
+        connection_factory: Callable[..., Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        resolver=socket.getaddrinfo,
+        socket_factory=socket.socket,
+        ssl_context: ssl.SSLContext | None = None,
     ) -> None:
         self.config = config
         self._connection_factory = connection_factory
         self._clock = clock
+        self._resolver = resolver
+        self._socket_factory = socket_factory
+        self._ssl_context = ssl_context
 
     def search_xml(self, query: str, *, before_request=None, before_send=None) -> bytes:
         if (
@@ -98,10 +147,21 @@ class YandexSearchApiTransport:
         deadline = self._clock() + self.config.total_timeout_s
         connection = None
         try:
-            connection = self._connection_factory(
-                SEARCH_API_HOST,
-                timeout=min(self.config.connect_timeout_s, self.config.total_timeout_s),
-            )
+            if self._connection_factory is None:
+                connection = _DeadlineHTTPSConnection(
+                    SEARCH_API_HOST,
+                    deadline=deadline,
+                    clock=self._clock,
+                    resolver=self._resolver,
+                    socket_factory=self._socket_factory,
+                    context=self._ssl_context,
+                    connect_timeout_s=self.config.connect_timeout_s,
+                )
+            else:
+                connection = self._connection_factory(
+                    SEARCH_API_HOST,
+                    timeout=min(self.config.connect_timeout_s, self.config.total_timeout_s),
+                )
             if before_request is not None:
                 before_request()
             if before_send is not None:
@@ -141,6 +201,12 @@ class YandexSearchApiTransport:
             raise
         except (socket.timeout, TimeoutError) as exc:
             raise YandexSearchApiError(ProviderFailureCategory.TIMEOUT) from exc
+        except BoundedResolutionError as exc:
+            category = (
+                ProviderFailureCategory.TIMEOUT if exc.code == "dns_busy"
+                else ProviderFailureCategory.TRANSPORT
+            )
+            raise YandexSearchApiError(category) from exc
         except (OSError, http.client.HTTPException) as exc:
             raise YandexSearchApiError(ProviderFailureCategory.TRANSPORT) from exc
         finally:

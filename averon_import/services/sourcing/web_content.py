@@ -696,8 +696,9 @@ def _item_reference_matches_card(markers: dict[str, str], card: WebCard, url: st
     return True
 
 
-def page_cards(payload: bytes, url: str) -> list[WebCard]:
-    if len(payload) > MAX_BODY or not source_url(url):
+def page_cards(payload: bytes, url: str, *, search_result_url: str | None = None) -> list[WebCard]:
+    origin_url = search_result_url if search_result_url is not None else url
+    if len(payload) > MAX_BODY or not source_url(url) or not source_url(origin_url):
         raise InvalidWebContent("Invalid HTML source")
     try:
         # The HTML parser repairs omitted table end tags without fetching anything.
@@ -733,6 +734,12 @@ def page_cards(payload: bytes, url: str) -> list[WebCard]:
             known_offers.pop(key)
         for product, locator in products:
             for card in _product_cards(product, locator, url, observed, known_offers):
+                if origin_url != url:
+                    evidence = dict(card.evidence)
+                    evidence["search_result_url"] = WebEvidence(
+                        locator="SearchResult.url", value=origin_url,
+                    )
+                    card = card.model_copy(update={"evidence": evidence})
                 groups.setdefault(card.card_id, []).append(card)
     merged = [card for group in groups.values() for card in _merge_group(group)]
     offer_products: dict[str, set[str]] = {}

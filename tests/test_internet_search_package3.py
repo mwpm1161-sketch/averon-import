@@ -6,6 +6,8 @@ import time
 
 from averon_import.services.jobs import INTERNET_SOURCING
 from averon_import.services.sourcing.internet_search import InternetSearchLite
+from averon_import.services.sourcing.web_page_transport import PageHtmlResult
+from averon_import.services.sourcing.web_content import WebCard
 
 from test_internet_search_lite import scenario
 from test_internet_search_review import json_page, offer, product
@@ -192,7 +194,42 @@ def test_saturated_catalog_page_cannot_hide_exact_alternative_candidate(scenario
     matches = [card for card in run["cards"] if card["url"] == target_url]
     assert len(matches) == 1 and matches[0]["match"] == "MATCH"
     assert len(run["cards"]) <= 20
-    assert all(card["price"] is None for card in run["cards"])
+    assert all(WebCard.model_validate(card).offer().price is None for card in run["cards"])
+
+
+def test_confirmed_match_has_card_budget_priority_over_earlier_review_cards(scenario):
+    scenario.row.update({
+        "name": "Промышленный насос",
+        "code": "A17",
+        "required_attributes": {"Напор": "30 м"},
+    })
+    scenario.save_result()
+    page_urls = [f"https://catalog-{index}.example/pumps" for index in range(12)]
+    scenario.transport.search_xml = lambda _query: _search_xml(page_urls)
+
+    def page_html(url):
+        index = page_urls.index(url)
+        products = [
+            product(
+                **{"@id": f"#review-{index}-a"}, name=f"Насос серии {index} A",
+                sku=f"R-{index}-A", offers=offer(),
+            ),
+            product(
+                **{"@id": f"#review-{index}-b"}, name=f"Насос серии {index} B",
+                sku=("A17" if index == 11 else f"R-{index}-B"),
+                additionalProperty=([{"name": "Напор", "value": "30 м"}] if index == 11 else []),
+                offers=offer(),
+            ),
+        ]
+        return json_page(*products)
+
+    scenario.transport.page_html = page_html
+    run = scenario.wait(scenario.start(), status="completed")
+
+    assert len(run["cards"]) == 20
+    exact = [card for card in run["cards"] if card["article"] == "A17"]
+    assert len(exact) == 1 and exact[0]["match"] == "MATCH"
+    assert all(WebCard.model_validate(card).offer().price is None for card in run["cards"])
 
 
 def test_page_downloads_are_parallel_but_never_parallel_for_one_host(scenario):
@@ -255,3 +292,73 @@ def test_page_downloads_are_parallel_but_never_parallel_for_one_host(scenario):
     scenario.wait(scenario.start())
     release_thread.join(timeout=1)
     assert maximum == 1
+
+
+def test_live_redirect_extracts_from_final_url_and_keeps_search_result_provenance(scenario):
+    scenario.row.update({
+        "name": "Промышленный насос",
+        "code": "A17",
+        "required_attributes": {"Напор": "30 м"},
+    })
+    scenario.save_result()
+    origin_url = "https://search-origin.example/redirect"
+    final_url = "https://supplier.example/products/pump-a17"
+    html = json_page(product(
+        **{"@id": "#pump-a17"}, name="Промышленный насос", sku="A17",
+        additionalProperty=[{"name": "Напор", "value": "30 м"}], offers=offer(),
+    ))
+
+    class Budget:
+        def __init__(self):
+            self.next_id = 0
+
+        def reserve_attempt(self, _run_id, **_limits):
+            self.next_id += 1
+            return self.next_id
+
+        def wait_for_rate_slot(self, _reservation_id):
+            return None
+
+        def authorize_attempt(self, _reservation_id, *, before_authorize=None, **_limits):
+            if before_authorize is not None:
+                before_authorize()
+
+        def cancel_attempt(self, _reservation_id):
+            return None
+
+        def record_outcome(self, *_args):
+            return None
+
+    class LiveTransport:
+        is_live = True
+
+        def search_xml(self, _query, *, before_request=None, before_send=None):
+            if before_request is not None:
+                before_request()
+            if before_send is not None:
+                before_send()
+            return _search_xml([origin_url])
+
+        def page_html(self, *_args, **_kwargs):
+            raise AssertionError("the final URL result method must be used")
+
+        def page_html_result(self, _url, *, before_resolve=None, before_request=None, before_send=None):
+            for callback in (before_resolve, before_request, before_send):
+                if callback is not None:
+                    callback()
+            return PageHtmlResult(body=html, final_url=final_url)
+
+    runtime = InternetSearchLite(
+        LiveTransport(), scenario.store.write_json,
+        search_budget=Budget(), per_job_search_limit=2, daily_search_limit=4,
+    )
+    scenario.monkeypatch.setattr(scenario.main.app.state, "internet_search", runtime)
+    scenario.monkeypatch.setattr(scenario.main.app.state, "internet_search_enabled", True)
+    run = scenario.wait(scenario.start(), status="completed")
+
+    card, = [item for item in run["cards"] if item["article"] == "A17"]
+    assert card["url"] == final_url
+    assert card["evidence"]["search_result_url"] == {
+        "locator": "SearchResult.url", "value": origin_url,
+    }
+    assert WebCard.model_validate(card).offer().price is None

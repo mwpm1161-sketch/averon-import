@@ -3,6 +3,9 @@ from __future__ import annotations
 import gzip
 import socket
 import ssl
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -14,6 +17,7 @@ from averon_import.services.sourcing.web_page_transport import (
     _PinnedHTTPSConnection,
     _Target,
 )
+from averon_import.services.sourcing.internet_search_http import DeadlineSocket, connect_deadline_socket
 from averon_import.services.sourcing.internet_search_budget import (
     PageAttemptBudget,
     PageAttemptLimitExceeded,
@@ -58,6 +62,34 @@ class _Connection:
 
     def close(self):
         self.closed = True
+
+
+class _SocketPairAdapter:
+    def __init__(self, sock):
+        self._sock = sock
+
+    def connect_ex(self, _address):
+        return 0
+
+    def setblocking(self, value):
+        self._sock.setblocking(value)
+
+    def settimeout(self, value):
+        self._sock.settimeout(value)
+
+    def send(self, data, flags=0):
+        return self._sock.send(data, flags)
+
+    def recv_into(self, buffer, nbytes=0, flags=0):
+        if not nbytes:
+            return self._sock.recv_into(buffer)
+        return self._sock.recv_into(buffer, nbytes, flags)
+
+    def fileno(self):
+        return self._sock.fileno()
+
+    def close(self):
+        self._sock.close()
 
 
 def _record(family, ip, port):
@@ -385,3 +417,210 @@ def test_https_connection_uses_vetted_ip_and_hostname_verification():
     default_conn = _PinnedHTTPSConnection("supplier.example", 443, target, timeout=1)
     assert default_conn._context.check_hostname is True
     assert default_conn._context.verify_mode == ssl.CERT_REQUIRED
+
+
+def test_slow_drip_http_headers_obey_absolute_page_deadline():
+    client, server = socket.socketpair()
+    finished = threading.Event()
+
+    def serve_slow_headers():
+        try:
+            header = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nX-Slow: drip\r\n\r\n"
+            for byte in header:
+                server.sendall(bytes((byte,)))
+                time.sleep(0.02)
+            server.sendall(_HTML)
+        except OSError:
+            pass
+        finally:
+            server.close()
+            finished.set()
+
+    worker = threading.Thread(target=serve_slow_headers, name="fixture-slow-http-headers")
+    worker.start()
+    transport = SafeWebPageTransport(
+        resolver=_resolver_for(),
+        socket_factory=lambda *_args: _SocketPairAdapter(client),
+        total_timeout_s=0.12,
+        connect_timeout_s=0.5,
+    )
+    started = time.monotonic()
+    with pytest.raises(PageDownloadError) as caught:
+        transport.page_html("http://supplier.example/item")
+    elapsed = time.monotonic() - started
+
+    worker.join(timeout=1)
+    assert caught.value.code == "timeout"
+    assert elapsed < 0.5
+    assert finished.wait(0.1)
+    assert not worker.is_alive()
+
+
+def test_dns_timeout_returns_by_deadline_and_does_not_open_a_socket():
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def slow_resolver(host, port, *_args):
+        entered.set()
+        release.wait(1)
+        finished.set()
+        return [_record(socket.AF_INET, _PUBLIC_A, port)]
+
+    transport = SafeWebPageTransport(
+        resolver=slow_resolver,
+        socket_factory=lambda *_args: pytest.fail("socket opened after DNS deadline"),
+        total_timeout_s=0.06,
+    )
+    started = time.monotonic()
+    with pytest.raises(PageDownloadError) as caught:
+        transport.page_html("https://supplier.example/item")
+    elapsed = time.monotonic() - started
+
+    assert entered.wait(0.1)
+    assert caught.value.code == "timeout"
+    assert elapsed < 0.5
+    release.set()
+    assert finished.wait(0.5)
+
+
+def test_tls_handshake_wait_is_bounded_by_absolute_deadline():
+    client, server = socket.socketpair()
+
+    class SlowTLS:
+        def __init__(self, sock):
+            self.sock = sock
+
+        def setblocking(self, value):
+            self.sock.setblocking(value)
+
+        def fileno(self):
+            return self.sock.fileno()
+
+        def do_handshake(self):
+            raise ssl.SSLWantReadError(ssl.SSL_ERROR_WANT_READ, "fixture wants read")
+
+        def close(self):
+            self.sock.close()
+
+    class Context:
+        def wrap_socket(self, sock, *, server_hostname, do_handshake_on_connect=False):
+            assert server_hostname == "supplier.example"
+            return SlowTLS(sock)
+
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        connect_deadline_socket(
+            _SocketPairAdapter(client), (_PUBLIC_A, 443), host="supplier.example",
+            deadline=started + 0.06, connect_timeout_s=0.5, clock=time.monotonic,
+            tls_context=Context(),
+        )
+    elapsed = time.monotonic() - started
+    server.close()
+    assert elapsed < 0.5
+
+
+def test_slow_socket_send_obeys_absolute_deadline():
+    now = [0.0]
+
+    class SlowSendSocket:
+        def settimeout(self, _timeout):
+            return None
+
+        def send(self, data, _flags=0):
+            now[0] += 0.04
+            return min(1, len(data))
+
+    wrapped = DeadlineSocket(SlowSendSocket(), 0.1, lambda: now[0])
+    with pytest.raises(socket.timeout):
+        wrapped.sendall(b"slow")
+    assert now[0] >= 0.1
+
+
+def test_page_download_reports_final_redirect_url():
+    target_url = "https://supplier.example/final/item"
+    transport, _ = _downloader([
+        _Response(status=302, headers={"Location": "/final/item"}),
+        _Response(_HTML, headers={"Content-Type": "text/html"}),
+    ])
+
+    result = transport.page_html_result("https://supplier.example/start")
+
+    assert result.body == _HTML
+    assert result.final_url == target_url
+
+
+def test_redirect_target_host_is_serialized_across_distinct_origins():
+    redirect_barrier = threading.Barrier(2)
+    entered_shared = threading.Event()
+    release_shared = threading.Event()
+    lock = threading.Lock()
+    active_shared = 0
+    maximum_shared = 0
+
+    class RedirectResponse(_Response):
+        def getheader(self, name):
+            if name.casefold() == "location":
+                redirect_barrier.wait(timeout=2)
+            return super().getheader(name)
+
+    class SharedResponse(_Response):
+        def read1(self, size):
+            entered_shared.set()
+            release_shared.wait(1)
+            return super().read1(size)
+
+    class CountedConnection(_Connection):
+        def close(self):
+            nonlocal active_shared
+            super().close()
+            with lock:
+                active_shared -= 1
+
+    def factory(_scheme, host, _port, _target, _timeout):
+        nonlocal active_shared, maximum_shared
+        if host != "shared.example":
+            return _Connection(RedirectResponse(status=302, headers={
+                "Location": "https://shared.example/final",
+            }))
+        with lock:
+            active_shared += 1
+            maximum_shared = max(maximum_shared, active_shared)
+        return CountedConnection(SharedResponse(_HTML, headers={"Content-Type": "text/html"}))
+
+    transport = SafeWebPageTransport(
+        resolver=_resolver_for(), connection_factory=factory, total_timeout_s=3,
+    )
+    release_worker = threading.Thread(
+        target=lambda: (entered_shared.wait(1), time.sleep(0.05), release_shared.set()),
+        name="fixture-release-shared-host",
+    )
+    release_worker.start()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(
+            lambda url: transport.page_html_result(url),
+            ["https://origin-a.example/start", "https://origin-b.example/start"],
+        ))
+    release_worker.join(timeout=1)
+
+    assert all(result.final_url == "https://shared.example/final" for result in results)
+    assert maximum_shared == 1
+    assert active_shared == 0
+    assert transport._host_locks == {}
+
+
+def test_cross_host_redirect_cycle_finishes_without_lock_deadlock():
+    connections = []
+
+    def factory(_scheme, host, _port, _target, _timeout):
+        connections.append(host)
+        target = "b.example" if host == "a.example" else "a.example"
+        return _Connection(_Response(status=302, headers={"Location": f"https://{target}/again"}))
+
+    transport = SafeWebPageTransport(resolver=_resolver_for(), connection_factory=factory)
+    with pytest.raises(PageDownloadError) as caught:
+        transport.page_html("https://a.example/start")
+
+    assert caught.value.code == "redirect_limit"
+    assert connections == ["a.example", "b.example", "a.example", "b.example"]
+    assert transport._host_locks == {}

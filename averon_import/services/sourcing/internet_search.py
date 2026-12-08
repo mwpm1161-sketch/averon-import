@@ -434,6 +434,7 @@ class _OfflineWebAdapter:
                             reservation_id,
                             per_job_limit=self.per_job_search_limit,
                             daily_limit=self.daily_search_limit,
+                            before_authorize=self._require_enabled,
                         )
                         request_counter.record_outbound_attempt()
                         authorized = True
@@ -563,7 +564,20 @@ class _OfflineWebAdapter:
                 (rejected if assessed.match == MatchDecision.REJECT else eligible).append(assessed)
             assessed_sets.append(eligible)
             rejected_sets.append(rejected)
-        selected_cards = _interleave_unique_cards(assessed_sets, limit=card_limit)
+        confirmed_sets = [
+            [card for card in cards if card.match == MatchDecision.MATCH]
+            for cards in assessed_sets
+        ]
+        selected_cards = _interleave_unique_cards(confirmed_sets, limit=card_limit)
+        selected_ids = {card.card_id for card in selected_cards}
+        remaining_eligible_sets = [
+            [card for card in cards if card.card_id not in selected_ids]
+            for cards in assessed_sets
+        ]
+        if len(selected_cards) < card_limit:
+            selected_cards.extend(_interleave_unique_cards(
+                remaining_eligible_sets, limit=card_limit - len(selected_cards),
+            ))
         if len(selected_cards) < card_limit:
             selected_cards.extend(_interleave_unique_cards(
                 rejected_sets, limit=card_limit - len(selected_cards),
@@ -630,16 +644,28 @@ class _OfflineWebAdapter:
                         raise SearchExecutionDisabled
                     self.page_attempts.reserve_attempt()
 
-                payload = self.transport.page_html(
-                    url,
-                    before_resolve=lambda: self._require_enabled(),
-                    before_request=before_attempt,
-                    before_send=lambda: self._require_enabled(),
-                )
+                result_method = getattr(self.transport, "page_html_result", None)
+                if callable(result_method):
+                    result = result_method(
+                        url,
+                        before_resolve=lambda: self._require_enabled(),
+                        before_request=before_attempt,
+                        before_send=lambda: self._require_enabled(),
+                    )
+                    payload, extracted_url = result.body, result.final_url
+                else:
+                    payload = self.transport.page_html(
+                        url,
+                        before_resolve=lambda: self._require_enabled(),
+                        before_request=before_attempt,
+                        before_send=lambda: self._require_enabled(),
+                    )
+                    extracted_url = url
             else:
                 self.page_attempts.reserve_attempt()
                 payload = self.transport.page_html(url)
-            return page_cards(payload, url)[:MAX_PUBLISHED_CARDS]
+                extracted_url = url
+            return page_cards(payload, extracted_url, search_result_url=url)[:MAX_PUBLISHED_CARDS]
 
         with ThreadPoolExecutor(max_workers=self.parallel_downloads, thread_name_prefix="averon-web-page") as pool:
             while pending_indexes or in_flight:

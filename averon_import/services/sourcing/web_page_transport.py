@@ -1,16 +1,23 @@
 """SSRF-resistant, bounded downloader for untrusted search-result URLs."""
 from __future__ import annotations
 
-import concurrent.futures
 import http.client
 import ipaddress
 import socket
 import ssl
+import threading
 import time
 import zlib
 from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import quote, urljoin, urlsplit
+
+from averon_import.services.sourcing.internet_search_http import (
+    BoundedResolutionError,
+    NetworkTarget as _Target,
+    connect_deadline_socket,
+    resolve_public_target,
+)
 
 
 MAX_PAGE_BODY_BYTES = 512 * 1024
@@ -19,7 +26,6 @@ MAX_COMPRESSED_BODY_BYTES = 512 * 1024
 PAGE_CONNECT_TIMEOUT_S = 4.0
 PAGE_TOTAL_TIMEOUT_S = 15.0
 _REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
-_DNS_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix="averon-web-dns")
 
 
 class PageDownloadError(OSError):
@@ -31,12 +37,15 @@ class PageDownloadError(OSError):
 
 
 @dataclass(frozen=True)
-class _Target:
-    family: int
-    socktype: int
-    proto: int
-    sockaddr: tuple[Any, ...]
-    ip: str
+class PageHtmlResult:
+    body: bytes
+    final_url: str
+
+
+@dataclass
+class _HostLockEntry:
+    lock: threading.Lock
+    users: int = 0
 
 
 def _is_public_address(value: str) -> bool:
@@ -103,66 +112,63 @@ def _parse_public_url(value: object) -> tuple[Any, str, int, str]:
 
 
 def _resolve_target(host: str, port: int, deadline: float, clock: Callable[[], float], resolver) -> _Target:
-    remaining = deadline - clock()
-    if remaining <= 0:
-        raise PageDownloadError("timeout")
-    future = _DNS_POOL.submit(resolver, host, port, socket.AF_UNSPEC, socket.SOCK_STREAM, socket.IPPROTO_TCP)
     try:
-        records = future.result(timeout=remaining)
-    except concurrent.futures.TimeoutError as exc:
-        future.cancel()
+        return resolve_public_target(host, port, deadline, clock, resolver)
+    except TimeoutError as exc:
         raise PageDownloadError("timeout") from exc
-    except OSError as exc:
-        raise PageDownloadError("dns_error") from exc
-    if clock() >= deadline or not records:
-        raise PageDownloadError("timeout" if clock() >= deadline else "dns_error")
-    targets: list[_Target] = []
-    for family, socktype, proto, _canonname, sockaddr in records:
-        ip = str(sockaddr[0])
-        if family not in {socket.AF_INET, socket.AF_INET6} or not _is_public_address(ip):
-            raise PageDownloadError("blocked_address")
-        targets.append(_Target(family, socktype, proto, tuple(sockaddr), ip))
-    if not targets:
-        raise PageDownloadError("dns_error")
-    return targets[0]
+    except BoundedResolutionError as exc:
+        raise PageDownloadError(exc.code) from exc
 
 
 class _PinnedHTTPConnection(http.client.HTTPConnection):
-    def __init__(self, host: str, port: int, target: _Target, *, timeout: float, socket_factory=socket.socket):
+    def __init__(
+        self, host: str, port: int, target: _Target, *, timeout: float,
+        socket_factory=socket.socket, deadline: float | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ):
         super().__init__(host, port, timeout=timeout)
         self._target = target
         self._socket_factory = socket_factory
+        self._deadline = deadline if deadline is not None else clock() + timeout
+        self._clock = clock
 
     def connect(self) -> None:
         if self._tunnel_host:
             raise OSError("proxy_tunnel_forbidden")
         sock = self._socket_factory(self._target.family, self._target.socktype, self._target.proto)
         try:
-            sock.settimeout(self.timeout)
-            sock.connect(self._target.sockaddr)
+            self.sock = connect_deadline_socket(
+                sock, self._target.sockaddr, host=self.host,
+                deadline=self._deadline, connect_timeout_s=float(self.timeout),
+                clock=self._clock,
+            )
         except Exception:
             sock.close()
             raise
-        self.sock = sock
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     def __init__(
         self, host: str, port: int, target: _Target, *, timeout: float,
         context: ssl.SSLContext | None = None, socket_factory=socket.socket,
+        deadline: float | None = None, clock: Callable[[], float] = time.monotonic,
     ):
         super().__init__(host, port, timeout=timeout, context=context or ssl.create_default_context())
         self._target = target
         self._socket_factory = socket_factory
+        self._deadline = deadline if deadline is not None else clock() + timeout
+        self._clock = clock
 
     def connect(self) -> None:
         if self._tunnel_host:
             raise OSError("proxy_tunnel_forbidden")
         sock = self._socket_factory(self._target.family, self._target.socktype, self._target.proto)
         try:
-            sock.settimeout(self.timeout)
-            sock.connect(self._target.sockaddr)
-            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+            self.sock = connect_deadline_socket(
+                sock, self._target.sockaddr, host=self.host,
+                deadline=self._deadline, connect_timeout_s=float(self.timeout),
+                clock=self._clock, tls_context=self._context,
+            )
         except Exception:
             sock.close()
             raise
@@ -199,30 +205,45 @@ class SafeWebPageTransport:
         self.total_timeout_s = total_timeout_s
         self.max_body_bytes = max_body_bytes
         self.max_redirects = max_redirects
+        self._host_locks: dict[str, _HostLockEntry] = {}
+        self._host_locks_guard = threading.Lock()
 
     def page_html(
         self, url: str, *, before_resolve: Callable[[], None] | None = None,
         before_request: Callable[[], None] | None = None,
         before_send: Callable[[], None] | None = None,
     ) -> bytes:
+        return self.page_html_result(
+            url, before_resolve=before_resolve, before_request=before_request,
+            before_send=before_send,
+        ).body
+
+    def page_html_result(
+        self, url: str, *, before_resolve: Callable[[], None] | None = None,
+        before_request: Callable[[], None] | None = None,
+        before_send: Callable[[], None] | None = None,
+    ) -> PageHtmlResult:
         deadline = self._clock() + self.total_timeout_s
         current_url = url
         for redirect_count in range(self.max_redirects + 1):
-            if before_resolve is not None:
-                before_resolve()
             parts, scheme, port, host = _parse_public_url(current_url)
-            target = _resolve_target(host, port, deadline, self._clock, self._resolver)
-            remaining = deadline - self._clock()
-            if remaining <= 0:
-                raise PageDownloadError("timeout")
+            host_entry = self._acquire_host_lock(host, deadline)
             connection = None
             try:
+                if before_resolve is not None:
+                    before_resolve()
+                target = _resolve_target(host, port, deadline, self._clock, self._resolver)
+                remaining = deadline - self._clock()
+                if remaining <= 0:
+                    raise PageDownloadError("timeout")
                 # Count the page/redirect attempt before opening a socket. A
                 # connection failure is still an attempt and must consume the
                 # same per-run allowance as a successful response.
                 if before_request is not None:
                     before_request()
-                connection = self._open_connection(scheme, host, port, target, min(self.connect_timeout_s, remaining))
+                connection = self._open_connection(
+                    scheme, host, port, target, min(self.connect_timeout_s, remaining), deadline,
+                )
                 request_target = _request_target(parts)
                 host_header = f"[{host}]" if ":" in host else host
                 if before_send is not None:
@@ -257,13 +278,14 @@ class SafeWebPageTransport:
                             raise PageDownloadError("compressed_body_limit")
                     except ValueError as exc:
                         raise PageDownloadError("invalid_content_length") from exc
-                return _read_page_body(
+                body = _read_page_body(
                     response,
                     connection,
                     deadline=deadline,
                     clock=self._clock,
                     max_body_bytes=self.max_body_bytes,
                 )
+                return PageHtmlResult(body=body, final_url=current_url)
             except PageDownloadError:
                 raise
             except (socket.timeout, TimeoutError) as exc:
@@ -276,14 +298,46 @@ class SafeWebPageTransport:
                         connection.close()
                     except Exception:
                         pass
+                self._release_host_lock(host, host_entry)
         raise PageDownloadError("redirect_limit")
 
-    def _open_connection(self, scheme: str, host: str, port: int, target: _Target, timeout: float):
+    def _acquire_host_lock(self, host: str, deadline: float) -> _HostLockEntry:
+        with self._host_locks_guard:
+            entry = self._host_locks.get(host)
+            if entry is None:
+                entry = _HostLockEntry(threading.Lock())
+                self._host_locks[host] = entry
+            entry.users += 1
+        remaining = deadline - self._clock()
+        if remaining <= 0 or not entry.lock.acquire(timeout=max(0.0, remaining)):
+            self._retire_host_lock(host, entry)
+            raise PageDownloadError("timeout")
+        return entry
+
+    def _retire_host_lock(self, host: str, entry: _HostLockEntry) -> None:
+        with self._host_locks_guard:
+            entry.users -= 1
+            if entry.users == 0 and self._host_locks.get(host) is entry:
+                del self._host_locks[host]
+
+    def _release_host_lock(self, host: str, entry: _HostLockEntry) -> None:
+        entry.lock.release()
+        self._retire_host_lock(host, entry)
+
+    def _open_connection(
+        self, scheme: str, host: str, port: int, target: _Target, timeout: float, deadline: float,
+    ):
         if self._connection_factory is not None:
             return self._connection_factory(scheme, host, port, target, timeout)
         if scheme == "https":
-            return _PinnedHTTPSConnection(host, port, target, timeout=timeout, socket_factory=self._socket_factory)
-        return _PinnedHTTPConnection(host, port, target, timeout=timeout, socket_factory=self._socket_factory)
+            return _PinnedHTTPSConnection(
+                host, port, target, timeout=timeout, socket_factory=self._socket_factory,
+                deadline=deadline, clock=self._clock,
+            )
+        return _PinnedHTTPConnection(
+            host, port, target, timeout=timeout, socket_factory=self._socket_factory,
+            deadline=deadline, clock=self._clock,
+        )
 
 
 def _request_target(parts) -> str:
