@@ -78,7 +78,14 @@ class SearchOperationBudget:
                            "ON internet_search_operations(run_id)")
         connection.execute("CREATE TABLE IF NOT EXISTS internet_search_rate_control ("
                            "singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
-                           "last_started_at REAL NOT NULL)")
+                           "last_started_at REAL NOT NULL, last_authorized_at REAL)")
+        rate_columns = {
+            str(row[1]) for row in connection.execute("PRAGMA table_info(internet_search_rate_control)")
+        }
+        if "last_authorized_at" not in rate_columns:
+            connection.execute(
+                "ALTER TABLE internet_search_rate_control ADD COLUMN last_authorized_at REAL"
+            )
 
     def reserve_attempt(self, run_id: str, *, per_job_limit: int, daily_limit: int) -> int:
         if not isinstance(run_id, str) or not run_id or len(run_id) > 80:
@@ -167,6 +174,7 @@ class SearchOperationBudget:
 
     def authorize_attempt(
         self, reservation_id: int, *, per_job_limit: int, daily_limit: int,
+        before_authorize: Callable[[], None] | None = None, max_wait_s: float = 30.0,
     ) -> int:
         """Atomically authorize and count an operation on its actual start UTC day."""
 
@@ -175,54 +183,95 @@ class SearchOperationBudget:
         if type(daily_limit) is not int or not 0 <= daily_limit <= SERVER_DAILY_SEARCH_OPERATION_CAP:
             raise SearchBudgetUnavailable
         effective_daily_limit = min(daily_limit, SERVER_DAILY_SEARCH_OPERATION_CAP)
-        try:
-            with sqlite3.connect(self.path, timeout=5.0, isolation_level=None) as connection:
-                connection.execute("PRAGMA busy_timeout=5000")
-                connection.execute("PRAGMA synchronous=FULL")
-                connection.execute("BEGIN IMMEDIATE")
-                self._ensure_schema(connection)
-                row = connection.execute(
-                    "SELECT utc_day, run_id, started_at, rate_slot_at, outcome "
-                    "FROM internet_search_operations WHERE id=?",
-                    (int(reservation_id),),
-                ).fetchone()
-                if row is None or row[2] is not None or row[3] is None or row[4] != "pending":
-                    connection.execute("ROLLBACK")
-                    raise SearchBudgetUnavailable
-                day = self._today().isoformat()
-                current_run_id = str(row[1])
-                daily_used = connection.execute(
-                    "SELECT COUNT(*) FROM internet_search_operations "
-                    "WHERE utc_day=? AND id!=? AND outcome!='cancelled'",
-                    (day, int(reservation_id)),
-                ).fetchone()[0]
-                job_used = connection.execute(
-                    "SELECT COUNT(*) FROM internet_search_operations "
-                    "WHERE run_id=? AND id!=? AND outcome!='cancelled'",
-                    (current_run_id, int(reservation_id)),
-                ).fetchone()[0]
-                if effective_daily_limit <= daily_used or per_job_limit <= job_used:
-                    connection.execute(
-                        "UPDATE internet_search_operations SET outcome='cancelled' "
-                        "WHERE id=? AND outcome='pending' AND started_at IS NULL",
+        if not isinstance(max_wait_s, (int, float)) or not 0 < max_wait_s <= 60:
+            raise SearchBudgetUnavailable
+        deadline = self._clock() + float(max_wait_s)
+        while True:
+            if before_authorize is not None:
+                before_authorize()
+            wait_s = 0.0
+            try:
+                with sqlite3.connect(self.path, timeout=5.0, isolation_level=None) as connection:
+                    connection.execute("PRAGMA busy_timeout=5000")
+                    connection.execute("PRAGMA synchronous=FULL")
+                    connection.execute("BEGIN IMMEDIATE")
+                    if before_authorize is not None:
+                        # Recheck after the cross-process write lock is acquired:
+                        # the emergency gate may have changed while waiting.
+                        before_authorize()
+                    self._ensure_schema(connection)
+                    row = connection.execute(
+                        "SELECT utc_day, run_id, started_at, rate_slot_at, outcome "
+                        "FROM internet_search_operations WHERE id=?",
                         (int(reservation_id),),
-                    )
-                    connection.execute("COMMIT")
-                    raise SearchBudgetExceeded
-                updated = connection.execute(
-                    "UPDATE internet_search_operations SET utc_day=?, started_at=?, outcome='unknown' "
-                    "WHERE id=? AND outcome='pending' AND started_at IS NULL",
-                    (day, self._clock(), int(reservation_id)),
-                )
-                if updated.rowcount != 1:
-                    connection.execute("ROLLBACK")
-                    raise SearchBudgetUnavailable
-                connection.execute("COMMIT")
-                return int(reservation_id)
-        except SearchBudgetError:
-            raise
-        except Exception as exc:
-            raise SearchBudgetUnavailable from exc
+                    ).fetchone()
+                    if row is None or row[2] is not None or row[3] is None or row[4] != "pending":
+                        connection.execute("ROLLBACK")
+                        raise SearchBudgetUnavailable
+
+                    now = self._clock()
+                    control = connection.execute(
+                        "SELECT last_authorized_at FROM internet_search_rate_control WHERE singleton=1",
+                    ).fetchone()
+                    last_authorized = float(control[0]) if control and control[0] is not None else None
+                    required_start = float(row[3])
+                    if last_authorized is not None:
+                        required_start = max(
+                            required_start, last_authorized + self._rate_interval_s + 1e-6,
+                        )
+                    if now < required_start:
+                        connection.execute("ROLLBACK")
+                        wait_s = required_start - now
+                    else:
+                        # The UTC day and final send authorization share one
+                        # SQLite write transaction across all process workers.
+                        day = self._today().isoformat()
+                        current_run_id = str(row[1])
+                        daily_used = connection.execute(
+                            "SELECT COUNT(*) FROM internet_search_operations "
+                            "WHERE utc_day=? AND id!=? AND outcome!='cancelled'",
+                            (day, int(reservation_id)),
+                        ).fetchone()[0]
+                        job_used = connection.execute(
+                            "SELECT COUNT(*) FROM internet_search_operations "
+                            "WHERE run_id=? AND id!=? AND outcome!='cancelled'",
+                            (current_run_id, int(reservation_id)),
+                        ).fetchone()[0]
+                        if effective_daily_limit <= daily_used or per_job_limit <= job_used:
+                            connection.execute(
+                                "UPDATE internet_search_operations SET outcome='cancelled' "
+                                "WHERE id=? AND outcome='pending' AND started_at IS NULL",
+                                (int(reservation_id),),
+                            )
+                            connection.execute("COMMIT")
+                            raise SearchBudgetExceeded
+                        updated = connection.execute(
+                            "UPDATE internet_search_operations SET utc_day=?, started_at=?, outcome='unknown' "
+                            "WHERE id=? AND outcome='pending' AND started_at IS NULL",
+                            (day, now, int(reservation_id)),
+                        )
+                        if updated.rowcount != 1:
+                            connection.execute("ROLLBACK")
+                            raise SearchBudgetUnavailable
+                        connection.execute(
+                            "INSERT INTO internet_search_rate_control"
+                            "(singleton,last_started_at,last_authorized_at) VALUES(1,?,?) "
+                            "ON CONFLICT(singleton) DO UPDATE SET "
+                            "last_started_at=MAX(last_started_at,excluded.last_started_at), "
+                            "last_authorized_at=excluded.last_authorized_at",
+                            (now, now),
+                        )
+                        connection.execute("COMMIT")
+                        return int(reservation_id)
+            except SearchBudgetError:
+                raise
+            except Exception as exc:
+                raise SearchBudgetUnavailable from exc
+
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                raise SearchBudgetUnavailable
+            self._sleep(min(wait_s, remaining))
 
     def cancel_attempt(self, reservation_id: int) -> None:
         """Release a reservation that was stopped before any paid request began."""

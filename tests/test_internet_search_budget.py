@@ -10,6 +10,7 @@ from averon_import.services.sourcing.internet_search_budget import (
     PageAttemptLimitExceeded,
     SearchBudgetExceeded,
     SearchBudgetUnavailable,
+    SearchExecutionDisabled,
     SearchOperationBudget,
 )
 
@@ -120,6 +121,117 @@ def test_search_api_rate_slots_are_serialized_across_concurrent_jobs(tmp_path):
     with pytest.raises(SearchBudgetUnavailable):
         ledger.wait_for_rate_slot(reservations[0])
 
+
+def test_final_search_authorizations_keep_rate_interval_when_slot_owner_is_delayed(tmp_path):
+    now = [100.0]
+    sleep_lock = __import__("threading").Lock()
+
+    def sleep(seconds):
+        with sleep_lock:
+            now[0] += seconds
+
+    ledger = SearchOperationBudget(
+        tmp_path / "search-budget.sqlite3", today=lambda: date(2026, 12, 7),
+        clock=lambda: now[0], sleep=sleep,
+    )
+    first = ledger.reserve_attempt("run-a", per_job_limit=4, daily_limit=4)
+    second = ledger.reserve_attempt("run-b", per_job_limit=4, daily_limit=4)
+    assert ledger.wait_for_rate_slot(first) == pytest.approx(100.0)
+    assert ledger.wait_for_rate_slot(second) == pytest.approx(101.1)
+
+    # Both jobs have their earlier slots by the time the first send is finally
+    # authorized. SQLite must space those final authorizations independently.
+    now[0] = 101.1
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(
+            lambda reservation: ledger.authorize_attempt(
+                reservation, per_job_limit=4, daily_limit=4,
+            ),
+            [first, second],
+        ))
+
+    import sqlite3
+
+    with sqlite3.connect(ledger.path) as connection:
+        starts = [row[0] for row in connection.execute(
+            "SELECT started_at FROM internet_search_operations ORDER BY started_at"
+        )]
+    assert len(starts) == 2
+    assert starts[1] - starts[0] >= 1.1
+    assert ledger.usage() == (2, 2)
+
+
+def test_final_rate_wait_rechecks_cancellation_before_charging_attempt(tmp_path):
+    now = [100.0]
+    enabled = [True]
+
+    def sleep(seconds):
+        now[0] += seconds
+        enabled[0] = False
+
+    ledger = SearchOperationBudget(
+        tmp_path / "search-budget.sqlite3", today=lambda: date(2026, 12, 7),
+        clock=lambda: now[0], sleep=sleep,
+    )
+    first = ledger.reserve_attempt("run-a", per_job_limit=4, daily_limit=4)
+    second = ledger.reserve_attempt("run-b", per_job_limit=4, daily_limit=4)
+    ledger.wait_for_rate_slot(first)
+    ledger.wait_for_rate_slot(second)
+    now[0] = 101.1
+    ledger.authorize_attempt(first, per_job_limit=4, daily_limit=4)
+
+    def ensure_enabled():
+        if not enabled[0]:
+            raise SearchExecutionDisabled
+
+    with pytest.raises(SearchExecutionDisabled):
+        ledger.authorize_attempt(
+            second, per_job_limit=4, daily_limit=4, before_authorize=ensure_enabled,
+        )
+    ledger.cancel_attempt(second)
+    assert ledger.usage() == (1, 1)
+
+
+def test_final_search_gate_is_rechecked_after_database_lock_wait(tmp_path):
+    from threading import Event
+
+    ledger = SearchOperationBudget(
+        tmp_path / "search-budget.sqlite3", today=lambda: date(2026, 12, 7),
+        clock=lambda: 100.0, sleep=lambda _seconds: None,
+    )
+    reservation = ledger.reserve_attempt("run-a", per_job_limit=4, daily_limit=4)
+    ledger.wait_for_rate_slot(reservation)
+
+    import sqlite3
+    connection = sqlite3.connect(ledger.path, isolation_level=None)
+    connection.execute("BEGIN IMMEDIATE")
+    first_check = Event()
+    checks = [0]
+
+    def gate():
+        checks[0] += 1
+        if checks[0] == 1:
+            first_check.set()
+            return
+        raise SearchExecutionDisabled
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(
+            ledger.authorize_attempt,
+            reservation,
+            per_job_limit=4,
+            daily_limit=4,
+            before_authorize=gate,
+        )
+        assert first_check.wait(timeout=2)
+        connection.execute("COMMIT")
+        connection.close()
+        with pytest.raises(SearchExecutionDisabled):
+            future.result(timeout=3)
+
+    assert checks == [2]
+    ledger.cancel_attempt(reservation)
+    assert ledger.usage() == (0, 0)
 
 def test_daily_limit_is_rechecked_after_rate_wait_crosses_utc_midnight(tmp_path):
     start = date(2026, 12, 7)
