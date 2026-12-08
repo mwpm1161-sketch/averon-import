@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 from typing import Any, Callable
 
-from averon_import.services.secrets import YANDEX_SEARCH_API_KEY
+from averon_import.services.secrets import (
+    SystemdSearchCredentialStore,
+    YANDEX_SEARCH_API_KEY,
+)
 from averon_import.services.sourcing.internet_search_budget import SearchOperationBudget
 from averon_import.services.sourcing.web_page_transport import SafeWebPageTransport
 from averon_import.services.sourcing.yandex_search_api import (
@@ -23,6 +27,8 @@ class InternetSearchReadiness:
     feature_enabled: bool
     folder_id_configured: bool
     search_api_key_configured: bool
+    search_api_key_source: str
+    search_api_key_writable: bool
     secure_secret_store: bool
     daily_search_operation_limit: int
     runtime_available: bool
@@ -35,6 +41,8 @@ class InternetSearchReadiness:
             "feature_enabled": self.feature_enabled,
             "folder_id_configured": self.folder_id_configured,
             "search_api_key_configured": self.search_api_key_configured,
+            "search_api_key_source": self.search_api_key_source,
+            "search_api_key_writable": self.search_api_key_writable,
             "secure_secret_store": self.secure_secret_store,
             "daily_search_operation_limit": self.daily_search_operation_limit,
             "runtime_available": self.runtime_available,
@@ -61,6 +69,36 @@ class YandexInternetWebTransport:
             before_send=before_send,
         )
 
+    def page_html_result(self, url: str, *, before_resolve=None, before_request=None, before_send=None):
+        return self._pages.page_html_result(
+            url, before_resolve=before_resolve, before_request=before_request,
+            before_send=before_send,
+        )
+
+
+def _systemd_search_credential_store() -> SystemdSearchCredentialStore | None:
+    """Use only the systemd credential directory, never a generic env key."""
+    if os.name == "nt":
+        return None
+    directory = os.environ.get("CREDENTIALS_DIRECTORY")
+    if not directory:
+        return None
+    return SystemdSearchCredentialStore(directory)
+
+
+def _search_api_secret_source(secret_store: Any):
+    if getattr(secret_store, "is_insecure", None) is False:
+        return (
+            secret_store,
+            str(getattr(secret_store, "backend_name", "protected-secret-store")),
+            True,
+            True,
+        )
+    systemd_store = _systemd_search_credential_store()
+    if systemd_store is not None:
+        return systemd_store, systemd_store.backend_name, True, False
+    return None, "unsupported", False, False
+
 
 def _readiness(settings: Any, secret_store: Any, *, server_gate_enabled: bool) -> InternetSearchReadiness:
     try:
@@ -68,14 +106,25 @@ def _readiness(settings: Any, secret_store: Any, *, server_gate_enabled: bool) -
         folder_id = str(settings.yandex.folder_id or "").strip()
         feature_enabled = feature.enabled is True
         daily_limit = int(feature.daily_search_operation_limit)
-        secret_store_secure = secret_store.is_insecure is False
         try:
-            api_key = secret_store.get(YANDEX_SEARCH_API_KEY)
+            search_secret_store, secret_source, secret_store_secure, secret_writable = (
+                _search_api_secret_source(secret_store)
+            )
         except Exception:
             api_key = None
             secret_error = True
+            search_secret_store = None
+            secret_source = "systemd-credential" if os.environ.get("CREDENTIALS_DIRECTORY") else "unsupported"
+            secret_store_secure = secret_source == "systemd-credential"
+            secret_writable = False
         else:
-            secret_error = False
+            try:
+                api_key = search_secret_store.get(YANDEX_SEARCH_API_KEY) if search_secret_store else None
+            except Exception:
+                api_key = None
+                secret_error = True
+            else:
+                secret_error = False
         api_key = api_key.strip() if isinstance(api_key, str) else None
     except Exception:
         return InternetSearchReadiness(
@@ -84,6 +133,8 @@ def _readiness(settings: Any, secret_store: Any, *, server_gate_enabled: bool) -
             feature_enabled=False,
             folder_id_configured=False,
             search_api_key_configured=False,
+            search_api_key_source="unsupported",
+            search_api_key_writable=False,
             secure_secret_store=False,
             daily_search_operation_limit=0,
             runtime_available=False,
@@ -96,7 +147,7 @@ def _readiness(settings: Any, secret_store: Any, *, server_gate_enabled: bool) -
     elif secret_error:
         status = "secret_store_error"
     elif not secret_store_secure:
-        status = "secret_store_insecure"
+        status = "search_api_key_backend_unsupported"
     elif not api_key:
         status = "search_api_key_missing"
     elif not folder_id:
@@ -111,6 +162,8 @@ def _readiness(settings: Any, secret_store: Any, *, server_gate_enabled: bool) -
         feature_enabled=feature_enabled,
         folder_id_configured=bool(folder_id),
         search_api_key_configured=bool(api_key),
+        search_api_key_source=secret_source,
+        search_api_key_writable=secret_writable,
         secure_secret_store=secret_store_secure,
         daily_search_operation_limit=daily_limit,
         runtime_available=False,
@@ -130,6 +183,8 @@ def internet_search_readiness(
             feature_enabled=state.feature_enabled,
             folder_id_configured=state.folder_id_configured,
             search_api_key_configured=state.search_api_key_configured,
+            search_api_key_source=state.search_api_key_source,
+            search_api_key_writable=state.search_api_key_writable,
             secure_secret_store=state.secure_secret_store,
             daily_search_operation_limit=state.daily_search_operation_limit,
             runtime_available=runtime_available,
@@ -187,6 +242,8 @@ def prepare_internet_search_runtime(
             feature_enabled=state.feature_enabled,
             folder_id_configured=state.folder_id_configured,
             search_api_key_configured=state.search_api_key_configured,
+            search_api_key_source=state.search_api_key_source,
+            search_api_key_writable=state.search_api_key_writable,
             secure_secret_store=state.secure_secret_store,
             daily_search_operation_limit=state.daily_search_operation_limit,
             runtime_available=True,
@@ -200,6 +257,8 @@ def prepare_internet_search_runtime(
             feature_enabled=state.feature_enabled,
             folder_id_configured=state.folder_id_configured,
             search_api_key_configured=state.search_api_key_configured,
+            search_api_key_source=state.search_api_key_source,
+            search_api_key_writable=state.search_api_key_writable,
             secure_secret_store=state.secure_secret_store,
             daily_search_operation_limit=state.daily_search_operation_limit,
             runtime_available=False,

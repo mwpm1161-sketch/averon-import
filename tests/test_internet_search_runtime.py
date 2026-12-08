@@ -1,9 +1,18 @@
 from __future__ import annotations
 
 import json
+import os
+
+import pytest
 
 from averon_import.services.app_settings import AppSettings
-from averon_import.services.secrets import MemorySecretStore, YANDEX_SEARCH_API_KEY
+from averon_import.services.secrets import (
+    MemorySecretStore,
+    SecretStoreError,
+    SystemdSearchCredentialStore,
+    YANDEX_SEARCH_API_KEY,
+)
+from averon_import.services.sourcing import internet_search_runtime as runtime_module
 from averon_import.services.sourcing.internet_search_runtime import (
     internet_search_readiness,
     prepare_internet_search_runtime,
@@ -44,7 +53,10 @@ def test_internet_search_readiness_fails_closed_for_each_gate(tmp_path):
 
     insecure = MemorySecretStore()
     insecure.set(YANDEX_SEARCH_API_KEY, "fixture-search-key")
-    assert internet_search_readiness(settings, insecure, server_gate_enabled=True).status == "secret_store_insecure"
+    unsupported = internet_search_readiness(settings, insecure, server_gate_enabled=True)
+    assert unsupported.status == "search_api_key_backend_unsupported"
+    assert unsupported.search_api_key_configured is False
+    assert unsupported.search_api_key_source == "unsupported"
 
     assert internet_search_readiness(settings, SecureMemorySecretStore(), server_gate_enabled=True).status == "search_api_key_missing"
 
@@ -102,6 +114,8 @@ def test_ready_runtime_uses_dedicated_secret_and_bounded_settings_without_networ
         "feature_enabled": True,
         "folder_id_configured": True,
         "search_api_key_configured": True,
+        "search_api_key_source": "fixture-secure",
+        "search_api_key_writable": True,
         "secure_secret_store": True,
         "daily_search_operation_limit": 7,
         "runtime_available": True,
@@ -118,3 +132,46 @@ def test_ready_runtime_uses_dedicated_secret_and_bounded_settings_without_networ
     settings.sourcing.internet_search.enabled = False
     assert captured["execution_enabled"]() is False
     assert captured["transport"].is_live is True
+
+
+def test_systemd_credential_is_read_only_and_isolated_to_search_api(tmp_path):
+    store = SystemdSearchCredentialStore(tmp_path)
+    path = tmp_path / SystemdSearchCredentialStore.CREDENTIAL_NAME
+
+    assert store.get(YANDEX_SEARCH_API_KEY) is None
+    assert store.get("yandex.api_key") is None
+    path.write_text("fixture-systemd-search-key\n", encoding="utf-8")
+    os.chmod(path, 0o600)
+    assert store.get(YANDEX_SEARCH_API_KEY) == "fixture-systemd-search-key"
+    with pytest.raises(SecretStoreError, match="read-only"):
+        store.set(YANDEX_SEARCH_API_KEY, "replacement")
+    with pytest.raises(SecretStoreError, match="read-only"):
+        store.delete(YANDEX_SEARCH_API_KEY)
+
+
+def test_readiness_uses_only_protected_systemd_search_credential(tmp_path, monkeypatch):
+    settings = _settings(enabled=True)
+    insecure = MemorySecretStore()
+    insecure.set(YANDEX_SEARCH_API_KEY, "must-not-be-used")
+    systemd_store = SystemdSearchCredentialStore(tmp_path)
+    monkeypatch.setattr(runtime_module, "_systemd_search_credential_store", lambda: systemd_store)
+
+    missing = internet_search_readiness(settings, insecure, server_gate_enabled=True)
+    assert missing.status == "search_api_key_missing"
+    assert missing.secure_secret_store is True
+    assert missing.search_api_key_source == "systemd-credential"
+    assert missing.search_api_key_writable is False
+    assert missing.search_api_key_configured is False
+
+    credential_path = tmp_path / SystemdSearchCredentialStore.CREDENTIAL_NAME
+    credential_path.write_text(
+        "fixture-systemd-search-key\n", encoding="utf-8",
+    )
+    os.chmod(credential_path, 0o600)
+    ready = internet_search_readiness(settings, insecure, server_gate_enabled=True)
+    assert ready.status == "runtime_not_ready"
+    assert ready.search_api_key_source == "systemd-credential"
+    assert ready.search_api_key_writable is False
+    assert ready.search_api_key_configured is True
+    assert "fixture-systemd-search-key" not in repr(ready)
+    assert "fixture-systemd-search-key" not in json.dumps(ready.public())

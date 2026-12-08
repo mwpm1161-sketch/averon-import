@@ -622,13 +622,13 @@
       <p class="mode-status" id="settings-ai-connection"></p>
       <p class="mode-status" id="settings-etm-connection"></p></div>
       <section class="settings-admin-section tstn-readiness-panel" aria-labelledby="settings-internet-search-title">
-        <div class="one-c-history-heading"><div><span class="eyebrow">Отдельный источник · Интернет</span><h3 id="settings-internet-search-title">Internet Search Lite</h3><p>Использует существующий Folder ID, но отдельный ключ Yandex Search API. Ключ записывается только в secret store.</p></div></div>
+        <div class="one-c-history-heading"><div><span class="eyebrow">Отдельный источник · Интернет</span><h3 id="settings-internet-search-title">Internet Search Lite</h3><p>Использует существующий Folder ID и отдельный ключ Yandex Search API. На Windows ключ хранится в Credential Manager; на Linux задаётся серверным systemd credential.</p></div></div>
         <label class="check-row"><input type="checkbox" id="settings-internet-search-enabled"><span>Разрешить интернет-поиск</span></label>
         <div class="settings-grid">
           <div>
             <label class="field-label" for="settings-internet-search-api-key">Yandex Search API key</label>
             <input class="input" id="settings-internet-search-api-key" type="password" autocomplete="new-password" placeholder="Оставьте пустым, чтобы не менять">
-            <p class="hint">Не используется для Vision/OCR или Qwen; значение не возвращается в браузер.</p>
+            <p class="hint">Не используется для Vision/OCR или Qwen; значение не возвращается в браузер. В Linux ключ доступен только для чтения из systemd credentials.</p>
           </div>
           <div>
             <label class="field-label" for="settings-internet-search-queries">Максимум поисковых запросов на задание</label>

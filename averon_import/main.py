@@ -1959,6 +1959,12 @@ def put_settings(request: SettingsUpdate):
         raise HTTPException(400, "Ключ Yandex Search API имеет недопустимый формат.")
     if internet_search_key and request.delete_internet_search_api_key:
         raise HTTPException(400, "Нельзя одновременно сохранить и удалить ключ Yandex Search API.")
+    if internet_search_key and getattr(secret_store, "is_insecure", None) is not False:
+        raise HTTPException(
+            409,
+            "Ключ Yandex Search API нельзя сохранить: защищённое хранилище недоступно. "
+            "На Linux ключ задаётся отдельным systemd credential.",
+        )
     vi_token = (request.vseinstrumenti_bearer_token or "").strip()
     if vi_token and request.delete_vseinstrumenti_bearer_token:
         raise HTTPException(400, "Нельзя одновременно сохранить и удалить токен ВсеИнструменты.")

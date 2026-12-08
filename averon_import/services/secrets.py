@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from pathlib import Path
 from typing import Protocol
 
@@ -132,6 +133,73 @@ class InsecureFileSecretStore:
         if key in data:
             del data[key]
             self._write(data)
+
+
+class SystemdSearchCredentialStore:
+    """Read-only source for the dedicated Search API systemd credential.
+
+    This intentionally does not replace the application's general SecretStore:
+    other providers keep their existing credential backends and behavior.
+    """
+
+    backend_name = "systemd-credential"
+    is_insecure = False
+    CREDENTIAL_NAME = "yandex-search-api-key"
+    MAX_CREDENTIAL_BYTES = 4096
+
+    def __init__(self, directory: Path | str):
+        self._directory = Path(directory)
+        try:
+            info = self._directory.stat(follow_symlinks=False)
+        except OSError as exc:
+            raise SecretStoreError("Systemd credential directory is unavailable") from exc
+        if (
+            not self._directory.is_absolute()
+            or self._directory.is_symlink()
+            or not stat.S_ISDIR(info.st_mode)
+            or (os.name != "nt" and info.st_mode & 0o077)
+        ):
+            raise SecretStoreError("Systemd credential directory is not protected")
+
+    def has(self, key: str) -> bool:
+        return self.get(key) is not None
+
+    def get(self, key: str) -> str | None:
+        if key != YANDEX_SEARCH_API_KEY:
+            return None
+        path = self._directory / self.CREDENTIAL_NAME
+        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(path, flags)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise SecretStoreError("Systemd credential is unavailable") from exc
+        try:
+            info = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_size > self.MAX_CREDENTIAL_BYTES
+                or (os.name != "nt" and info.st_mode & 0o077)
+            ):
+                raise SecretStoreError("Systemd credential is not protected")
+            with os.fdopen(descriptor, "rb", closefd=False) as credential_file:
+                raw = credential_file.read(self.MAX_CREDENTIAL_BYTES + 1)
+            if len(raw) > self.MAX_CREDENTIAL_BYTES:
+                raise SecretStoreError("Systemd credential is oversized")
+            try:
+                value = raw.decode("utf-8").strip()
+            except UnicodeDecodeError as exc:
+                raise SecretStoreError("Systemd credential has an invalid encoding") from exc
+            return value or None
+        finally:
+            os.close(descriptor)
+
+    def set(self, key: str, value: str) -> None:
+        raise SecretStoreError("Systemd credentials are read-only")
+
+    def delete(self, key: str) -> None:
+        raise SecretStoreError("Systemd credentials are read-only")
 
 
 if os.name == "nt":

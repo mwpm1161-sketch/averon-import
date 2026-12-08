@@ -25,6 +25,7 @@ from averon_import.services.secrets import (
     VSEINSTRUMENTI_BEARER_TOKEN_CONFIGURED,
     YANDEX_AI_API_KEY,
     YANDEX_API_KEY,
+    YANDEX_SEARCH_API_KEY,
     InsecureFileSecretStore,
     MemorySecretStore,
     SecretStoreError,
@@ -616,6 +617,34 @@ def test_replace_and_delete_api_key_without_reading_it_back(api):
     assert app_module.delete_yandex_api_key() == {"deleted": True}
     assert not store.has(YANDEX_API_KEY)
     app_module.delete_yandex_api_key()
+
+
+def test_search_api_key_cannot_be_saved_to_insecure_secret_backend(api):
+    app_module, store, _ = api
+
+    with pytest.raises(app_module.HTTPException) as caught:
+        app_module.put_settings(app_module.SettingsUpdate(
+            internet_search_api_key="fixture-search-key-must-not-persist",
+        ))
+
+    assert caught.value.status_code == 409
+    assert store.get(YANDEX_SEARCH_API_KEY) is None
+
+
+def test_search_api_key_can_be_saved_to_protected_secret_backend(api, monkeypatch):
+    app_module, _, _ = api
+
+    class ProtectedMemoryStore(MemorySecretStore):
+        is_insecure = False
+        backend_name = "fixture-secure"
+
+    store = ProtectedMemoryStore()
+    monkeypatch.setattr(app_module, "secret_store", store)
+    app_module.put_settings(app_module.SettingsUpdate(
+        internet_search_api_key="fixture-search-key",
+    ))
+
+    assert store.get(YANDEX_SEARCH_API_KEY) == "fixture-search-key"
 
 
 def test_lemana_client_secret_is_write_only_and_not_persisted(api):

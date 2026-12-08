@@ -1066,7 +1066,10 @@ function initializeSettings(settings) {
   $("#settings-internet-search-cards").value = String(internetSearch.max_published_cards ?? 20);
   $("#settings-internet-search-concurrency").value = String(internetSearch.parallel_page_downloads ?? 3);
   $("#settings-internet-search-api-key").value = "";
-  $("#settings-delete-internet-search-key").disabled = !Boolean(settings?.sourcing?.internet_search_readiness?.search_api_key_configured);
+  const searchReadiness = settings?.sourcing?.internet_search_readiness || {};
+  $("#settings-internet-search-api-key").disabled = searchReadiness.search_api_key_writable !== true;
+  $("#settings-delete-internet-search-key").disabled = !Boolean(searchReadiness.search_api_key_configured)
+    || searchReadiness.search_api_key_writable !== true;
   updateSourcingProviderFields();
   const ready = Boolean(state.ocrHealth?.available);
   const visionKeyReady = Boolean(settings?.yandex?.vision_api_key_configured ?? settings?.yandex?.api_key_configured);
@@ -1100,7 +1103,7 @@ function updateInternetSearchStatus(readiness) {
     disabled: "Источник выключен в настройках.",
     server_gate_off: "Локальная настройка сохранена; серверный флаг выключен.",
     secret_store_error: "Не удалось проверить secret store; источник закрыт.",
-    secret_store_insecure: "Secret store помечен как небезопасный; источник закрыт.",
+    search_api_key_backend_unsupported: "Защищённое хранилище Search API не поддерживается. На Linux задайте systemd credential.",
     search_api_key_missing: "Не настроен отдельный ключ Yandex Search API.",
     folder_id_missing: "Не задан Yandex Folder ID.",
     daily_limit_zero: "Дневной лимит Search API равен нулю.",
