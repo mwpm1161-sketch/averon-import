@@ -1,0 +1,84 @@
+{
+  "run_id": "3525cd9248c740c1819ce1389cab3a00",
+  "document_id": "dddddddddddddddddddddddddddddddd",
+  "created_at": "2026-01-01T00:00:01+00:00",
+  "completed_at": "2026-01-01T00:01:01+00:00",
+  "status": "completed",
+  "source_mode": "one_c_then_provider",
+  "provider_key": "demo_store_http",
+  "provider_label": "Averon Demo Store",
+  "catalog_version": "3",
+  "positions_total": 1,
+  "positions_processed": 1,
+  "positions_matched": 1,
+  "positions_alternatives": 0,
+  "positions_review": 0,
+  "positions_without_offers": 0,
+  "positions_history_matched": 0,
+  "positions_provider_matched": 0,
+  "positions_fallback_called": 0,
+  "positions_history_review": 0,
+  "positions_history_no_match": 0,
+  "positions_history_unavailable": 0,
+  "confirmed_total": "100",
+  "confirmed_totals": {
+    "RUB": "100"
+  },
+  "confirmed_currency": "RUB",
+  "alternative_total": null,
+  "alternative_totals": {},
+  "alternative_currency": null,
+  "matched_unpriced_count": 0,
+  "alternative_unpriced_count": 0,
+  "unresolved_count": 0,
+  "timings": {
+    "total_s": 0.25
+  },
+  "rows": [
+    {
+      "source_row_id": "row-1",
+      "source_page": 58,
+      "source_row": 7,
+      "intent_fingerprint": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "ai_mode": "qwen",
+      "understanding_cache_hit": false,
+      "understanding_provenance": {
+        "kind": "fresh_qwen",
+        "provider": "yandex",
+        "model": "qwen-test",
+        "parser_revision": "2",
+        "latency_ms": 10.5
+      },
+      "search_cache_hit": true,
+      "decision": "MATCH",
+      "recommended_offer_id": "offer-1",
+      "review_candidate_offer_id": null,
+      "matched_attributes": [
+        "model"
+      ],
+      "missing_attributes": [],
+      "conflicting_attributes": [],
+      "preferred_differences": [],
+      "route": {
+        "source_mode": "one_c_then_provider",
+        "final_source_kind": "provider",
+        "history_outcome": "REVIEW",
+        "history_safe_basis": null,
+        "history_reason_code": "history_requires_review",
+        "history_catalog_version": "1c-test",
+        "history_candidate_count": 1,
+        "history_selected_event_id": null,
+        "history_purchase_date": null,
+        "history_age_days": null,
+        "fallback_called": true,
+        "fallback_status": "error",
+        "fallback_provider_key": "demo_store_http",
+        "fallback_provider_label": "Demo Store",
+        "fallback_catalog_version": "demo-v1",
+        "routing_policy_revision": "one-c-routing-v2"
+      },
+      "provider_error_category": "",
+      "provider_call_suppressed": false
+    }
+  ]
+}

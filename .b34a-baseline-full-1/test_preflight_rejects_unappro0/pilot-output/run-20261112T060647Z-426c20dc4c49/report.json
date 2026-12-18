@@ -1,0 +1,98 @@
+{
+  "format": "averon-qwen-vision-controlled-pilot-report-v1",
+  "run_id": "a5dad93ea7514911a634097eb565cb2e",
+  "mode": "live",
+  "status": "preflight_failed",
+  "selected_page": 2,
+  "quota": {
+    "local_rpm_limit": 1,
+    "local_tpm_limit": 50000,
+    "account_quota_status": "unconfirmed",
+    "account_quota_verification_basis": null,
+    "account_rpm_verified": false,
+    "account_tpm_verified": false,
+    "verified_account_rpm": null,
+    "verified_account_tpm": null,
+    "unverified_quota_risk_accepted": true,
+    "external_shared_credential_activity": "not_verifiable_by_runner",
+    "runner_lock_scope": "this_pilot_runner_only"
+  },
+  "model_context": {
+    "published_context_window_tokens": 262000,
+    "published_value_label": "262k (rounded by provider)",
+    "reserved_input_plus_max_output_tokens": 42768,
+    "reservation_fits": true
+  },
+  "request_limits": {
+    "concurrency": 1,
+    "max_requests": 1,
+    "automatic_retries": false,
+    "cross_process_launch_cooldown_s": 360
+  },
+  "preflight": {
+    "status": "failed",
+    "checks": {
+      "allowed_model": false,
+      "allowed_endpoint": true,
+      "credentials_configured": true,
+      "credential_store_secure": true,
+      "credential_source": "secure_store",
+      "local_rpm_limit": 1,
+      "local_tpm_limit": 50000,
+      "pricing_configured": true,
+      "input_token_upper_bound_configured": 10000,
+      "token_reservation": 42768,
+      "model_context_window_tokens": 262000,
+      "model_context_reservation_fits": true,
+      "max_output_tokens": 32768,
+      "budget_rub": "20",
+      "maximum_reserved_cost_rub": "11.830400",
+      "max_request_bytes": 6291456,
+      "request_body_bytes": null,
+      "image_width": null,
+      "image_height": null,
+      "image_bytes": null
+    },
+    "errors": [
+      "unexpected_model_configuration"
+    ]
+  },
+  "request_outcome": null,
+  "actual_usage": {
+    "input_tokens": null,
+    "output_tokens": null,
+    "reasoning_tokens": null,
+    "total_tokens": null
+  },
+  "estimated_cost_rub": null,
+  "estimated_cost_method": "Reported token usage and operator tariff; unknown cached input is priced at the uncached input rate.",
+  "reserved_possible_cost_rub": null,
+  "structure": null,
+  "duration_ms": 6.181,
+  "retention": {
+    "retention_policy_days": 7,
+    "automatic_deletion": false,
+    "delete_by_utc": "2026-11-19T06:06:47.333780+00:00",
+    "transcription_file": "transcription.json",
+    "deletion_method": "Delete the complete run directory after review and no later than the stated date."
+  },
+  "storage_security": {
+    "output_directory_dacl": "verified",
+    "checkpoint_tree_dacl": "not_created_in_dry_run",
+    "protected_file_dacl": "verified_before_and_after_write"
+  },
+  "errors": [
+    "unexpected_model_configuration"
+  ],
+  "pricing": {
+    "profile_id": "synthetic-tariff-v1",
+    "currency": "RUB",
+    "input_rub_per_1k": "0.20",
+    "cached_input_rub_per_1k": "0.05",
+    "output_rub_per_1k": "0.30"
+  },
+  "input_token_upper_bound": {
+    "value": 10000,
+    "source": "operator_supplied; not independently verifiable by this runner"
+  }
+}

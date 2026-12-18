@@ -1,0 +1,73 @@
+{
+  "revision": 1,
+  "review_ledger_revision": 0,
+  "review_projection_version": 1,
+  "rows": [
+    {
+      "id": "canonical-row",
+      "page": 1,
+      "row_type": "item",
+      "status": "recognized",
+      "selected": true,
+      "name": "Сохранённая правка",
+      "position": "1",
+      "unit": "шт.",
+      "quantity": "1",
+      "edited_fields": [
+        "name"
+      ],
+      "critical_fields": [],
+      "review_reasons": [],
+      "review_reason": "",
+      "critical_blockers": []
+    }
+  ],
+  "summary": {
+    "total_rows": 1,
+    "status_counts": {
+      "recognized": 1
+    },
+    "type_counts": {
+      "item": 1
+    },
+    "page_errors": 0,
+    "unresolved_critical": 0,
+    "critical_rows": 0,
+    "review_rows": 0,
+    "ready_rows": 1
+  },
+  "page_statuses": {
+    "1": {
+      "page": 1,
+      "layout_status": "AMBIGUOUS",
+      "schema_status": "UNKNOWN",
+      "output_status": "REVIEW_REQUIRED",
+      "page_disposition": "SPEC",
+      "blockers": [
+        "page_disposition_unresolved",
+        "schema_unknown",
+        "structural_layout_ambiguous"
+      ],
+      "diagnostics": {
+        "selected_mode": "geometry_first",
+        "fallback_reason": "",
+        "row_count": 1,
+        "page_disposition": {
+          "disposition": "SPEC"
+        },
+        "geometry_trusted": false,
+        "semantic_review_item_count": 0,
+        "semantic_review_evidence_row_count": 0,
+        "semantic_output_critical_unresolved_count": 0,
+        "unresolved_physical_row_count": 0,
+        "logical_item_count": 1,
+        "semantic_relation_conflict_count": 0,
+        "semantic_critical_value_missing_count": 0,
+        "semantic_numeric_suspect_count": 0,
+        "semantic_secondary_conflict_count": 0,
+        "human_review_applied": false
+      }
+    }
+  },
+  "document_fingerprint": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+}

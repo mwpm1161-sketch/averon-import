@@ -1,0 +1,137 @@
+{
+  "document_fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "rows": [
+    {
+      "id": "pilot-quantity-row",
+      "page": 1,
+      "row_type": "item",
+      "status": "verified",
+      "name": "Воздуховод",
+      "unit": "м2",
+      "quantity": "87",
+      "mass": "2",
+      "selected": true,
+      "physical_row_refs": [
+        {
+          "table": {
+            "page_number": 1,
+            "table_index": 0
+          },
+          "row_index": 4
+        }
+      ],
+      "review_reasons": [],
+      "critical_blockers": [],
+      "ocr_metadata": {
+        "provider": "yandex_vision",
+        "physical_row_refs": [
+          {
+            "table": {
+              "page_number": 1,
+              "table_index": 0
+            },
+            "row_index": 4
+          }
+        ],
+        "raw_physical_cells": [
+          {
+            "row_index": 4,
+            "raw_text": "87"
+          }
+        ],
+        "normalization": {
+          "quantity": {
+            "numeric_suspect": true
+          }
+        },
+        "value_candidates": {
+          "quantity": {
+            "value_candidate": "87",
+            "review_reason": "numeric_suspect"
+          }
+        }
+      },
+      "value_candidates": {
+        "quantity": {
+          "value_candidate": "87",
+          "review_reason": "numeric_suspect"
+        }
+      },
+      "human_verified_fields": [
+        "quantity"
+      ],
+      "edited_fields": [
+        "quantity"
+      ],
+      "human_review": {
+        "decision": "ACCEPT_FIELD_CANDIDATE",
+        "field": "quantity",
+        "candidate_value": "87",
+        "provenance": "human",
+        "decision_key": "db75bf2ca6ecde9e4bdc43f6d779154f691a5b48c78e1bbad98f648ff4ac48f6",
+        "evidence_fingerprint": "b2e7b779bc3ae0a6c10ae4111c7002913792b9c756cff036be87692e0d9d2735"
+      },
+      "human_verified_field_values": {
+        "quantity": {
+          "value": "87",
+          "decision": "ACCEPT_FIELD_CANDIDATE",
+          "decision_key": "db75bf2ca6ecde9e4bdc43f6d779154f691a5b48c78e1bbad98f648ff4ac48f6",
+          "evidence_fingerprint": "b2e7b779bc3ae0a6c10ae4111c7002913792b9c756cff036be87692e0d9d2735",
+          "provenance": "human"
+        }
+      },
+      "verification_state": "HUMAN_VERIFIED",
+      "critical_fields": [],
+      "review_reason": ""
+    }
+  ],
+  "page_statuses": {
+    "1": {
+      "page": 1,
+      "layout_status": "TRUSTED",
+      "schema_status": "SUPPORTED",
+      "output_status": "REVIEW_REQUIRED",
+      "page_disposition": "SPEC_OUTPUT",
+      "blockers": [
+        "structural_layout_ambiguous"
+      ],
+      "diagnostics": {
+        "selected_mode": "geometry_first",
+        "fallback_reason": "",
+        "row_count": 1,
+        "page_disposition": {
+          "disposition": "SPEC_OUTPUT"
+        },
+        "geometry_trusted": true,
+        "semantic_review_item_count": 0,
+        "semantic_review_evidence_row_count": 0,
+        "semantic_output_critical_unresolved_count": 0,
+        "unresolved_physical_row_count": 0,
+        "logical_item_count": 1,
+        "semantic_relation_conflict_count": 0,
+        "semantic_critical_value_missing_count": 0,
+        "semantic_numeric_suspect_count": 0,
+        "semantic_secondary_conflict_count": 0,
+        "human_review_applied": true
+      }
+    }
+  },
+  "summary": {
+    "total_rows": 1,
+    "status_counts": {
+      "verified": 1
+    },
+    "type_counts": {
+      "item": 1
+    },
+    "page_errors": 0,
+    "unresolved_critical": 0,
+    "critical_rows": 0,
+    "review_rows": 0,
+    "ready_rows": 1
+  },
+  "errors": [],
+  "revision": 11,
+  "review_ledger_revision": 1,
+  "review_projection_version": 1
+}

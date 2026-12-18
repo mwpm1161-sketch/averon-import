@@ -1,0 +1,226 @@
+{
+  "__intents__": {
+    "intent:ad73edc18d3c54565d848006f39e7d3d9d533a21f027cf4dffa603edce869c13": {
+      "intent": {
+        "source_row_id": "row-1",
+        "source_text": "Клапан K-100",
+        "product_class": "арматура",
+        "normalized_name": "Клапан K-100",
+        "manufacturer": "",
+        "brand": "",
+        "model": "",
+        "article": "",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {},
+        "quantity": "",
+        "unit": "",
+        "search_queries": [
+          "Клапан K-100",
+          "Клапан K-100"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Клапан K-100"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": [
+          "quantity_unresolved"
+        ]
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "row-1",
+          "source_text": "Клапан K-100",
+          "product_class": "арматура",
+          "normalized_name": "Клапан K-100",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "",
+          "unit": "",
+          "search_queries": [
+            "Клапан K-100",
+            "Клапан K-100"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан K-100"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": [
+            "quantity_unresolved"
+          ]
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "row-1",
+          "source_text": "Клапан K-100",
+          "product_class": "арматура",
+          "normalized_name": "Клапан K-100",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "",
+          "unit": "",
+          "search_queries": [
+            "Клапан K-100",
+            "Клапан K-100"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан K-100"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": [
+            "quantity_unresolved"
+          ]
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    },
+    "intent:68bde4ee1868eb05f1c5577c520457d79960578b5eec154381ba67c56a7aa9ff": {
+      "intent": {
+        "source_row_id": "row-2",
+        "source_text": "Клапан K-100",
+        "product_class": "арматура",
+        "normalized_name": "Клапан K-100",
+        "manufacturer": "",
+        "brand": "",
+        "model": "",
+        "article": "",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {},
+        "quantity": "",
+        "unit": "",
+        "search_queries": [
+          "Клапан K-100",
+          "Клапан K-100"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Клапан K-100"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": [
+          "quantity_unresolved"
+        ]
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "row-2",
+          "source_text": "Клапан K-100",
+          "product_class": "арматура",
+          "normalized_name": "Клапан K-100",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "",
+          "unit": "",
+          "search_queries": [
+            "Клапан K-100",
+            "Клапан K-100"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан K-100"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": [
+            "quantity_unresolved"
+          ]
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "row-2",
+          "source_text": "Клапан K-100",
+          "product_class": "арматура",
+          "normalized_name": "Клапан K-100",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "",
+          "unit": "",
+          "search_queries": [
+            "Клапан K-100",
+            "Клапан K-100"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан K-100"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": [
+            "quantity_unresolved"
+          ]
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    }
+  }
+}

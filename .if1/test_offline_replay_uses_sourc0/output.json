@@ -1,0 +1,308 @@
+{
+  "source_document_id": "offline-replay",
+  "revision_id": "rev:9c78fbcac5a28b79661d827b",
+  "pages": [
+    {
+      "source_document_id": "offline-replay",
+      "page_number": 1,
+      "extraction_fingerprint": "3bc15eecbc11b903c06d2454dcb0c58a609098a5a4af3f53af3b4f6c44c7b8d7",
+      "status": "extracted",
+      "tables": [
+        {
+          "id": "doc:offline-replay:page:1:rev:3bc15eecbc11b903:table:0",
+          "source_document_id": "offline-replay",
+          "page_number": 1,
+          "index": 0,
+          "columns": [
+            {
+              "id": "doc:offline-replay:page:1:rev:3bc15eecbc11b903:table:0:column:0",
+              "source_document_id": "offline-replay",
+              "page_number": 1,
+              "table_id": "doc:offline-replay:page:1:rev:3bc15eecbc11b903:table:0",
+              "index": 0,
+              "raw_header": "Поз.",
+              "canonical_field_candidate": "position",
+              "raw_model_payload": {
+                "raw_header": "Поз."
+              }
+            },
+            {
+              "id": "doc:offline-replay:page:1:rev:3bc15eecbc11b903:table:0:column:1",
+              "source_document_id": "offline-replay",
+              "page_number": 1,
+              "table_id": "doc:offline-replay:page:1:rev:3bc15eecbc11b903:table:0",
+              "index": 1,
+              "raw_header": "Наименование",
+              "canonical_field_candidate": "name",
+              "raw_model_payload": {
+                "raw_header": "Наименование"
+              }
+            }
+          ],
+          "rows": [
+            {
+              "id": "doc:offline-replay:page:1:rev:3bc15eecbc11b903:table:0:row:0",
+              "source_document_id": "offline-replay",
+              "page_number": 1,
+              "table_id": "doc:offline-replay:page:1:rev:3bc15eecbc11b903:table:0",
+              "index": 0,
+              "model_kind": "header",
+              "server_role_candidate": null,
+              "role_verified": false,
+              "raw_cells": [
+                {
+                  "id": "doc:offline-replay:page:1:rev:3bc15eecbc11b903:table:0:row:0:cell:0",
+                  "source_document_id": "offline-replay",
+                  "page_number": 1,
+                  "table_id": "doc:offline-replay:page:1:rev:3bc15eecbc11b903:table:0",
+                  "row_id": "doc:offline-replay:page:1:rev:3bc15eecbc11b903:table:0:row:0",
+                  "column_index": 0,
+                  "raw_value": "1",
+                  "alternatives": [],
+                  "unreadable": false,
+                  "struck_through": false,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "row_span": 1,
+                  "column_span": 1,
+                  "bbox_candidate": null,
+                  "raw_model_payload": {
+                    "column_index": 0,
+                    "column_span": 1,
+                    "row_span": 1,
+                    "raw_text": "1",
+                    "alternatives": [],
+                    "handwritten_replacements": [],
+                    "unreadable": false,
+                    "struck_through": false,
+                    "handwritten": false,
+                    "bbox_candidate": null
+                  }
+                },
+                {
+                  "id": "doc:offline-replay:page:1:rev:3bc15eecbc11b903:table:0:row:0:cell:1",
+                  "source_document_id": "offline-replay",
+                  "page_number": 1,
+                  "table_id": "doc:offline-replay:page:1:rev:3bc15eecbc11b903:table:0",
+                  "row_id": "doc:offline-replay:page:1:rev:3bc15eecbc11b903:table:0:row:0",
+                  "column_index": 1,
+                  "raw_value": "Насос",
+                  "alternatives": [],
+                  "unreadable": false,
+                  "struck_through": false,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "row_span": 1,
+                  "column_span": 1,
+                  "bbox_candidate": null,
+                  "raw_model_payload": {
+                    "column_index": 1,
+                    "column_span": 1,
+                    "row_span": 1,
+                    "raw_text": "Насос",
+                    "alternatives": [],
+                    "handwritten_replacements": [],
+                    "unreadable": false,
+                    "struck_through": false,
+                    "handwritten": false,
+                    "bbox_candidate": null
+                  }
+                }
+              ],
+              "canonical_value_proposals": [],
+              "struck_through": false,
+              "handwritten": false,
+              "handwritten_replacements": [],
+              "continuation_of": null,
+              "continues_previous_page": false,
+              "bbox_candidate": null,
+              "raw_model_payload": {
+                "kind": "header",
+                "logical_row_index": 0,
+                "continuation_of": null,
+                "continues_previous_page": false,
+                "struck_through": false,
+                "handwritten": false,
+                "handwritten_replacements": [],
+                "bbox_candidate": null,
+                "cells": [
+                  {
+                    "column_index": 0,
+                    "column_span": 1,
+                    "row_span": 1,
+                    "raw_text": "1",
+                    "alternatives": [],
+                    "handwritten_replacements": [],
+                    "unreadable": false,
+                    "struck_through": false,
+                    "handwritten": false,
+                    "bbox_candidate": null
+                  },
+                  {
+                    "column_index": 1,
+                    "column_span": 1,
+                    "row_span": 1,
+                    "raw_text": "Насос",
+                    "alternatives": [],
+                    "handwritten_replacements": [],
+                    "unreadable": false,
+                    "struck_through": false,
+                    "handwritten": false,
+                    "bbox_candidate": null
+                  }
+                ]
+              }
+            }
+          ],
+          "continues_previous_page": false,
+          "bbox_candidate": null,
+          "raw_model_payload": {
+            "headers": [
+              "Поз.",
+              "Наименование"
+            ],
+            "rows": [
+              {
+                "kind": "header",
+                "logical_row_index": 0,
+                "continuation_of": null,
+                "continues_previous_page": false,
+                "struck_through": false,
+                "handwritten": false,
+                "handwritten_replacements": [],
+                "bbox_candidate": null,
+                "cells": [
+                  {
+                    "column_index": 0,
+                    "column_span": 1,
+                    "row_span": 1,
+                    "raw_text": "1",
+                    "alternatives": [],
+                    "handwritten_replacements": [],
+                    "unreadable": false,
+                    "struck_through": false,
+                    "handwritten": false,
+                    "bbox_candidate": null
+                  },
+                  {
+                    "column_index": 1,
+                    "column_span": 1,
+                    "row_span": 1,
+                    "raw_text": "Насос",
+                    "alternatives": [],
+                    "handwritten_replacements": [],
+                    "unreadable": false,
+                    "struck_through": false,
+                    "handwritten": false,
+                    "bbox_candidate": null
+                  }
+                ]
+              }
+            ],
+            "continues_previous_page": false,
+            "bbox_candidate": null
+          }
+        }
+      ],
+      "unreadable_fragments": [],
+      "page_handwriting": [],
+      "error_code": null,
+      "issues": [],
+      "raw_model_payload": {
+        "page": 1,
+        "tables": [
+          {
+            "headers": [
+              "Поз.",
+              "Наименование"
+            ],
+            "rows": [
+              {
+                "kind": "header",
+                "logical_row_index": 0,
+                "continuation_of": null,
+                "continues_previous_page": false,
+                "struck_through": false,
+                "handwritten": false,
+                "handwritten_replacements": [],
+                "bbox_candidate": null,
+                "cells": [
+                  {
+                    "column_index": 0,
+                    "column_span": 1,
+                    "row_span": 1,
+                    "raw_text": "1",
+                    "alternatives": [],
+                    "handwritten_replacements": [],
+                    "unreadable": false,
+                    "struck_through": false,
+                    "handwritten": false,
+                    "bbox_candidate": null
+                  },
+                  {
+                    "column_index": 1,
+                    "column_span": 1,
+                    "row_span": 1,
+                    "raw_text": "Насос",
+                    "alternatives": [],
+                    "handwritten_replacements": [],
+                    "unreadable": false,
+                    "struck_through": false,
+                    "handwritten": false,
+                    "bbox_candidate": null
+                  }
+                ]
+              }
+            ],
+            "continues_previous_page": false,
+            "bbox_candidate": null
+          }
+        ],
+        "unreadable_fragments": [],
+        "handwritten_replacements": []
+      }
+    },
+    {
+      "source_document_id": "offline-replay",
+      "page_number": 2,
+      "extraction_fingerprint": "46ffa18fd30d8c510dcacf7174842be0c4212e6cc3577bf04f590d4340da9c46",
+      "status": "failed",
+      "tables": [],
+      "unreadable_fragments": [],
+      "page_handwriting": [],
+      "error_code": "page_result_missing",
+      "issues": [
+        {
+          "id": "issue:f19476f0b2d2cd21aecc",
+          "source_document_id": "offline-replay",
+          "code": "page_extraction_failed",
+          "severity": "blocking",
+          "page_number": 2,
+          "record_ids": [],
+          "detail": "Page extraction failed.",
+          "resolved": false
+        }
+      ],
+      "raw_model_payload": {}
+    }
+  ],
+  "expected_page_numbers": [
+    1,
+    2
+  ],
+  "issues": [
+    {
+      "id": "issue:f19476f0b2d2cd21aecc",
+      "source_document_id": "offline-replay",
+      "code": "page_extraction_failed",
+      "severity": "blocking",
+      "page_number": 2,
+      "record_ids": [],
+      "detail": "Page extraction failed.",
+      "resolved": false
+    }
+  ],
+  "source_envelope": {},
+  "extraction_is_verified": false,
+  "export_authorized": false
+}

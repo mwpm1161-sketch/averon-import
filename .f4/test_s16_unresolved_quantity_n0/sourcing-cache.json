@@ -1,0 +1,262 @@
+{
+  "__intents__": {
+    "intent:v2:a83ab8a65514c6e5d519950c445c07ab7eb0723e716561d4b384bb86280126d9": {
+      "intent": {
+        "source_row_id": "q2",
+        "source_text": "Клапан",
+        "product_class": "арматура",
+        "normalized_name": "Клапан",
+        "manufacturer": "",
+        "brand": "",
+        "model": "",
+        "article": "",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {},
+        "quantity": "",
+        "unit": "",
+        "search_queries": [
+          "Клапан",
+          "Клапан"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Клапан"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": [
+          "quantity_unresolved"
+        ]
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "q2",
+          "source_text": "Клапан",
+          "product_class": "арматура",
+          "normalized_name": "Клапан",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "",
+          "unit": "",
+          "search_queries": [
+            "Клапан",
+            "Клапан"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": [
+            "quantity_unresolved"
+          ]
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "q2",
+          "source_text": "Клапан",
+          "product_class": "арматура",
+          "normalized_name": "Клапан",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "",
+          "unit": "",
+          "search_queries": [
+            "Клапан",
+            "Клапан"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": [
+            "quantity_unresolved"
+          ]
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    }
+  },
+  "search:v2:local_catalog:1:3fd28fc7b8b18a706cd775875d77f9f1fa921b87371b31fd6892fd6c338858c0:20": {
+    "intent": {
+      "source_row_id": "q2",
+      "source_text": "Клапан",
+      "product_class": "арматура",
+      "normalized_name": "Клапан",
+      "manufacturer": "",
+      "brand": "",
+      "model": "",
+      "article": "",
+      "attributes": {},
+      "required_attributes": {},
+      "preferred_attributes": {},
+      "quantity": "",
+      "unit": "",
+      "search_queries": [
+        "Клапан",
+        "Клапан"
+      ],
+      "evidence": {
+        "source_fields": {
+          "name": "Клапан"
+        },
+        "mode": "deterministic_fallback"
+      },
+      "uncertainties": [
+        "quantity_unresolved"
+      ]
+    },
+    "understanding": null,
+    "recommended_offer": {
+      "offer_id": "offer-1",
+      "provider": "local_catalog",
+      "source_item_id": "source-1",
+      "title": "Клапан фланцевый DN50 PN16",
+      "article": "",
+      "manufacturer": "",
+      "brand": "",
+      "price": "10",
+      "currency": "RUB",
+      "price_unit": "шт.",
+      "availability": true,
+      "availability_text": "В наличии",
+      "url": "https://catalog.example/offer-1",
+      "attributes": {
+        "diameter": 50,
+        "pressure": 16
+      },
+      "retrieved_at": "2026-11-12T06:54:34.498509Z",
+      "data_provenance": {
+        "source": "fixture",
+        "source_item_id": "source-1"
+      },
+      "history_retrieval_classification": null
+    },
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "offer-1",
+        "provider": "local_catalog",
+        "source_item_id": "source-1",
+        "title": "Клапан фланцевый DN50 PN16",
+        "article": "",
+        "manufacturer": "",
+        "brand": "",
+        "price": "10",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "https://catalog.example/offer-1",
+        "attributes": {
+          "diameter": 50,
+          "pressure": 16
+        },
+        "retrieved_at": "2026-11-12T06:54:34.498509Z",
+        "data_provenance": {
+          "source": "fixture",
+          "source_item_id": "source-1"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "offer-1",
+          "provider": "local_catalog",
+          "source_item_id": "source-1",
+          "title": "Клапан фланцевый DN50 PN16",
+          "article": "",
+          "manufacturer": "",
+          "brand": "",
+          "price": "10",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "https://catalog.example/offer-1",
+          "attributes": {
+            "diameter": 50,
+            "pressure": 16
+          },
+          "retrieved_at": "2026-11-12T06:54:34.498509Z",
+          "data_provenance": {
+            "source": "fixture",
+            "source_item_id": "source-1"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "LIKELY_MATCH",
+        "rank": 1,
+        "matched_attributes": [],
+        "supporting_attributes": [
+          "normalized_name"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Поддерживается: normalized_name",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "normalized_name"
+          ],
+          "model_evidence_source": "",
+          "preferred_differences": []
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 0.000976,
+      "matching_s": 9.9e-05,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false,
+    "provider_outcomes": [],
+    "commercial_evidence": [],
+    "commercial_selection_state": null,
+    "commercial_selection_reasons": []
+  }
+}

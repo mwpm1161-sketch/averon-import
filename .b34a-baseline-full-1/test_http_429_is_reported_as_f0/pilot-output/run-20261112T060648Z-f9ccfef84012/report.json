@@ -1,0 +1,133 @@
+{
+  "format": "averon-qwen-vision-controlled-pilot-report-v1",
+  "run_id": "dc8b0732b2444a3381e88b20a0e85778",
+  "mode": "live",
+  "status": "completed_with_errors",
+  "selected_page": 2,
+  "quota": {
+    "local_rpm_limit": 1,
+    "local_tpm_limit": 50000,
+    "account_quota_status": "unconfirmed",
+    "account_quota_verification_basis": null,
+    "account_rpm_verified": false,
+    "account_tpm_verified": false,
+    "verified_account_rpm": null,
+    "verified_account_tpm": null,
+    "unverified_quota_risk_accepted": true,
+    "external_shared_credential_activity": "not_verifiable_by_runner",
+    "runner_lock_scope": "this_pilot_runner_only"
+  },
+  "model_context": {
+    "published_context_window_tokens": 262000,
+    "published_value_label": "262k (rounded by provider)",
+    "reserved_input_plus_max_output_tokens": 42768,
+    "reservation_fits": true
+  },
+  "request_limits": {
+    "concurrency": 1,
+    "max_requests": 1,
+    "automatic_retries": false,
+    "cross_process_launch_cooldown_s": 360
+  },
+  "preflight": {
+    "status": "passed",
+    "checks": {
+      "allowed_model": true,
+      "allowed_endpoint": true,
+      "credentials_configured": true,
+      "credential_store_secure": true,
+      "credential_source": "secure_store",
+      "local_rpm_limit": 1,
+      "local_tpm_limit": 50000,
+      "pricing_configured": true,
+      "input_token_upper_bound_configured": 10000,
+      "token_reservation": 42768,
+      "model_context_window_tokens": 262000,
+      "model_context_reservation_fits": true,
+      "max_output_tokens": 32768,
+      "budget_rub": "20",
+      "maximum_reserved_cost_rub": "11.830400",
+      "max_request_bytes": 6291456,
+      "request_body_bytes": 8491,
+      "image_width": 72,
+      "image_height": 72,
+      "image_bytes": 1198,
+      "pdf_page_count": 3,
+      "source_sha256": "319a5bdfc7385c7bd2e38d5eb9bd7e6e25438f7f4f30a69cf058d6516ba5c046",
+      "image_and_request_limits_passed": true,
+      "budget_covers_worst_case_reservation": true
+    },
+    "errors": [],
+    "operator_confirmation": {
+      "local_preflight_confirmed": true,
+      "unverified_quota_risk_accepted": true
+    }
+  },
+  "request_outcome": {
+    "page_state": "failed",
+    "request_attempted": true,
+    "safe_error_code": "http_429",
+    "http_status": 429,
+    "http_status_class": "4xx",
+    "finish_reason": null,
+    "attempt_count": 1,
+    "request_latency_ms": 0.0,
+    "page_elapsed_ms": 22.355
+  },
+  "actual_usage": {
+    "input_tokens": 120,
+    "output_tokens": 70,
+    "reasoning_tokens": 12,
+    "total_tokens": 190
+  },
+  "estimated_cost_rub": "0.045000",
+  "estimated_cost_method": "Reported token usage and operator tariff; unknown cached input is priced at the uncached input rate.",
+  "reserved_possible_cost_rub": "0.000000",
+  "structure": null,
+  "duration_ms": 102.291,
+  "retention": {
+    "retention_policy_days": 7,
+    "automatic_deletion": false,
+    "delete_by_utc": "2026-11-19T06:06:48.597493+00:00",
+    "transcription_file": "transcription.json",
+    "deletion_method": "Delete the complete run directory after review and no later than the stated date."
+  },
+  "storage_security": {
+    "output_directory_dacl": "verified",
+    "checkpoint_tree_dacl": "verified",
+    "protected_file_dacl": "verified_before_and_after_write",
+    "checkpoint_entry_count": 6
+  },
+  "errors": [
+    "http_429"
+  ],
+  "pricing": {
+    "profile_id": "synthetic-tariff-v1",
+    "currency": "RUB",
+    "input_rub_per_1k": "0.20",
+    "cached_input_rub_per_1k": "0.05",
+    "output_rub_per_1k": "0.30"
+  },
+  "input_token_upper_bound": {
+    "value": 10000,
+    "source": "operator_supplied; not independently verifiable by this runner"
+  },
+  "configuration": {
+    "model_family": "qwen3.6-35b-a3b",
+    "model_uri_redacted": true,
+    "endpoint_redacted": true,
+    "credential_value_redacted": true,
+    "credential_status": "configured_in_secure_store",
+    "reasoning_effort": null,
+    "request_timeout_s": 300.0,
+    "concurrency": 1,
+    "max_requests": 1,
+    "automatic_retries": false
+  },
+  "orchestration_status": "completed_with_errors",
+  "source_integrity_verified": true,
+  "expected_page_count": 3,
+  "elapsed_ms": 61.567,
+  "source_integrity_error_code": null,
+  "transcription_saved": false
+}

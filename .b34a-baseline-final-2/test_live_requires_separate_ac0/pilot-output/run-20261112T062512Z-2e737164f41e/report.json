@@ -1,0 +1,66 @@
+{
+  "format": "averon-qwen-vision-controlled-pilot-report-v1",
+  "run_id": "6450fc50f7584c31946b566e222e90cc",
+  "mode": "live",
+  "status": "preflight_failed",
+  "selected_page": 2,
+  "quota": {
+    "local_rpm_limit": 1,
+    "local_tpm_limit": 50000,
+    "account_quota_status": "unconfirmed",
+    "account_quota_verification_basis": null,
+    "account_rpm_verified": false,
+    "account_tpm_verified": false,
+    "verified_account_rpm": null,
+    "verified_account_tpm": null,
+    "unverified_quota_risk_accepted": false,
+    "external_shared_credential_activity": "not_verifiable_by_runner",
+    "runner_lock_scope": "this_pilot_runner_only"
+  },
+  "model_context": {
+    "published_context_window_tokens": 262000,
+    "published_value_label": "262k (rounded by provider)",
+    "reserved_input_plus_max_output_tokens": null,
+    "reservation_fits": null
+  },
+  "request_limits": {
+    "concurrency": 1,
+    "max_requests": 1,
+    "automatic_retries": false,
+    "cross_process_launch_cooldown_s": 360
+  },
+  "preflight": {
+    "status": "failed",
+    "checks": {},
+    "errors": [
+      "unverified_account_quotas_not_accepted"
+    ]
+  },
+  "request_outcome": null,
+  "actual_usage": {
+    "input_tokens": null,
+    "output_tokens": null,
+    "reasoning_tokens": null,
+    "total_tokens": null
+  },
+  "estimated_cost_rub": null,
+  "estimated_cost_method": "Reported token usage and operator tariff; unknown cached input is priced at the uncached input rate.",
+  "reserved_possible_cost_rub": null,
+  "structure": null,
+  "duration_ms": 0.082,
+  "retention": {
+    "retention_policy_days": 7,
+    "automatic_deletion": false,
+    "delete_by_utc": "2026-11-19T06:25:12.179997+00:00",
+    "transcription_file": "transcription.json",
+    "deletion_method": "Delete the complete run directory after review and no later than the stated date."
+  },
+  "storage_security": {
+    "output_directory_dacl": "verified",
+    "checkpoint_tree_dacl": "not_created_in_dry_run",
+    "protected_file_dacl": "verified_before_and_after_write"
+  },
+  "errors": [
+    "unverified_account_quotas_not_accepted"
+  ]
+}

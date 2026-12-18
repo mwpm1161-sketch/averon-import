@@ -1,0 +1,273 @@
+{
+  "__intents__": {
+    "intent:b4be4667e1040d31632f2b0f8892be6508ad6e53126a4aac9fee0ab432fab7b4": {
+      "intent": {
+        "source_row_id": "manual-1",
+        "source_text": "Автоматический выключатель S203 C16 SOURCE-ARTICLE ABB шт.",
+        "product_class": "",
+        "normalized_name": "Автоматический выключатель",
+        "manufacturer": "ABB",
+        "brand": "ABB",
+        "model": "S203 C16",
+        "article": "SOURCE-ARTICLE",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {
+          "manufacturer": "ABB"
+        },
+        "quantity": "10",
+        "unit": "шт.",
+        "search_queries": [
+          "Автоматический выключатель",
+          "Автоматический выключатель S203 C16",
+          "SOURCE-ARTICLE"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Автоматический выключатель",
+            "type_mark": "S203 C16",
+            "code": "SOURCE-ARTICLE",
+            "manufacturer": "ABB",
+            "unit": "шт.",
+            "quantity": "10"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": []
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "manual-1",
+          "source_text": "Автоматический выключатель S203 C16 SOURCE-ARTICLE ABB шт.",
+          "product_class": "",
+          "normalized_name": "Автоматический выключатель",
+          "manufacturer": "ABB",
+          "brand": "ABB",
+          "model": "S203 C16",
+          "article": "SOURCE-ARTICLE",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {
+            "manufacturer": "ABB"
+          },
+          "quantity": "10",
+          "unit": "шт.",
+          "search_queries": [
+            "Автоматический выключатель",
+            "Автоматический выключатель S203 C16",
+            "SOURCE-ARTICLE"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Автоматический выключатель",
+              "type_mark": "S203 C16",
+              "code": "SOURCE-ARTICLE",
+              "manufacturer": "ABB",
+              "unit": "шт.",
+              "quantity": "10"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "manual-1",
+          "source_text": "Автоматический выключатель S203 C16 SOURCE-ARTICLE ABB шт.",
+          "product_class": "",
+          "normalized_name": "Автоматический выключатель",
+          "manufacturer": "ABB",
+          "brand": "ABB",
+          "model": "S203 C16",
+          "article": "SOURCE-ARTICLE",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {
+            "manufacturer": "ABB"
+          },
+          "quantity": "10",
+          "unit": "шт.",
+          "search_queries": [
+            "Автоматический выключатель",
+            "Автоматический выключатель S203 C16",
+            "SOURCE-ARTICLE"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Автоматический выключатель",
+              "type_mark": "S203 C16",
+              "code": "SOURCE-ARTICLE",
+              "manufacturer": "ABB",
+              "unit": "шт.",
+              "quantity": "10"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    }
+  },
+  "search:manual-fixture:manual-fixture-1:525243d0f2c555f1260d95026bde884a29550752a5d0c706f5c436fe0242532a:20": {
+    "intent": {
+      "source_row_id": "manual-1",
+      "source_text": "Автоматический выключатель S203 C16 SOURCE-ARTICLE ABB шт.",
+      "product_class": "",
+      "normalized_name": "Автоматический выключатель",
+      "manufacturer": "ABB",
+      "brand": "ABB",
+      "model": "S203 C16",
+      "article": "SOURCE-ARTICLE",
+      "attributes": {},
+      "required_attributes": {},
+      "preferred_attributes": {
+        "manufacturer": "ABB"
+      },
+      "quantity": "10",
+      "unit": "шт.",
+      "search_queries": [
+        "Автоматический выключатель",
+        "Автоматический выключатель S203 C16",
+        "SOURCE-ARTICLE"
+      ],
+      "evidence": {
+        "source_fields": {
+          "name": "Автоматический выключатель",
+          "type_mark": "S203 C16",
+          "code": "SOURCE-ARTICLE",
+          "manufacturer": "ABB",
+          "unit": "шт.",
+          "quantity": "10"
+        },
+        "mode": "deterministic_fallback"
+      },
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": {
+      "offer_id": "exact",
+      "provider": "manual-fixture",
+      "source_item_id": "manual-catalog-1",
+      "title": "Автоматический выключатель S203 C16",
+      "article": "SOURCE-ARTICLE",
+      "manufacturer": "ABB",
+      "brand": "",
+      "price": "12.50",
+      "currency": "RUB",
+      "price_unit": "шт.",
+      "availability": true,
+      "availability_text": "В наличии",
+      "url": "",
+      "attributes": {},
+      "retrieved_at": "2026-10-05T13:25:20.675103Z",
+      "data_provenance": {
+        "source": "fixture"
+      },
+      "history_retrieval_classification": null
+    },
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "exact",
+        "provider": "manual-fixture",
+        "source_item_id": "manual-catalog-1",
+        "title": "Автоматический выключатель S203 C16",
+        "article": "SOURCE-ARTICLE",
+        "manufacturer": "ABB",
+        "brand": "",
+        "price": "12.50",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "",
+        "attributes": {},
+        "retrieved_at": "2026-10-05T13:25:20.675103Z",
+        "data_provenance": {
+          "source": "fixture"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "exact",
+          "provider": "manual-fixture",
+          "source_item_id": "manual-catalog-1",
+          "title": "Автоматический выключатель S203 C16",
+          "article": "SOURCE-ARTICLE",
+          "manufacturer": "ABB",
+          "brand": "",
+          "price": "12.50",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "",
+          "attributes": {},
+          "retrieved_at": "2026-10-05T13:25:20.675103Z",
+          "data_provenance": {
+            "source": "fixture"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "MATCH",
+        "rank": 1,
+        "matched_attributes": [
+          "article",
+          "manufacturer"
+        ],
+        "supporting_attributes": [
+          "model"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Совпало: article, manufacturer; Поддерживается по title: model",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "model"
+          ],
+          "model_evidence_source": "title",
+          "preferred_differences": []
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 4e-06,
+      "matching_s": 0.000132,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false
+  }
+}

@@ -1,0 +1,269 @@
+{
+  "__intents__": {
+    "intent:3ff992e63181fdbbca5e6de92dc5db4f540877b40e70eb214d1e2ca280627d0b": {
+      "intent": {
+        "source_row_id": "manual-1",
+        "source_text": "Насос циркуляционный MAGNA3 32-80 SOURCE-ARTICLE Grundfos",
+        "product_class": "насосное оборудование",
+        "normalized_name": "Насос циркуляционный",
+        "manufacturer": "Grundfos",
+        "brand": "Grundfos",
+        "model": "MAGNA3 32-80",
+        "article": "SOURCE-ARTICLE",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {
+          "manufacturer": "Grundfos"
+        },
+        "quantity": "2",
+        "unit": "",
+        "search_queries": [
+          "Насос циркуляционный",
+          "Насос циркуляционный MAGNA3 32-80",
+          "SOURCE-ARTICLE"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Насос циркуляционный",
+            "type_mark": "MAGNA3 32-80",
+            "code": "SOURCE-ARTICLE",
+            "manufacturer": "Grundfos",
+            "quantity": "2"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": []
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "manual-1",
+          "source_text": "Насос циркуляционный MAGNA3 32-80 SOURCE-ARTICLE Grundfos",
+          "product_class": "насосное оборудование",
+          "normalized_name": "Насос циркуляционный",
+          "manufacturer": "Grundfos",
+          "brand": "Grundfos",
+          "model": "MAGNA3 32-80",
+          "article": "SOURCE-ARTICLE",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {
+            "manufacturer": "Grundfos"
+          },
+          "quantity": "2",
+          "unit": "",
+          "search_queries": [
+            "Насос циркуляционный",
+            "Насос циркуляционный MAGNA3 32-80",
+            "SOURCE-ARTICLE"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Насос циркуляционный",
+              "type_mark": "MAGNA3 32-80",
+              "code": "SOURCE-ARTICLE",
+              "manufacturer": "Grundfos",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "manual-1",
+          "source_text": "Насос циркуляционный MAGNA3 32-80 SOURCE-ARTICLE Grundfos",
+          "product_class": "насосное оборудование",
+          "normalized_name": "Насос циркуляционный",
+          "manufacturer": "Grundfos",
+          "brand": "Grundfos",
+          "model": "MAGNA3 32-80",
+          "article": "SOURCE-ARTICLE",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {
+            "manufacturer": "Grundfos"
+          },
+          "quantity": "2",
+          "unit": "",
+          "search_queries": [
+            "Насос циркуляционный",
+            "Насос циркуляционный MAGNA3 32-80",
+            "SOURCE-ARTICLE"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Насос циркуляционный",
+              "type_mark": "MAGNA3 32-80",
+              "code": "SOURCE-ARTICLE",
+              "manufacturer": "Grundfos",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    }
+  },
+  "search:manual-fixture:manual-fixture-1:980198868fd4aba48307619f0cca84b40e0e609b95b168ad22e782889fde5e60:20": {
+    "intent": {
+      "source_row_id": "manual-1",
+      "source_text": "Насос циркуляционный MAGNA3 32-80 SOURCE-ARTICLE Grundfos",
+      "product_class": "насосное оборудование",
+      "normalized_name": "Насос циркуляционный",
+      "manufacturer": "Grundfos",
+      "brand": "Grundfos",
+      "model": "MAGNA3 32-80",
+      "article": "SOURCE-ARTICLE",
+      "attributes": {},
+      "required_attributes": {},
+      "preferred_attributes": {
+        "manufacturer": "Grundfos"
+      },
+      "quantity": "2",
+      "unit": "",
+      "search_queries": [
+        "Насос циркуляционный",
+        "Насос циркуляционный MAGNA3 32-80",
+        "SOURCE-ARTICLE"
+      ],
+      "evidence": {
+        "source_fields": {
+          "name": "Насос циркуляционный",
+          "type_mark": "MAGNA3 32-80",
+          "code": "SOURCE-ARTICLE",
+          "manufacturer": "Grundfos",
+          "quantity": "2"
+        },
+        "mode": "deterministic_fallback"
+      },
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": {
+      "offer_id": "no-unit",
+      "provider": "manual-fixture",
+      "source_item_id": "catalog-1",
+      "title": "Насос циркуляционный MAGNA3 32-80",
+      "article": "SOURCE-ARTICLE",
+      "manufacturer": "Grundfos",
+      "brand": "",
+      "price": "100.00",
+      "currency": "RUB",
+      "price_unit": "шт.",
+      "availability": true,
+      "availability_text": "В наличии",
+      "url": "",
+      "attributes": {},
+      "retrieved_at": "2026-10-05T13:32:52.384133Z",
+      "data_provenance": {
+        "source": "fixture"
+      },
+      "history_retrieval_classification": null
+    },
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "no-unit",
+        "provider": "manual-fixture",
+        "source_item_id": "catalog-1",
+        "title": "Насос циркуляционный MAGNA3 32-80",
+        "article": "SOURCE-ARTICLE",
+        "manufacturer": "Grundfos",
+        "brand": "",
+        "price": "100.00",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "",
+        "attributes": {},
+        "retrieved_at": "2026-10-05T13:32:52.384133Z",
+        "data_provenance": {
+          "source": "fixture"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "no-unit",
+          "provider": "manual-fixture",
+          "source_item_id": "catalog-1",
+          "title": "Насос циркуляционный MAGNA3 32-80",
+          "article": "SOURCE-ARTICLE",
+          "manufacturer": "Grundfos",
+          "brand": "",
+          "price": "100.00",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "",
+          "attributes": {},
+          "retrieved_at": "2026-10-05T13:32:52.384133Z",
+          "data_provenance": {
+            "source": "fixture"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "MATCH",
+        "rank": 1,
+        "matched_attributes": [
+          "article",
+          "manufacturer"
+        ],
+        "supporting_attributes": [
+          "model"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Совпало: article, manufacturer; Поддерживается по title: model",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "model"
+          ],
+          "model_evidence_source": "title",
+          "preferred_differences": []
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 5e-06,
+      "matching_s": 0.000134,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false
+  }
+}

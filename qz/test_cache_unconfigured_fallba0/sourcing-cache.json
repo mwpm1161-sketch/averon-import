@@ -1,0 +1,145 @@
+{
+  "__intents__": {
+    "intent:v2:494df8004198f5b5eb5f4b37ecae9e9a49eaf7f18df7659f4f7a1943401496a4": {
+      "intent": {
+        "source_row_id": "reviewed-58-1",
+        "source_text": "Конвектор NOBO NFK4N 07 Q=750 Вт",
+        "product_class": "",
+        "normalized_name": "Электрический конвектор влагозащищенный Q=750 Вт",
+        "manufacturer": "NOBO",
+        "brand": "NOBO",
+        "model": "NFK4N 07",
+        "article": "SRC-07",
+        "attributes": {
+          "power": 0.75
+        },
+        "required_attributes": {
+          "power": 0.75
+        },
+        "preferred_attributes": {
+          "manufacturer": "NOBO"
+        },
+        "quantity": "4",
+        "unit": "шт.",
+        "search_queries": [
+          "Электрический конвектор влагозащищенный Q=750 Вт",
+          "Электрический конвектор влагозащищенный Q=750 Вт NFK4N 07",
+          "SRC-07"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Электрический конвектор влагозащищенный Q=750 Вт",
+            "type_mark": "NFK4N 07",
+            "code": "SRC-07",
+            "manufacturer": "NOBO",
+            "unit": "шт.",
+            "quantity": "4"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": []
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "reviewed-58-1",
+          "source_text": "Конвектор NOBO NFK4N 07 Q=750 Вт",
+          "product_class": "",
+          "normalized_name": "Электрический конвектор влагозащищенный Q=750 Вт",
+          "manufacturer": "NOBO",
+          "brand": "NOBO",
+          "model": "NFK4N 07",
+          "article": "SRC-07",
+          "attributes": {
+            "power": 0.75
+          },
+          "required_attributes": {
+            "power": 0.75
+          },
+          "preferred_attributes": {
+            "manufacturer": "NOBO"
+          },
+          "quantity": "4",
+          "unit": "шт.",
+          "search_queries": [
+            "Электрический конвектор влагозащищенный Q=750 Вт",
+            "Электрический конвектор влагозащищенный Q=750 Вт NFK4N 07",
+            "SRC-07"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Электрический конвектор влагозащищенный Q=750 Вт",
+              "type_mark": "NFK4N 07",
+              "code": "SRC-07",
+              "manufacturer": "NOBO",
+              "unit": "шт.",
+              "quantity": "4"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "reviewed-58-1",
+          "source_text": "Конвектор NOBO NFK4N 07 Q=750 Вт",
+          "product_class": "",
+          "normalized_name": "Электрический конвектор влагозащищенный Q=750 Вт",
+          "manufacturer": "NOBO",
+          "brand": "NOBO",
+          "model": "NFK4N 07",
+          "article": "SRC-07",
+          "attributes": {
+            "power": 0.75
+          },
+          "required_attributes": {
+            "power": 0.75
+          },
+          "preferred_attributes": {
+            "manufacturer": "NOBO"
+          },
+          "quantity": "4",
+          "unit": "шт.",
+          "search_queries": [
+            "Электрический конвектор влагозащищенный Q=750 Вт",
+            "Электрический конвектор влагозащищенный Q=750 Вт NFK4N 07",
+            "SRC-07"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Электрический конвектор влагозащищенный Q=750 Вт",
+              "type_mark": "NFK4N 07",
+              "code": "SRC-07",
+              "manufacturer": "NOBO",
+              "unit": "шт.",
+              "quantity": "4"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,186 @@
+{
+  "format": "averon-qwen-vision-controlled-transcription-v1",
+  "source_sha256": "5d6e8b9dd71ac388b42357248cca32d02a95b959012895deac4fd35a7d7143b2",
+  "page": 2,
+  "extraction": {
+    "source_document_id": "pdf-sha256:5d6e8b9dd71ac388b42357248cca32d02a95b959012895deac4fd35a7d7143b2",
+    "page_number": 2,
+    "extraction_fingerprint": "24bdbe3e010a7cd4b425f91e5e1841339f9751f0b606cf2d74a9241c6b4cf561",
+    "status": "extracted",
+    "tables": [
+      {
+        "id": "doc:pdf-sha256:5d6e8b9dd71ac388b42357248cca32d02a95b959012895deac4fd35a7d7143b2:page:2:rev:24bdbe3e010a7cd4:table:0",
+        "source_document_id": "pdf-sha256:5d6e8b9dd71ac388b42357248cca32d02a95b959012895deac4fd35a7d7143b2",
+        "page_number": 2,
+        "index": 0,
+        "columns": [
+          {
+            "id": "doc:pdf-sha256:5d6e8b9dd71ac388b42357248cca32d02a95b959012895deac4fd35a7d7143b2:page:2:rev:24bdbe3e010a7cd4:table:0:column:0",
+            "source_document_id": "pdf-sha256:5d6e8b9dd71ac388b42357248cca32d02a95b959012895deac4fd35a7d7143b2",
+            "page_number": 2,
+            "table_id": "doc:pdf-sha256:5d6e8b9dd71ac388b42357248cca32d02a95b959012895deac4fd35a7d7143b2:page:2:rev:24bdbe3e010a7cd4:table:0",
+            "index": 0,
+            "raw_header": "Description",
+            "canonical_field_candidate": null,
+            "raw_model_payload": {
+              "raw_header": "Description"
+            }
+          }
+        ],
+        "rows": [
+          {
+            "id": "doc:pdf-sha256:5d6e8b9dd71ac388b42357248cca32d02a95b959012895deac4fd35a7d7143b2:page:2:rev:24bdbe3e010a7cd4:table:0:row:0",
+            "source_document_id": "pdf-sha256:5d6e8b9dd71ac388b42357248cca32d02a95b959012895deac4fd35a7d7143b2",
+            "page_number": 2,
+            "table_id": "doc:pdf-sha256:5d6e8b9dd71ac388b42357248cca32d02a95b959012895deac4fd35a7d7143b2:page:2:rev:24bdbe3e010a7cd4:table:0",
+            "index": 0,
+            "model_kind": "item",
+            "server_role_candidate": null,
+            "role_verified": false,
+            "raw_cells": [
+              {
+                "id": "doc:pdf-sha256:5d6e8b9dd71ac388b42357248cca32d02a95b959012895deac4fd35a7d7143b2:page:2:rev:24bdbe3e010a7cd4:table:0:row:0:cell:0",
+                "source_document_id": "pdf-sha256:5d6e8b9dd71ac388b42357248cca32d02a95b959012895deac4fd35a7d7143b2",
+                "page_number": 2,
+                "table_id": "doc:pdf-sha256:5d6e8b9dd71ac388b42357248cca32d02a95b959012895deac4fd35a7d7143b2:page:2:rev:24bdbe3e010a7cd4:table:0",
+                "row_id": "doc:pdf-sha256:5d6e8b9dd71ac388b42357248cca32d02a95b959012895deac4fd35a7d7143b2:page:2:rev:24bdbe3e010a7cd4:table:0:row:0",
+                "column_index": 0,
+                "raw_value": "synthetic test description",
+                "alternatives": [],
+                "unreadable": false,
+                "struck_through": false,
+                "handwritten": false,
+                "handwritten_replacements": [],
+                "row_span": 1,
+                "column_span": 1,
+                "bbox_candidate": null,
+                "raw_model_payload": {
+                  "column_index": 0,
+                  "column_span": 1,
+                  "row_span": 1,
+                  "raw_text": "synthetic test description",
+                  "alternatives": [],
+                  "handwritten_replacements": [],
+                  "unreadable": false,
+                  "struck_through": false,
+                  "handwritten": false,
+                  "bbox_candidate": null
+                }
+              }
+            ],
+            "canonical_value_proposals": [],
+            "struck_through": false,
+            "handwritten": false,
+            "handwritten_replacements": [],
+            "continuation_of": null,
+            "continues_previous_page": false,
+            "bbox_candidate": null,
+            "raw_model_payload": {
+              "kind": "item",
+              "logical_row_index": null,
+              "continuation_of": null,
+              "continues_previous_page": false,
+              "struck_through": false,
+              "handwritten": false,
+              "handwritten_replacements": [],
+              "bbox_candidate": null,
+              "cells": [
+                {
+                  "column_index": 0,
+                  "column_span": 1,
+                  "row_span": 1,
+                  "raw_text": "synthetic test description",
+                  "alternatives": [],
+                  "handwritten_replacements": [],
+                  "unreadable": false,
+                  "struck_through": false,
+                  "handwritten": false,
+                  "bbox_candidate": null
+                }
+              ]
+            }
+          }
+        ],
+        "continues_previous_page": false,
+        "bbox_candidate": null,
+        "raw_model_payload": {
+          "headers": [
+            "Description"
+          ],
+          "rows": [
+            {
+              "kind": "item",
+              "logical_row_index": null,
+              "continuation_of": null,
+              "continues_previous_page": false,
+              "struck_through": false,
+              "handwritten": false,
+              "handwritten_replacements": [],
+              "bbox_candidate": null,
+              "cells": [
+                {
+                  "column_index": 0,
+                  "column_span": 1,
+                  "row_span": 1,
+                  "raw_text": "synthetic test description",
+                  "alternatives": [],
+                  "handwritten_replacements": [],
+                  "unreadable": false,
+                  "struck_through": false,
+                  "handwritten": false,
+                  "bbox_candidate": null
+                }
+              ]
+            }
+          ],
+          "continues_previous_page": false,
+          "bbox_candidate": null
+        }
+      }
+    ],
+    "unreadable_fragments": [],
+    "page_handwriting": [],
+    "error_code": null,
+    "issues": [],
+    "raw_model_payload": {
+      "page": 2,
+      "tables": [
+        {
+          "headers": [
+            "Description"
+          ],
+          "rows": [
+            {
+              "kind": "item",
+              "logical_row_index": null,
+              "continuation_of": null,
+              "continues_previous_page": false,
+              "struck_through": false,
+              "handwritten": false,
+              "handwritten_replacements": [],
+              "bbox_candidate": null,
+              "cells": [
+                {
+                  "column_index": 0,
+                  "column_span": 1,
+                  "row_span": 1,
+                  "raw_text": "synthetic test description",
+                  "alternatives": [],
+                  "handwritten_replacements": [],
+                  "unreadable": false,
+                  "struck_through": false,
+                  "handwritten": false,
+                  "bbox_candidate": null
+                }
+              ]
+            }
+          ],
+          "continues_previous_page": false,
+          "bbox_candidate": null
+        }
+      ],
+      "unreadable_fragments": [],
+      "handwritten_replacements": []
+    }
+  }
+}

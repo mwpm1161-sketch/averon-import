@@ -1,0 +1,135 @@
+{
+  "document_fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "revision": 11,
+  "review_ledger_revision": 0,
+  "rows": [
+    {
+      "id": "pilot-parent",
+      "page": 25,
+      "row_type": "item",
+      "status": "review",
+      "name": "Родитель",
+      "unit": "",
+      "quantity": "1",
+      "mass": "",
+      "physical_row_refs": [
+        {
+          "table": {
+            "page_number": 25,
+            "table_index": 0
+          },
+          "row_index": 16
+        }
+      ],
+      "ocr_metadata": {
+        "provider": "yandex_vision",
+        "physical_row_refs": []
+      },
+      "value_candidates": {},
+      "review_reasons": [
+        "critical_value_missing"
+      ],
+      "critical_blockers": [
+        "critical_value_missing"
+      ]
+    },
+    {
+      "id": "pilot-child",
+      "page": 25,
+      "row_type": "semantic_review",
+      "status": "review",
+      "name": "",
+      "unit": "",
+      "quantity": "",
+      "mass": "",
+      "physical_row_refs": [
+        {
+          "table": {
+            "page_number": 25,
+            "table_index": 0
+          },
+          "row_index": 17
+        }
+      ],
+      "ocr_metadata": {
+        "provider": "yandex_vision",
+        "physical_row_refs": []
+      },
+      "value_candidates": {
+        "name": {
+          "value_candidate": "Продолжение"
+        }
+      },
+      "review_reasons": [
+        "critical_value_missing"
+      ],
+      "critical_blockers": [
+        "critical_value_missing"
+      ],
+      "semantic_review_preview": "Продолжение",
+      "continuation_evidence": {
+        "candidate_parent_physical_refs": [
+          {
+            "table": {
+              "page_number": 25,
+              "table_index": 0
+            },
+            "row_index": 16
+          }
+        ],
+        "candidate_value": "Продолжение"
+      }
+    }
+  ],
+  "page_statuses": {
+    "25": {
+      "page": 25,
+      "layout_status": "AMBIGUOUS",
+      "schema_status": "UNKNOWN",
+      "output_status": "REVIEW_REQUIRED",
+      "page_disposition": "SPEC_OUTPUT",
+      "blockers": [
+        "schema_unknown",
+        "structural_layout_ambiguous",
+        "critical_value_missing",
+        "physical_row_semantics_unresolved"
+      ],
+      "diagnostics": {
+        "selected_mode": "geometry_first",
+        "fallback_reason": "",
+        "row_count": 2,
+        "page_disposition": {
+          "disposition": "SPEC_OUTPUT"
+        },
+        "geometry_trusted": false,
+        "semantic_review_item_count": 1,
+        "semantic_review_evidence_row_count": 1,
+        "semantic_output_critical_unresolved_count": 1,
+        "unresolved_physical_row_count": 1,
+        "logical_item_count": 1,
+        "semantic_relation_conflict_count": 0,
+        "semantic_critical_value_missing_count": 3,
+        "semantic_numeric_suspect_count": 0,
+        "semantic_secondary_conflict_count": 0,
+        "human_review_applied": false
+      }
+    }
+  },
+  "errors": [],
+  "summary": {
+    "total_rows": 2,
+    "status_counts": {
+      "review": 2
+    },
+    "type_counts": {
+      "item": 1,
+      "semantic_review": 1
+    },
+    "page_errors": 0,
+    "unresolved_critical": 3,
+    "critical_rows": 2,
+    "review_rows": 2,
+    "ready_rows": 0
+  },
+  "review_projection_version": 1
+}

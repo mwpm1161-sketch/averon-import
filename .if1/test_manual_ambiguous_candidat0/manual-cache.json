@@ -1,0 +1,296 @@
+{
+  "__intents__": {
+    "intent:v2:62206f3af606682b9cf972fc76b29f5f809b07b951072f6ed76bf4e4b047f528": {
+      "intent": {
+        "source_row_id": "ambiguous",
+        "source_text": "Насос MAGNA3 32-80 шт.",
+        "product_class": "насосное оборудование",
+        "normalized_name": "Насос",
+        "manufacturer": "",
+        "brand": "",
+        "model": "MAGNA3 32-80",
+        "article": "",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {},
+        "quantity": "2",
+        "unit": "шт.",
+        "search_queries": [
+          "Насос",
+          "Насос MAGNA3 32-80"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Насос",
+            "type_mark": "MAGNA3 32-80",
+            "unit": "шт.",
+            "quantity": "2"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": []
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "ambiguous",
+          "source_text": "Насос MAGNA3 32-80 шт.",
+          "product_class": "насосное оборудование",
+          "normalized_name": "Насос",
+          "manufacturer": "",
+          "brand": "",
+          "model": "MAGNA3 32-80",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [
+            "Насос",
+            "Насос MAGNA3 32-80"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Насос",
+              "type_mark": "MAGNA3 32-80",
+              "unit": "шт.",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "ambiguous",
+          "source_text": "Насос MAGNA3 32-80 шт.",
+          "product_class": "насосное оборудование",
+          "normalized_name": "Насос",
+          "manufacturer": "",
+          "brand": "",
+          "model": "MAGNA3 32-80",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [
+            "Насос",
+            "Насос MAGNA3 32-80"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Насос",
+              "type_mark": "MAGNA3 32-80",
+              "unit": "шт.",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    }
+  },
+  "search:v2:manual-fixture:manual-fixture-1:445d6432e6a72571156f488054d9f159509f09419bb51718f570cf3be55e5d9b:20": {
+    "intent": {
+      "source_row_id": "ambiguous",
+      "source_text": "Насос MAGNA3 32-80 шт.",
+      "product_class": "насосное оборудование",
+      "normalized_name": "Насос",
+      "manufacturer": "",
+      "brand": "",
+      "model": "MAGNA3 32-80",
+      "article": "",
+      "attributes": {},
+      "required_attributes": {},
+      "preferred_attributes": {},
+      "quantity": "2",
+      "unit": "шт.",
+      "search_queries": [
+        "Насос",
+        "Насос MAGNA3 32-80"
+      ],
+      "evidence": {
+        "source_fields": {
+          "name": "Насос",
+          "type_mark": "MAGNA3 32-80",
+          "unit": "шт.",
+          "quantity": "2"
+        },
+        "mode": "deterministic_fallback"
+      },
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": null,
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "ambiguous-a",
+        "provider": "manual-fixture",
+        "source_item_id": "a",
+        "title": "Насос MAGNA3 32-80",
+        "article": "",
+        "manufacturer": "",
+        "brand": "",
+        "price": "100.00",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "",
+        "attributes": {},
+        "retrieved_at": "2026-11-12T09:21:50.085347Z",
+        "data_provenance": {
+          "source": "fixture"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "ambiguous-b",
+        "provider": "manual-fixture",
+        "source_item_id": "b",
+        "title": "Насос MAGNA3 32-80",
+        "article": "",
+        "manufacturer": "",
+        "brand": "",
+        "price": "100.00",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "",
+        "attributes": {},
+        "retrieved_at": "2026-11-12T09:21:50.085347Z",
+        "data_provenance": {
+          "source": "fixture"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "ambiguous-a",
+          "provider": "manual-fixture",
+          "source_item_id": "a",
+          "title": "Насос MAGNA3 32-80",
+          "article": "",
+          "manufacturer": "",
+          "brand": "",
+          "price": "100.00",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "",
+          "attributes": {},
+          "retrieved_at": "2026-11-12T09:21:50.085347Z",
+          "data_provenance": {
+            "source": "fixture"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "LIKELY_MATCH",
+        "rank": 1,
+        "matched_attributes": [],
+        "supporting_attributes": [
+          "model"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Поддерживается по title: model",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "model"
+          ],
+          "model_evidence_source": "title",
+          "preferred_differences": []
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "ambiguous-b",
+          "provider": "manual-fixture",
+          "source_item_id": "b",
+          "title": "Насос MAGNA3 32-80",
+          "article": "",
+          "manufacturer": "",
+          "brand": "",
+          "price": "100.00",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "",
+          "attributes": {},
+          "retrieved_at": "2026-11-12T09:21:50.085347Z",
+          "data_provenance": {
+            "source": "fixture"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "LIKELY_MATCH",
+        "rank": 2,
+        "matched_attributes": [],
+        "supporting_attributes": [
+          "model"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Поддерживается по title: model",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "model"
+          ],
+          "model_evidence_source": "title",
+          "preferred_differences": []
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 3e-06,
+      "matching_s": 0.000211,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false,
+    "provider_outcomes": [],
+    "commercial_evidence": [],
+    "commercial_selection_state": null,
+    "commercial_selection_reasons": []
+  }
+}

@@ -1,0 +1,166 @@
+{
+  "__intents__": {
+    "intent:3583941b5d5fa2061cbf6658fd9c44710939c2004a19c76c428247567bb810f0": {
+      "intent": {
+        "source_row_id": "q15",
+        "source_text": "Клапан Ду50 шт.",
+        "product_class": "арматура",
+        "normalized_name": "Клапан",
+        "manufacturer": "",
+        "brand": "",
+        "model": "",
+        "article": "",
+        "attributes": {
+          "diameter": 50
+        },
+        "required_attributes": {
+          "diameter": 50
+        },
+        "preferred_attributes": {},
+        "quantity": "2",
+        "unit": "шт.",
+        "search_queries": [
+          "Клапан Ду50"
+        ],
+        "evidence": {
+          "fallback_source": {
+            "source_fields": {
+              "name": "Клапан Ду50",
+              "unit": "шт.",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "source_owned_fields": {
+            "source_row_id": "q15",
+            "source_text": "Клапан Ду50 шт.",
+            "quantity": "2",
+            "unit": "шт."
+          },
+          "attribute_origins": {
+            "diameter": "source_deterministic"
+          },
+          "mode": "ai_safety_merge"
+        },
+        "uncertainties": []
+      },
+      "warnings": [],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "q15",
+          "source_text": "Клапан Ду50 шт.",
+          "product_class": "арматура",
+          "normalized_name": "Клапан Ду50",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {
+            "diameter": 50
+          },
+          "required_attributes": {
+            "diameter": 50
+          },
+          "preferred_attributes": {},
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [
+            "Клапан Ду50",
+            "Клапан Ду50"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан Ду50",
+              "unit": "шт.",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": {
+          "source_row_id": "q15",
+          "source_text": "Клапан Ду50 шт.",
+          "product_class": "",
+          "normalized_name": "Клапан",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {
+            "diameter": 50
+          },
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [],
+          "evidence": {},
+          "uncertainties": []
+        },
+        "resolved_intent": {
+          "source_row_id": "q15",
+          "source_text": "Клапан Ду50 шт.",
+          "product_class": "арматура",
+          "normalized_name": "Клапан",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {
+            "diameter": 50
+          },
+          "required_attributes": {
+            "diameter": 50
+          },
+          "preferred_attributes": {},
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [
+            "Клапан Ду50"
+          ],
+          "evidence": {
+            "fallback_source": {
+              "source_fields": {
+                "name": "Клапан Ду50",
+                "unit": "шт.",
+                "quantity": "2"
+              },
+              "mode": "deterministic_fallback"
+            },
+            "source_owned_fields": {
+              "source_row_id": "q15",
+              "source_text": "Клапан Ду50 шт.",
+              "quantity": "2",
+              "unit": "шт."
+            },
+            "attribute_origins": {
+              "diameter": "source_deterministic"
+            },
+            "mode": "ai_safety_merge"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [
+          {
+            "field": "normalized_name",
+            "source_value": "Клапан Ду50",
+            "proposed_value": "Клапан",
+            "resolution": "ACCEPTED_GROUNDED",
+            "reason": "source_span_confirmed",
+            "grounded": true
+          }
+        ],
+        "warnings": [],
+        "notices": [],
+        "mode": "qwen",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": 0.261
+        }
+      }
+    }
+  }
+}

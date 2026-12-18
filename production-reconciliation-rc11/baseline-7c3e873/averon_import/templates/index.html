@@ -1,0 +1,716 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ app_name }}</title>
+  <link rel="stylesheet" href="/static/styles.css?v={{ asset_revisions.styles }}">
+</head>
+<body>
+  <div id="toast-root" class="toast-root"></div>
+  <div class="restore-document-status" id="restore-document-status" role="status" aria-live="polite" hidden>
+    <span class="restore-document-spinner" aria-hidden="true"></span>
+    <span>Открытие предыдущего документа</span>
+    <button class="button ghost" id="cancel-document-restore" type="button" aria-label="Отменить восстановление">×</button>
+  </div>
+  <main id="auth-check-screen" class="auth-screen" aria-live="polite">
+    <section class="auth-card"><span class="eyebrow">Averon Import</span><h1>Проверка доступа</h1><p>Подключаемся к сервису авторизации…</p></section>
+  </main>
+  <main id="auth-login-screen" class="auth-screen" hidden>
+    <form class="auth-card" id="auth-login-form" autocomplete="on">
+      <span class="eyebrow">Averon Import</span><h1>Вход в систему</h1><p>Введите учётные данные для продолжения работы.</p>
+      <label class="field-label" for="auth-login-username">Логин</label>
+      <input class="input" id="auth-login-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="128">
+      <label class="field-label" for="auth-login-password">Пароль</label>
+      <input class="input" id="auth-login-password" name="password" type="password" autocomplete="current-password" required maxlength="128">
+      <p class="auth-error" id="auth-login-error" role="status" hidden></p>
+      <button class="button primary auth-submit" id="auth-login-submit" type="submit">Войти</button>
+    </form>
+  </main>
+  <main id="auth-unavailable-screen" class="auth-screen" hidden>
+    <section class="auth-card" role="status"><span class="eyebrow">Averon Import</span><h1>Сервис недоступен</h1><p>Сервис авторизации временно недоступен. Попробуйте позже.</p></section>
+  </main>
+  <div class="app-shell" id="app-shell" hidden>
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"><span>A</span></div>
+        <div><strong>Averon</strong><small>Import</small></div>
+      </div>
+      <nav class="steps" aria-label="Этапы работы">
+        <button class="step active" data-step="upload"><span>1</span><div><b>Документ</b><small>Загрузка PDF</small></div></button>
+        <button class="step" data-step="pages"><span>2</span><div><b>Страницы</b><small>Выбор таблиц</small></div></button>
+        <button class="step" data-step="recognition"><span>3</span><div><b>Распознавание</b><small>Yandex Vision OCR</small></div></button>
+        <button class="step" data-step="review"><span>4</span><div><b>Проверка</b><small>Редактирование</small></div></button>
+        <button class="step" data-step="export"><span>5</span><div><b>Экспорт</b><small>Excel и копирование</small></div></button>
+      </nav>
+      <div class="sidebar-card">
+        <span class="status-dot" id="ocr-dot"></span>
+        <div><b id="ocr-title">Проверка Yandex Vision…</b><small id="ocr-text">Облачный OCR</small></div>
+      </div>
+      <div class="sidebar-utility">
+        <button class="logout-utility-button" id="logout-button" type="button" hidden title="Выйти" aria-label="Выйти">
+          <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M8 3.5H4.75A1.75 1.75 0 0 0 3 5.25v9.5c0 .97.78 1.75 1.75 1.75H8m4-3.25L16 10l-4-3.25M7 10h9" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"/></svg>
+        </button>
+      </div>
+      <div class="sidebar-footer">
+        <span>Версия {{ version }}</span>
+        <span>{{ developer }}</span>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">Импорт спецификации</h1>
+          <p id="page-subtitle">Перенос таблиц из PDF в редактируемый Excel</p>
+        </div>
+        <div class="top-actions">
+          <button class="button ghost" id="new-document-button" hidden>Новый документ</button>
+          <button class="button secondary" id="ai-first-open-saved" type="button" hidden>Открыть AI-first проверку</button>
+          <button class="button ghost" id="settings-button" hidden>Настройки</button>
+          <button class="button ghost" id="admin-reports-button" hidden>Обращения</button>
+          <button class="button ghost" id="users-button" type="button" hidden>Пользователи</button>
+          <button class="button support-action" id="contextual-support-report-button" type="button" hidden>
+            <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 2.75a7.25 7.25 0 0 0-6.15 11.09L3 17l3.34-.83A7.25 7.25 0 1 0 10 2.75Zm0 3.05c1.23 0 2.13.76 2.13 1.88 0 .8-.4 1.24-1.18 1.76-.7.47-.95.82-.95 1.56v.3M10 14.1h.01" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/></svg>
+            <span>Оставить обращение</span>
+          </button>
+          <button class="button ghost" id="help-button">Справка</button>
+        </div>
+      </header>
+
+      <section id="upload-view" class="view visible">
+        <div class="hero-grid">
+          <div class="hero-copy">
+            <span class="eyebrow">Облачное распознавание · Yandex Vision OCR</span>
+            <h2>Спецификация из PDF — в готовую таблицу</h2>
+            <p>Исходный PDF хранится локально. Для распознавания выбранных страниц используется Yandex Vision OCR, а результат остаётся в редактируемой таблице до экспорта в Excel.</p>
+            <div class="feature-list">
+              <div><span>01</span><p><b>Ручной контроль</b><small>Страницы, область таблицы, строки и столбцы</small></p></div>
+              <div><span>02</span><p><b>Инженерная проверка</b><small>PDF и редактируемая таблица рядом</small></p></div>
+              <div><span>03</span><p><b>Гибкий результат</b><small>Проверка строк, ручные правки и экспорт XLSX</small></p></div>
+            </div>
+          </div>
+          <label class="upload-card" id="drop-zone">
+            <input type="file" id="pdf-file" accept="application/pdf,.pdf" hidden>
+            <div class="upload-icon">PDF</div>
+            <h3>Перетащите спецификацию сюда</h3>
+            <p>или выберите PDF-файл на компьютере</p>
+            <span class="button primary">Выбрать PDF</span>
+            <small>До 250 МБ · исходный PDF хранится локально</small>
+          </label>
+        </div>
+        <section class="manual-entry-prompt" aria-labelledby="manual-entry-title">
+          <div>
+            <span class="eyebrow">Альтернативный источник</span>
+            <h3 id="manual-entry-title">Тендер без спецификации</h3>
+            <p>Введите или вставьте список позиций, если отдельной PDF-спецификации нет.</p>
+          </div>
+          <div class="manual-entry-actions">
+            <button class="button secondary" type="button" id="open-manual-entry">Ввести позиции вручную</button>
+            <button class="button primary" type="button" id="open-tender-xlsx">Загрузить Excel</button>
+            <button class="button ghost" type="button" id="download-tender-template">Скачать шаблон Excel</button>
+          </div>
+          <input type="file" id="tender-xlsx-file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+        </section>
+        <section class="panel recent-documents" id="recent-documents-panel" hidden>
+          <div class="panel-heading">
+            <div><h3>Недавние документы</h3><p>Откройте сохранённый workspace без повторного распознавания.</p></div>
+            <button class="button ghost" type="button" id="refresh-recent-documents">Обновить</button>
+          </div>
+          <div id="recent-documents-list" class="recent-documents-list"></div>
+        </section>
+        <section class="panel recent-tenders" id="recent-tenders-panel" hidden>
+          <div class="panel-heading">
+            <div><h3>Недавние тендеры</h3><p id="recent-tenders-count">Активные тендеры: 0 из —</p></div>
+            <button class="button ghost" type="button" id="refresh-recent-tenders">Обновить</button>
+          </div>
+          <div id="recent-tenders-list" class="recent-tenders-list"></div>
+        </section>
+      </section>
+
+      <section id="excel-tender-view" class="view excel-tender-view">
+        <div class="document-strip">
+          <div class="file-icon tender-file-icon">XLSX</div>
+          <div class="document-info"><b id="tender-document-name">Тендер из Excel</b><small id="tender-document-meta">Исходная книга хранится в рабочем пространстве Averon Import.</small></div>
+          <div class="spacer"></div>
+          <button class="button ghost" type="button" id="tender-back-to-start">К старту</button>
+        </div>
+        <div class="panel tender-panel">
+          <div id="tender-preview-pane">
+            <div class="panel-heading"><div><h3>Загрузка ведомости</h3><p id="tender-preview-status" role="status" aria-live="polite">Выберите файл .xlsx или скачайте шаблон Averon.</p></div></div>
+            <div id="tender-preview-summary"></div>
+            <div id="tender-mapping-controls" hidden></div>
+            <div class="tender-preview-actions">
+              <button class="button secondary" type="button" id="tender-map-submit" hidden>Проверить сопоставление</button>
+              <button class="button primary" type="button" id="tender-confirm-import" hidden>Импортировать позиции</button>
+              <button class="button ghost" type="button" id="tender-retry-upload">Выбрать файл</button>
+            </div>
+          </div>
+          <div id="tender-workspace-pane" hidden>
+            <div class="panel-heading tender-workspace-heading"><div><h3>Позиции из Excel</h3><p id="tender-workspace-summary"></p></div><button class="button text" type="button" id="tender-delete-workspace">Удалить тендер</button></div>
+            <div class="tender-sourcing-toolbar"><button class="button primary" type="button" id="tender-sourcing-button">Подобрать предложения</button><p class="hint" id="tender-last-run" role="status">Последние запуски ещё не загружены.</p><button class="button text" type="button" id="tender-open-latest-run" hidden>Открыть последний подбор</button><label class="field-label" for="tender-run-history">Сохранённые запуски</label><select class="input" id="tender-run-history" aria-label="Сохранённые запуски тендера"></select><button class="button text" type="button" id="tender-open-selected-run" disabled>Открыть запуск</button></div>
+            <div class="tender-price-export">
+              <div class="tender-price-export-controls">
+                <label class="field-label" for="tender-export-run">Завершённый запуск</label>
+                <select class="input" id="tender-export-run" aria-label="Запуск для выгрузки цен"></select>
+                <button class="button secondary" type="button" id="tender-export-button">Скачать Excel с ценами</button>
+                <div class="tender-export-failure" id="tender-export-failure" role="alert" aria-live="assertive" hidden>
+                  <div><strong>Не удалось создать Excel</strong><p id="tender-export-failure-message"></p></div>
+                  <button class="button secondary" type="button" id="tender-export-retry">Повторить экспорт</button>
+                </div>
+                <label class="field-label" for="tender-export-artifact">Готовый экспорт</label>
+                <select class="input" id="tender-export-artifact" aria-label="Ранее подготовленный экспорт"></select>
+                <button class="button ghost" type="button" id="tender-export-download" disabled>Скачать готовый файл</button>
+              </div>
+              <p class="hint" id="tender-export-status" role="status" aria-live="polite">Выберите завершённый запуск.</p>
+              <p class="hint" id="tender-export-v2-note" role="status" hidden>В экспорт попадут только безопасно подтверждённые цены. Варианты без подтверждённых коммерческих данных останутся без цены.</p>
+              <p class="hint">Исторические цены 1С включаются только после отдельного подтверждения и отражают прошлые покупки, а не текущую доступность.</p>
+            </div>
+            <label class="field-label" for="tender-row-search">Поиск позиций</label>
+            <input class="input tender-row-search" id="tender-row-search" type="search" placeholder="Наименование, код ресурса, артикул">
+            <div class="tender-table-wrap"><table class="tender-table"><thead><tr><th><input type="checkbox" id="tender-select-all" aria-label="Выбрать все показанные позиции"></th><th>Строка Excel</th><th>Код ресурса</th><th>Наименование</th><th>Ед. изм.</th><th>Кол-во</th><th>Артикул</th><th>Производитель / модель</th><th>Проверка</th></tr></thead><tbody id="tender-rows"></tbody></table></div>
+            <p class="hint" id="tender-row-count"></p>
+          </div>
+        </div>
+      </section>
+
+      <section id="manual-view" class="view manual-view">
+        <div class="document-strip">
+          <div class="file-icon manual-file-icon">TXT</div>
+          <div class="document-info"><b>Тендер без спецификации</b><small>Ручной ввод позиций · данные сохраняются только в текущей вкладке</small></div>
+          <div class="spacer"></div>
+          <button class="button ghost" type="button" id="manual-back-to-start">К старту</button>
+        </div>
+
+        <div class="manual-workspace panel">
+          <div class="panel-heading manual-heading">
+            <div><h3>Позиции тендера</h3><p>Заполните хотя бы наименование, модель/тип или артикул/код.</p></div>
+            <span class="badge" id="manual-selected-count">Выбрано: 0</span>
+          </div>
+          <div class="manual-toolbar">
+            <div class="manual-toolbar-actions">
+              <button class="button secondary" type="button" id="manual-add-row">+ Добавить строку</button>
+              <button class="button ghost" type="button" id="manual-paste-list">Вставить список</button>
+              <button class="button text" type="button" id="manual-clear-draft">Очистить</button>
+            </div>
+            <div class="spacer"></div>
+            <button class="button primary" type="button" id="manual-project-sourcing-button">Подобрать предложения</button>
+          </div>
+          <p class="manual-trust-note">Количество с единицей участвует в итоговой стоимости. Если единица не указана, позиция останется доступной для подбора, но её сумма не будет подтверждена.</p>
+          <div class="manual-table-wrap">
+            <table class="manual-table" id="manual-table">
+              <thead>
+                <tr>
+                  <th class="manual-selector"><input type="checkbox" id="manual-select-all" title="Выбрать все позиции"></th>
+                  <th class="manual-number">№</th>
+                  <th>Наименование / описание</th>
+                  <th>Модель / тип</th>
+                  <th>Производитель</th>
+                  <th>Артикул / код</th>
+                  <th>Кол-во</th>
+                  <th>Ед. изм.</th>
+                  <th>Действия</th>
+                </tr>
+              </thead>
+              <tbody id="manual-body"></tbody>
+            </table>
+            <div class="manual-empty" id="manual-empty" hidden>Пока нет строк. Добавьте строку или вставьте список позиций.</div>
+          </div>
+        </div>
+      </section>
+
+      <section id="pages-view" class="view">
+        <div class="document-strip">
+          <div class="file-icon">PDF</div>
+          <div class="document-info"><b id="document-name">Документ</b><small id="document-meta"></small></div>
+          <div class="spacer"></div>
+          <button class="button ghost" id="suggest-pages">Найти спецификацию</button>
+          <button class="button ghost" id="select-all-pages">Выбрать все</button>
+          <button class="button ghost" id="clear-pages">Снять выбор</button>
+        </div>
+
+        <div class="pages-layout">
+          <div class="panel page-controls">
+            <div class="panel-heading"><div><h3>Страницы для распознавания</h3><p>Укажите диапазон или отметьте миниатюры</p></div><span class="badge" id="selected-pages-badge">0 выбрано</span></div>
+            <label class="field-label" for="page-range">Диапазон страниц</label>
+            <div class="inline-field">
+              <input class="input" id="page-range" placeholder="Например: 18-25, 31, 40-42">
+              <button class="button secondary" id="apply-range">Применить</button>
+            </div>
+            <p class="hint">Номера указываются так же, как в PDF. Можно выбрать несколько диапазонов через запятую.</p>
+            <div class="divider"></div>
+            <div class="cloud-ocr-card">
+              <div><b>Облачное распознавание</b><p>Текущий профиль: Yandex Vision OCR · модель таблиц · выбранные страницы отправляются в Yandex Cloud.</p></div>
+              <p class="mode-status" id="yandex-ocr-status">Проверяем подключение…</p>
+              <div class="cloud-ocr-settings"><span>Языки: <b id="yandex-language-codes">ru, en</b></span><span>AI: <b>выключен</b></span></div>
+            </div>
+            <div class="ai-disabled-note"><b>AI-проверка будет доступна после настройки модели</b><span>Сейчас выполняются только Yandex Vision OCR и инженерные правила Averon Import.</span></div>
+            <section class="ai-first-local-controls" id="ai-first-local-controls" hidden aria-labelledby="ai-first-mode-title">
+              <div class="divider"></div>
+              <label class="field-label" id="ai-first-mode-title" for="ai-first-mode">Экспериментальное распознавание</label>
+              <select class="select" id="ai-first-mode">
+                <option value="standard">Стандартный Averon OCR</option>
+                <option value="fake" hidden>AI-first · синтетический тест</option>
+                <option value="qwen" hidden>AI-first · Qwen Vision</option>
+              </select>
+              <p class="hint" id="ai-first-mode-note">Обычный OCR продолжит работать без изменений.</p>
+              <label class="field-label" for="ai-first-context">Опишите нюансы работы <span class="optional-label">Необязательно</span></label>
+              <textarea class="input ai-first-context" id="ai-first-context" maxlength="1000" rows="3" placeholder="Например: в документе есть зачёркнутые количества и рукописные исправления. Обратите на них особое внимание."></textarea>
+              <div class="ai-first-context-meta"><span>Подсказка рассматривается как недоверенный контекст и не заменяет исходные значения.</span><span id="ai-first-context-count">0 / 1000</span></div>
+              <label class="ai-first-live-confirm" id="ai-first-live-confirm-wrap" hidden>
+                <input type="checkbox" id="ai-first-live-confirm">
+                <span>Подтверждаю отправку выбранных страниц в Yandex AI Studio. Запросы могут тарифицироваться; автоматических повторов нет.</span>
+              </label>
+              <p class="ai-first-demo-warning" id="ai-first-demo-warning" hidden>Синтетический режим не анализирует PDF и выполняет ноль сетевых запросов. Он нужен для проверки интерфейса.</p>
+              <div class="ai-first-resume-controls" id="ai-first-resume-controls" hidden></div>
+              <div class="ai-first-run-feedback" id="ai-first-run-feedback" hidden></div>
+            </section>
+            <div class="divider"></div>
+            <div class="crop-section">
+              <div><b>Область таблицы</b><p>Необязательно. Выделите таблицу, если на странице есть штамп или другие элементы.</p></div>
+              <div class="crop-actions">
+                <button class="button ghost" id="crop-button">Выбрать область</button>
+                <button class="button text" id="clear-crop" hidden>Сбросить</button>
+                <button class="button ghost" id="page-inspection-open" type="button" disabled aria-label="Развернуть страницу для просмотра">
+                  <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M7 3.5H3.5V7M13 3.5h3.5V7M16.5 13v3.5H13M7 16.5H3.5V13M3.5 7l4-4M16.5 7l-4-4M16.5 13l-4 3.5M3.5 13l4 3.5" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/></svg>
+                  <span>Развернуть</span>
+                </button>
+              </div>
+              <div class="crop-preview" id="crop-preview">
+                <img id="crop-image" alt="Предпросмотр страницы">
+                <div id="crop-box" class="crop-box" hidden></div>
+                <div class="crop-placeholder" id="crop-placeholder">Выберите страницу для предпросмотра</div>
+              </div>
+            </div>
+            <div class="panel-footer">
+              <button class="button primary wide" id="recognize-button" disabled>Распознать выбранные страницы</button>
+            </div>
+          </div>
+          <div class="panel thumbnails-panel">
+            <div class="panel-heading"><div><h3>Миниатюры документа</h3><p>Нажмите на страницу, чтобы выбрать её</p></div></div>
+            <div class="thumbnail-grid" id="thumbnail-grid"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="processing-view" class="view">
+        <div class="processing-card">
+          <div class="spinner"></div>
+          <span class="eyebrow">Averon · Yandex Vision OCR</span>
+          <h2 id="processing-title">Распознаём спецификацию</h2>
+          <p id="processing-message">Подготовка страниц…</p>
+          <div class="progress"><span id="processing-progress"></span></div>
+          <div class="processing-stats"><span id="processing-count">0 / 0</span><span>Не закрывайте окно</span></div>
+          <div class="ai-first-live-pages" id="ai-first-live-pages" hidden aria-live="polite"></div>
+          <button class="button secondary" id="cancel-ai-first-button" type="button" hidden>Отменить распознавание</button>
+        </div>
+      </section>
+
+      <section id="ai-first-review-view" class="view review-view ai-first-review-view">
+        <div class="ai-first-review-toolbar">
+          <div><span class="eyebrow">AI-first · проверка</span><h2>Проверка распознавания</h2><p id="ai-first-review-status" role="status" aria-live="polite"></p></div>
+          <div class="ai-first-review-actions">
+            <button class="button ghost" type="button" id="ai-first-back-to-pages">К страницам</button>
+            <button class="button secondary" type="button" id="ai-first-add-row">+ Добавить позицию</button>
+            <button class="button primary" type="button" id="ai-first-save-review">Сохранить черновик проверки</button>
+            <button class="button secondary" type="button" id="ai-first-export-pilot" disabled>Скачать тестовый XLSX</button>
+          </div>
+        </div>
+        <div id="ai-first-export-feedback" class="ai-first-export-feedback" hidden>
+          <div><b id="ai-first-export-feedback-title">Тестовая выгрузка</b><p id="ai-first-export-note"></p></div>
+          <button class="button text" type="button" id="ai-first-retry-export-preview" hidden>Повторить проверку</button>
+        </div>
+        <details id="ai-first-export-reasons" class="ai-first-export-reasons" hidden><summary>Почему некоторые строки не войдут</summary><ul id="ai-first-export-reasons-list"></ul></details>
+        <details class="ai-first-help"><summary>Как работать с проверкой</summary><p>Сверьте строку с PDF, внесите правки в исходные колонки и сохраните их. Затем назначьте роль и подтвердите значения. Отдельно подтвердите полноту каждой проверенной страницы.</p></details>
+        <div class="summary-row ai-first-review-summary" id="ai-first-review-summary"></div>
+        <details class="ai-first-page-details" id="ai-first-page-details">
+          <summary id="ai-first-page-details-label">Страницы документа</summary>
+          <div id="ai-first-page-status-list"></div>
+        </details>
+        <div class="split-workspace ai-first-review-workspace">
+          <div class="pdf-pane ai-first-pdf-panel" aria-label="Исходный PDF">
+            <div class="pane-header"><div><b>Исходный PDF</b><small id="ai-first-pdf-page-label">Страница 1</small></div><div class="ai-first-page-nav"><button class="button ghost" type="button" id="ai-first-prev-page" aria-label="Предыдущая страница">←</button><select class="select" id="ai-first-page-select" aria-label="Перейти к странице"></select><button class="button ghost" type="button" id="ai-first-next-page" aria-label="Следующая страница">→</button></div><div class="ai-first-zoom-controls" aria-label="Масштаб PDF"><button class="button ghost" type="button" id="ai-first-zoom-out" aria-label="Уменьшить масштаб PDF">−</button><output id="ai-first-zoom-label" aria-live="polite">По ширине</output><button class="button ghost" type="button" id="ai-first-zoom-in" aria-label="Увеличить масштаб PDF">+</button><button class="button ghost" type="button" id="ai-first-zoom-fit">По ширине</button><button class="button ghost" type="button" id="ai-first-zoom-100">100%</button></div></div>
+            <div class="pdf-stage ai-first-pdf-stage"><div class="pdf-image-wrap ai-first-pdf-image-wrap"><img id="ai-first-pdf-image" alt="Исходная страница документа"><div id="ai-first-row-highlight" class="row-highlight" hidden></div></div></div>
+          </div>
+          <div class="table-pane ai-first-table-panel" aria-label="Распознанная спецификация">
+            <div class="panel-heading ai-first-table-heading"><div><h3>Все строки · страница <span id="ai-first-table-page-number">1</span></h3><p>Выберите строку для проверки. Исходные колонки сохранены полностью.</p></div><button class="button ghost" type="button" id="ai-first-confirm-page">Подтвердить полноту страницы</button></div>
+            <div id="ai-first-page-issues" class="ai-first-issues"></div>
+            <div id="ai-first-add-row-form"></div>
+            <div id="ai-first-review-controls" class="ai-first-review-controls"></div>
+            <section id="ai-first-row-inspector" class="ai-first-row-inspector" hidden aria-label="Проверка выбранной строки"></section>
+            <div class="table-scroll ai-first-table-scroll" id="ai-first-table-scroll"></div>
+            <div id="ai-first-review-footer" class="ai-first-review-footer" role="status" aria-live="polite"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="review-view" class="view review-view">
+        <div class="summary-row">
+          <div class="summary-card"><small>Строк распознано</small><b id="summary-total">0</b></div>
+          <div class="summary-card"><small>Готово</small><b id="summary-ready">0</b></div>
+          <div class="summary-card warning"><small>Требуют проверки</small><b id="summary-critical">0</b></div>
+          <div class="summary-card"><small>Статус review</small><b id="summary-review">0</b></div>
+          <div class="summary-card"><small>Выбрано для экспорта</small><b id="summary-selected">0</b></div>
+        </div>
+
+        <div class="review-toolbar">
+          <div class="search-field"><span>⌕</span><input id="table-search" placeholder="Поиск по распознанным данным"></div>
+          <select class="select" id="type-filter"><option value="">Все типы строк</option></select>
+          <select class="select" id="status-filter"><option value="">Все статусы</option></select>
+          <select class="select" id="review-filter">
+            <option value="">Все</option>
+            <option value="critical">Требуют проверки</option>
+            <option value="quantity-missing">Не распознано количество</option>
+            <option value="unit-missing">Не распознана единица</option>
+            <option value="numeric-suspect">Подозрительные числа</option>
+            <option value="verified">Проверено</option>
+          </select>
+           <div class="spacer"></div>
+           <button class="button ghost" id="project-sourcing-button">Подобрать предложения</button>
+           <button class="button ghost" id="copy-selected">Копировать выбранное</button>
+          <button class="button ghost" id="save-button">Сохранить правки</button>
+          <button class="button primary" id="open-export">Экспорт</button>
+        </div>
+
+        <div class="split-workspace" id="split-workspace">
+          <div class="pdf-pane">
+            <div class="pane-header"><div><b>Исходный PDF</b><small id="preview-page-label">Страница —</small></div><div class="zoom-actions"><button id="zoom-out">−</button><span id="zoom-label">100%</span><button id="zoom-in">+</button></div></div>
+            <div class="pdf-stage" id="pdf-stage">
+              <div class="pdf-image-wrap" id="pdf-image-wrap">
+                <img id="pdf-preview" alt="Страница PDF">
+                <div id="row-highlight" class="row-highlight" hidden></div>
+              </div>
+            </div>
+          </div>
+          <div class="table-pane">
+            <div class="table-scroll" id="result-table-scroll">
+              <table class="data-table" id="result-table">
+                <thead id="result-head"></thead>
+                <tbody id="result-body"></tbody>
+              </table>
+              <div class="empty-table" id="empty-table" hidden>Нет строк по текущему фильтру</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog class="page-inspection-modal" id="page-inspection-modal" aria-labelledby="page-inspection-title">
+    <header class="page-inspection-header">
+      <div><span class="eyebrow">Просмотр документа</span><h2 id="page-inspection-title">Страница —</h2></div>
+      <div class="page-inspection-controls" aria-label="Масштаб просмотра">
+        <button class="inspection-zoom-button" id="page-inspection-zoom-out" type="button" aria-label="Уменьшить масштаб">−</button>
+        <output id="page-inspection-zoom-label" aria-live="polite">По ширине</output>
+        <button class="inspection-zoom-button" id="page-inspection-zoom-in" type="button" aria-label="Увеличить масштаб">+</button>
+        <button class="button ghost inspection-fit-button" id="page-inspection-fit" type="button">По ширине</button>
+        <button class="icon-button page-inspection-close" id="page-inspection-close" type="button" aria-label="Закрыть просмотр">×</button>
+      </div>
+    </header>
+    <div class="page-inspection-status" id="page-inspection-status" role="status" aria-live="polite">
+      <span class="page-inspection-spinner" aria-hidden="true"></span>
+      <span id="page-inspection-status-text">Загружаем изображение страницы…</span>
+    </div>
+    <div class="page-inspection-viewport" id="page-inspection-viewport" tabindex="0" aria-label="Просмотр страницы документа">
+      <div class="page-inspection-canvas" id="page-inspection-canvas">
+        <img id="page-inspection-image" alt="Страница">
+        <div class="page-inspection-crop" id="page-inspection-crop" hidden aria-hidden="true"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="modal" id="export-modal">
+    <form method="dialog" class="modal-card" id="export-form">
+      <div class="modal-header"><div><span class="eyebrow">Настройка результата</span><h2>Экспорт в Excel</h2><p>Выберите нужные столбцы и расположите их в требуемом порядке.</p></div><button class="icon-button" value="cancel" aria-label="Закрыть">×</button></div>
+      <div class="modal-grid">
+        <div>
+          <label class="field-label">Столбцы Excel</label>
+          <div class="column-list" id="export-columns"></div>
+          <p class="hint">Перетаскивайте строки за значок слева.</p>
+        </div>
+        <div class="export-options">
+          <label class="field-label" for="export-filename">Имя файла</label>
+          <input class="input" id="export-filename" value="averon_import.xlsx">
+          <label class="field-label" for="export-sheet">Название листа</label>
+          <input class="input" id="export-sheet" value="Спецификация">
+          <label class="check-row"><input type="checkbox" id="export-headers" checked><span>Добавить заголовки столбцов</span></label>
+          <label class="check-row"><input type="checkbox" id="export-items-only" checked><span>Экспортировать только позиции и компоненты</span></label>
+          <div class="export-safety" id="export-safety" role="status"></div>
+          <div class="export-reportable-error" id="export-reportable-error" role="alert" hidden>
+            <b>Не удалось сформировать Excel.</b>
+            <button class="button support-action" type="button" id="open-support-report">
+              <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 2.75a7.25 7.25 0 0 0-6.15 11.09L3 17l3.34-.83A7.25 7.25 0 1 0 10 2.75Zm0 3.05c1.23 0 2.13.76 2.13 1.88 0 .8-.4 1.24-1.18 1.76-.7.47-.95.82-.95 1.56v.3M10 14.1h.01" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/></svg>
+              <span>Оставить обращение</span>
+            </button>
+          </div>
+          <div class="export-note"><b>В Excel попадут исправленные данные</b><p>Строки со статусом «Требует проверки» будут подсвечены. Неточность OCR без критичного blocker сама по себе экспорт не блокирует.</p></div>
+          <div class="export-note review-export-note"><b>Экспорт для проверки</b><p>Проверочный файл может содержать строки, требующие проверки. Он не подтверждает данные и не меняет статус распознавания.</p></div>
+        </div>
+      </div>
+      <div class="modal-footer"><button class="button ghost" value="cancel">Отмена</button><button class="button secondary" type="button" id="copy-export">Копировать таблицу</button><button class="button secondary" type="button" id="download-review-excel">Экспорт для проверки</button><button class="button primary" type="button" id="download-excel">Скачать Excel</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="modal" id="tender-history-confirmation-modal" aria-labelledby="tender-history-confirmation-title">
+    <form method="dialog" class="modal-card tender-history-confirm-card">
+      <div class="modal-header"><div><span class="eyebrow">Экспорт в Excel</span><h2 id="tender-history-confirmation-title">Исторические цены 1С</h2><p id="tender-history-confirmation-summary"></p></div><button class="icon-button" value="cancel" aria-label="Отменить экспорт">×</button></div>
+      <p>Исторические цены относятся к предыдущим покупкам, не подтверждают текущую доступность и будут отмечены в книге.</p>
+      <div class="modal-footer"><button class="button ghost" value="cancel">Отмена</button><button class="button secondary" value="exclude">Продолжить без исторических цен</button><button class="button primary" value="include">Включить исторические цены</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="modal" id="support-report-modal">
+    <form class="modal-card support-report-card" id="support-report-form">
+      <div class="modal-header"><div><span class="eyebrow">Обратная связь</span><h2 id="support-report-title">Сообщить о проблеме</h2><p id="support-report-intro">Опишите ошибку экспорта, чтобы администратор мог её проверить.</p></div><button class="icon-button" type="button" id="close-support-report" aria-label="Закрыть">×</button></div>
+      <label class="field-label" for="support-reporter-fio">ФИО *</label>
+      <input class="input" id="support-reporter-fio" name="reporter_fio" required minlength="3" maxlength="200" autocomplete="name">
+      <label class="field-label support-description-input-label" id="support-report-description-label" for="support-report-description">Описание проблемы *</label>
+      <textarea class="input support-report-textarea" id="support-report-description" name="description" required minlength="20" maxlength="5000" aria-describedby="support-report-hint"></textarea>
+      <p class="hint" id="support-report-hint">Опишите, что вы ожидали получить и что произошло при экспорте.</p>
+      <p class="support-form-error" id="support-report-error" role="status" hidden></p>
+      <div class="modal-footer"><button class="button ghost" type="button" id="cancel-support-report">Отмена</button><button class="button primary" type="submit" id="support-report-submit">Отправить</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="modal" id="admin-reports-modal">
+    <div class="modal-card admin-reports-card">
+      <div class="modal-header"><div><span class="eyebrow">Администрирование</span><h2>Обращения</h2><p>Просмотр обращений пользователей.</p></div><button class="icon-button" type="button" id="close-admin-reports" aria-label="Закрыть">×</button></div>
+      <div class="admin-reports-toolbar">
+        <label class="field-label" for="admin-report-status-filter">Показывать</label>
+        <select class="select" id="admin-report-status-filter">
+          <option value="OPEN">Открытые</option>
+          <option value="IN_PROGRESS">В работе</option>
+          <option value="RESOLVED">Решённые</option>
+          <option value="ALL">Все</option>
+        </select>
+      </div>
+      <p class="support-muted" id="admin-reports-status" role="status"></p>
+      <div class="admin-reports-layout">
+        <section class="admin-report-list" id="admin-report-list" aria-label="Список обращений"></section>
+        <section class="admin-report-detail" id="admin-report-detail" aria-live="polite">Выберите обращение, чтобы открыть его.</section>
+      </div>
+      <div class="admin-reports-pagination">
+        <button class="button ghost" type="button" id="admin-report-previous" disabled>Назад</button>
+        <span id="admin-report-page">Страница 1</span>
+        <button class="button ghost" type="button" id="admin-report-next" disabled>Далее</button>
+      </div>
+    </div>
+  </dialog>
+
+    <dialog class="modal sourcing-modal" id="sourcing-modal">
+      <div class="modal-card sourcing-card">
+        <div class="modal-header"><div><span class="eyebrow">Каталог предложений</span><h2>Подбор предложений</h2><p id="sourcing-subtitle">Сопоставление по распознанным характеристикам</p></div><button class="icon-button" id="close-sourcing" aria-label="Закрыть">×</button></div>
+        <section class="sourcing-mode-controls" aria-label="Источник подбора">
+          <label class="sourcing-mode-field" for="sourcing-source-mode"><span class="field-label">Источник подбора</span><select class="select" id="sourcing-source-mode"><option value="one_c_then_provider">История 1С → поставщик</option><option value="one_c_only">Только история 1С</option><option value="provider_only">Только поставщик</option></select></label>
+          <div class="sourcing-mode-status"><p id="sourcing-history-status" role="status">Проверяем доступность истории 1С…</p><button class="button text" type="button" id="sourcing-history-refresh">Обновить статус</button></div>
+          <p id="sourcing-mode-change-note" class="sourcing-mode-change-note" role="status" hidden>Режим изменён. Запустите подбор повторно, чтобы применить.</p>
+          <p id="sourcing-stale-history-warning" class="sourcing-history-stale-warning" role="status" hidden>История 1С была обновлена после этого подбора. Запустите подбор повторно, чтобы использовать новый отчёт.</p>
+        </section>
+        <section id="multi-provider-panel" class="multi-provider-panel" aria-label="Сравнение поставщиков" hidden>
+          <label class="multi-provider-toggle"><input id="multi-provider-toggle" type="checkbox"> Выбрать поставщиков для этого подбора</label>
+          <div id="multi-provider-options" class="multi-provider-options" hidden></div>
+          <p id="multi-provider-warning" class="sourcing-warning" role="note" hidden>Запросы начнутся только после запуска подбора. Цена без подтверждённых коммерческих условий останется на проверке.</p>
+          <p id="multi-provider-admission" class="mode-status warning" role="status" hidden></p>
+        </section>
+        <section id="shared-provider-selection" class="multi-provider-panel" hidden aria-label="Выбор поставщиков">
+          <button class="button secondary" type="button" id="shared-provider-selection-toggle">Выбрать поставщиков</button>
+          <p class="hint">Проверка доступности не обращается к поставщикам. Сетевой поиск начинается после отдельного запуска.</p>
+          <div id="shared-provider-selection-options" class="multi-provider-options" hidden></div>
+          <p id="shared-provider-selection-status" class="mode-status warning" role="status" hidden></p>
+        </section>
+        <div class="modal-footer"><button class="button primary" type="button" id="tender-sourcing-submit" hidden>Запустить подбор по выбранным строкам</button></div>
+        <div class="modal-footer"><button class="button primary" type="button" id="shared-sourcing-start" hidden>Запустить подбор</button></div>
+        <div id="sourcing-content" class="sourcing-content"><p class="hint">Выберите позицию, чтобы начать поиск.</p></div>
+    </div>
+  </dialog>
+
+  <dialog class="modal" id="manual-paste-modal">
+    <form method="dialog" class="modal-card manual-paste-card" id="manual-paste-form">
+      <div class="modal-header"><div><span class="eyebrow">Быстрый ввод</span><h2>Вставить список</h2><p>Одна непустая строка — одна позиция. Табличная вставка использует порядок: описание, модель, производитель, артикул, количество, единица.</p></div><button class="icon-button" value="cancel" aria-label="Закрыть">×</button></div>
+      <label class="field-label" for="manual-paste-input">Список позиций</label>
+      <textarea class="input manual-paste-input" id="manual-paste-input" rows="10" placeholder="Насос Grundfos MAGNA3 32-80\nКабель ВВГнг-LS 5х6"></textarea>
+      <div class="modal-footer"><button class="button ghost" value="cancel">Отмена</button><button class="button primary" type="button" id="manual-paste-apply">Добавить позиции</button></div>
+    </form>
+  </dialog>
+
+  <datalist id="manual-unit-suggestions">
+    <option value="шт."></option><option value="м"></option><option value="м²"></option><option value="м³"></option><option value="кг"></option><option value="т"></option><option value="компл."></option><option value="упак."></option><option value="л"></option>
+  </datalist>
+
+  <dialog class="modal" id="settings-modal">
+    <form method="dialog" class="modal-card settings-card" id="settings-form">
+      <div class="modal-header settings-admin-section"><div><span class="eyebrow">Yandex Cloud</span><h2>Настройки распознавания</h2><p>API-ключ записывается в защищённое хранилище и никогда не показывается обратно.</p></div><button class="icon-button" value="cancel" aria-label="Закрыть">×</button></div>
+      <div class="modal-header settings-user-header" hidden><div><span class="eyebrow">Настройки</span><h2>История закупок 1С</h2><p>Вам доступна загрузка истории закупок 1С. Системные настройки изменяет администратор.</p></div></div>
+      <div class="settings-grid settings-admin-section">
+        <div>
+          <label class="field-label" for="settings-folder-id">Folder ID</label>
+          <input class="input" id="settings-folder-id" autocomplete="off">
+        </div>
+        <div>
+          <label class="field-label" for="settings-vision-model">Vision model</label>
+          <select class="select" id="settings-vision-model"><option value="table">table</option></select>
+        </div>
+        <div>
+          <label class="field-label" for="settings-language-codes">Языки OCR</label>
+          <input class="input" id="settings-language-codes" placeholder="ru,en">
+          <p class="hint">Через запятую, например: ru,en</p>
+        </div>
+        <div>
+          <label class="field-label" for="settings-sourcing-provider">Провайдер предложений</label>
+          <select class="select" id="settings-sourcing-provider">
+          <option value="local_catalog">Локальный каталог</option>
+          <option value="demo_store_http">Averon Demo Store</option>
+            <option value="etm_ipro">ЭТМ iPRO</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="settings-demo-store-url">Demo Store URL</label>
+          <input class="input" id="settings-demo-store-url" autocomplete="off" placeholder="http://127.0.0.1:8877">
+          <p class="hint">Только http/https. Используется, когда выбран Averon Demo Store.</p>
+        </div>
+        <div class="etm-settings-field">
+          <label class="field-label" for="settings-etm-environment">ЭТМ iPRO окружение</label>
+          <select class="select" id="settings-etm-environment"><option value="test">Тестовое</option><option value="prod">Рабочее</option></select>
+        </div>
+        <div class="etm-settings-field">
+          <label class="field-label" for="settings-etm-warehouses">Коды складов ЭТМ</label>
+          <input class="input" id="settings-etm-warehouses" autocomplete="off" placeholder="через запятую, например WH-1,WH-2">
+          <p class="hint">Учитываются только выбранные склады; пусто — наличие не подтверждается.</p>
+        </div>
+        <div class="etm-settings-field">
+          <label class="field-label" for="settings-etm-login">Логин ЭТМ iPRO</label>
+          <input class="input" id="settings-etm-login" autocomplete="username" placeholder="Оставьте пустым, чтобы не менять">
+        </div>
+        <div class="etm-settings-field">
+          <label class="field-label" for="settings-etm-password">Пароль ЭТМ iPRO</label>
+          <input class="input" id="settings-etm-password" type="password" autocomplete="new-password" placeholder="Оставьте пустым, чтобы не менять">
+          <p class="hint">Логин и пароль не сохраняются в settings.json и не показываются обратно.</p>
+        </div>
+        <div class="etm-settings-field">
+          <label class="field-label" for="settings-etm-base-url">Расширенный base URL (необязательно)</label>
+          <input class="input" id="settings-etm-base-url" autocomplete="off" placeholder="Оставьте пустым для URL окружения">
+        </div>
+        <div>
+          <label class="field-label" for="settings-api-key">Yandex Vision API key</label>
+          <input class="input" id="settings-api-key" type="password" autocomplete="new-password" placeholder="Оставьте пустым, чтобы не менять">
+        </div>
+        <div>
+          <label class="field-label" for="settings-llm-model">AI Studio / Qwen model</label>
+          <input class="input" id="settings-llm-model" autocomplete="off" placeholder="gpt://&lt;folder_id&gt;/qwen3.6-35b-a3b/latest">
+          <p class="hint">OpenAI-compatible Yandex endpoint. Модель и base URL не являются секретами.</p>
+        </div>
+        <div>
+          <label class="field-label" for="settings-ai-api-key">API-ключ Qwen / AI Studio</label>
+          <input class="input" id="settings-ai-api-key" type="password" autocomplete="new-password" placeholder="Оставьте пустым, чтобы не менять">
+          <p class="hint">Отдельный ключ AI Studio; значение не отображается и не сохраняется в settings.json.</p>
+        </div>
+      </div>
+      <div class="settings-admin-section"><p class="mode-status" id="settings-connection"></p>
+      <p class="mode-status" id="settings-ai-connection"></p>
+      <p class="mode-status" id="settings-etm-connection"></p></div>
+      <section class="settings-admin-section tstn-readiness-panel" aria-labelledby="settings-tstn-title">
+        <div class="one-c-history-heading"><div><span class="eyebrow">ТСТН · только локальный статус</span><h3 id="settings-tstn-title">Готовность ТЕХНОНИКОЛЬ</h3></div><button class="button ghost" type="button" id="settings-tstn-refresh">Обновить статус</button></div>
+        <p class="mode-status" id="settings-tstn-readiness" role="status">Статус ещё не загружен.</p>
+      </section>
+      <section class="one-c-history-panel" aria-labelledby="one-c-history-title">
+        <div class="one-c-history-heading">
+          <div><span class="eyebrow settings-admin-section">Администрирование</span><h3 id="one-c-history-title">История закупок 1С</h3><p>Загрузите отчёт, проверьте сопоставление и подтвердите замену текущего снимка.</p></div>
+          <button class="button ghost" type="button" id="one-c-history-refresh">Обновить статус</button>
+        </div>
+        <p class="mode-status" id="one-c-history-status" role="status">История ещё не импортирована.</p>
+        <p class="mode-status history-activity-warning" id="one-c-history-activity" role="status" hidden></p>
+        <div class="one-c-history-upload">
+          <label><span class="field-label">Отчёт XLSX</span><input class="input" id="one-c-history-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>
+          <label><span class="field-label">Профиль импорта</span><select class="select" id="one-c-history-profile"><option value="">Автоматически определить</option></select></label>
+          <button class="button ghost" type="button" id="one-c-history-preview">Предпросмотр</button>
+        </div>
+        <div id="one-c-history-preview-panel" hidden>
+          <div class="one-c-history-controls">
+            <label><span class="field-label">Лист</span><select class="select" id="one-c-history-sheet"></select></label>
+            <label><span class="field-label">Строка заголовка событий</span><input class="input" id="one-c-history-header-row" type="number" min="1" max="50"></label>
+            <label><span class="field-label">Строка заголовка группы</span><input class="input" id="one-c-history-group-header-row" type="number" min="1" max="50"></label>
+            <label><span class="field-label">Структура отчёта</span><select class="select" id="one-c-history-layout"><option value="hierarchical_grouped">Иерархические группы</option><option value="flat">Плоский отчёт</option></select></label>
+            <label><span class="field-label">Разбор единицы из названия</span><select class="select" id="one-c-history-name-strategy"><option value="none">Не разбирать</option><option value="comma_suffix_unit">Суффикс после запятой</option><option value="comma_or_parentheses">Запятая или скобки</option></select></label>
+          </div>
+          <h4 id="one-c-history-group-heading">Сопоставление полей группы</h4>
+          <p class="hint" id="one-c-history-group-hint">Код номенклатуры настоятельно рекомендуется. Без него одинаковые названия сохраняются как отдельные неоднозначные группы.</p>
+          <div id="one-c-history-group-mappings" class="one-c-history-mappings"></div>
+          <h4>Сопоставление событий</h4>
+          <div id="one-c-history-mappings" class="one-c-history-mappings"></div>
+          <label class="one-c-history-save-profile settings-admin-section"><input type="checkbox" id="one-c-history-save-profile"> Сохранить или обновить профиль</label>
+          <div class="one-c-history-controls settings-admin-section">
+            <label><span class="field-label">Название профиля</span><input class="input" id="one-c-history-profile-name" maxlength="100" placeholder="Например, 1С — поступления"></label>
+            <label><span class="field-label">Обновить профиль</span><select class="select" id="one-c-history-profile-update"><option value="">Создать новый</option></select></label>
+          </div>
+          <p class="mode-status" id="one-c-history-summary" role="status"></p>
+          <div class="one-c-history-sample-wrap"><table class="one-c-history-sample"><thead><tr><th>Строка</th><th>Номенклатура</th><th>Код</th><th>Ед.</th><th>Дата</th><th>Кол-во</th><th>Цена с НДС</th><th>Сумма с НДС</th></tr></thead><tbody id="one-c-history-sample"></tbody></table></div>
+          <div class="modal-footer one-c-history-actions">
+            <button class="button ghost" type="button" id="one-c-history-analyze">Проверить сопоставление</button>
+            <button class="button primary" type="button" id="one-c-history-import" disabled>Импортировать / заменить историю</button>
+          </div>
+        </div>
+      </section>
+      <div class="modal-footer"><button class="button ghost" value="cancel">Отмена</button><button class="button primary settings-admin-section" type="button" id="save-settings">Сохранить</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="modal" id="delete-document-modal" aria-labelledby="delete-document-title">
+    <div class="modal-card delete-document-card">
+      <div class="modal-header"><div><span class="eyebrow">Администрирование</span><h2 id="delete-document-title">Удалить документ?</h2></div><button class="icon-button" type="button" id="close-delete-document" aria-label="Закрыть">×</button></div>
+      <p>Будет безвозвратно удалён файл, распознанные данные, ручные исправления, экспорт и история подбора этого документа.</p>
+      <p class="delete-document-name" id="delete-document-name"></p>
+      <p class="delete-document-warning">Аудит обращений в поддержку сохранится. Восстановить удалённый документ будет нельзя.</p>
+      <p class="delete-document-status" id="delete-document-status" role="status" hidden></p>
+      <div class="modal-footer"><button class="button ghost" type="button" id="cancel-delete-document">Отмена</button><button class="button delete-document-confirm" type="button" id="confirm-delete-document">Удалить документ</button></div>
+    </div>
+  </dialog>
+
+  <dialog class="modal" id="users-modal">
+    <div class="modal-card users-card">
+      <div class="modal-header"><div><span class="eyebrow">Администрирование</span><h2>Пользователи</h2><p>Управление учётными записями пользователей.</p></div><button class="icon-button" type="button" id="close-users" aria-label="Закрыть">×</button></div>
+      <form class="user-create-form" id="user-create-form" autocomplete="off">
+        <h3>Добавить пользователя</h3>
+        <div class="user-create-fields">
+          <label><span class="field-label">Логин</span><input class="input" id="new-user-username" name="username" required minlength="3" maxlength="64" pattern="[a-z0-9._-]{3,64}" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+          <label><span class="field-label">Пароль</span><input class="input" id="new-user-password" name="password" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
+          <label><span class="field-label">Повтор пароля</span><input class="input" id="new-user-password-confirm" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
+        </div>
+        <p class="user-form-status" id="user-create-status" role="status" hidden></p>
+        <div class="user-create-actions"><small>Логин: латинские буквы, цифры, точка, дефис или подчёркивание.</small><button class="button primary" id="create-user-submit" type="submit">+ Создать пользователя</button></div>
+      </form>
+      <p class="user-list-status" id="users-status" role="status"></p>
+      <div class="user-list" id="users-list" aria-label="Список пользователей"></div>
+      <div class="users-pagination"><button class="button ghost" id="users-previous" type="button">Назад</button><span id="users-page">Страница 1</span><button class="button ghost" id="users-next" type="button">Далее</button></div>
+    </div>
+  </dialog>
+
+  <dialog class="modal" id="reset-user-password-modal">
+    <form class="modal-card reset-user-card" id="reset-user-password-form" autocomplete="off">
+      <div class="modal-header"><div><span class="eyebrow">Учётная запись</span><h2>Сброс пароля</h2><p>Пользователь: <b id="reset-user-username"></b></p></div><button class="icon-button" type="button" id="close-reset-user-password" aria-label="Закрыть">×</button></div>
+      <label class="field-label" for="reset-user-password">Новый пароль</label>
+      <input class="input" id="reset-user-password" type="password" required minlength="12" maxlength="128" autocomplete="new-password">
+      <label class="field-label" for="reset-user-password-confirm">Повтор пароля</label>
+      <input class="input" id="reset-user-password-confirm" type="password" required minlength="12" maxlength="128" autocomplete="new-password">
+      <p class="user-form-status" id="reset-user-password-status" role="status" hidden></p>
+      <div class="modal-footer"><button class="button ghost" id="cancel-reset-user-password" type="button">Отмена</button><button class="button primary" id="reset-user-password-submit" type="submit">Сбросить пароль</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="modal" id="help-modal">
+    <div class="modal-card help-card">
+      <div class="modal-header"><div><span class="eyebrow">Документация</span><h2>Как работать с Averon Import</h2></div><button class="icon-button" id="close-help">×</button></div>
+      <ol class="help-steps">
+        <li><span>1</span><div><b>Загрузите PDF</b><p>Исходный документ сохраняется только в локальной папке программы.</p></div></li>
+        <li><span>2</span><div><b>Выберите страницы</b><p>Отметьте 1–2 страницы для первого smoke-test. Распознавание выполняется через Yandex Vision OCR.</p></div></li>
+        <li><span>3</span><div><b>Проверьте распознавание</b><p>AI-изменения не считаются автоматически подтверждёнными. Кликните по строке — исходник подсветится в PDF.</p></div></li>
+        <li><span>4</span><div><b>Исправьте данные</b><p>Редактируйте ячейки, типы строк и статусы прямо в таблице.</p></div></li>
+        <li><span>5</span><div><b>Скопируйте или экспортируйте</b><p>Выберите нужные строки и столбцы, затем скачайте XLSX.</p></div></li>
+      </ol>
+      <div class="about-box"><b>Averon Import {{ version }}</b><p>{{ developer }}</p></div>
+    </div>
+  </dialog>
+
+  <script src="/static/ai_first_ui.js?v={{ asset_revisions.ai_first }}" defer></script>
+  <script src="/static/app.js?v={{ asset_revisions.app }}" defer></script>
+</body>
+</html>

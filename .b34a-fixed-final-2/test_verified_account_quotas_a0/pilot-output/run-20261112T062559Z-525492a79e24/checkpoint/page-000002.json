@@ -1,0 +1,217 @@
+{
+  "attempts": [
+    {
+      "actual_cost_rub": "0.045",
+      "dispatch_intent_at": "2026-11-12T06:25:59.966947+00:00",
+      "dispatched_at": "2026-11-12T06:25:59.970960+00:00",
+      "elapsed_s": 0.021340200677514076,
+      "finish_reason": "stop",
+      "finished_at": "2026-11-12T06:25:59.971963+00:00",
+      "http_status": 200,
+      "request_latency_ms": 0.0,
+      "request_started": true,
+      "reserved_cost_rub": "11.8304",
+      "reserved_input_tokens": 10000,
+      "reserved_output_tokens": 32768,
+      "safe_error_code": null,
+      "started_at": "2026-11-12T06:25:59.954907+00:00",
+      "state": "completed",
+      "usage": {
+        "cached_input_tokens": null,
+        "input_tokens": 120,
+        "output_tokens": 70,
+        "reasoning_tokens": 12
+      }
+    }
+  ],
+  "configuration_fingerprint": "bb95a1c132071bfa80f911423ea6a60c59282c74e6d9d850a9eb6b1f416084c8",
+  "extraction": {
+    "error_code": null,
+    "extraction_fingerprint": "24bdbe3e010a7cd4b425f91e5e1841339f9751f0b606cf2d74a9241c6b4cf561",
+    "issues": [],
+    "page_handwriting": [],
+    "page_number": 2,
+    "raw_model_payload": {
+      "handwritten_replacements": [],
+      "page": 2,
+      "tables": [
+        {
+          "bbox_candidate": null,
+          "continues_previous_page": false,
+          "headers": [
+            "Description"
+          ],
+          "rows": [
+            {
+              "bbox_candidate": null,
+              "cells": [
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 0,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "synthetic test description",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                }
+              ],
+              "continuation_of": null,
+              "continues_previous_page": false,
+              "handwritten": false,
+              "handwritten_replacements": [],
+              "kind": "item",
+              "logical_row_index": null,
+              "struck_through": false
+            }
+          ]
+        }
+      ],
+      "unreadable_fragments": []
+    },
+    "source_document_id": "pdf-sha256:def397b34664e49b76090205082134e037c8da6f9352edf5e78dca5231946789",
+    "status": "extracted",
+    "tables": [
+      {
+        "bbox_candidate": null,
+        "columns": [
+          {
+            "canonical_field_candidate": null,
+            "id": "doc:pdf-sha256:def397b34664e49b76090205082134e037c8da6f9352edf5e78dca5231946789:page:2:rev:24bdbe3e010a7cd4:table:0:column:0",
+            "index": 0,
+            "page_number": 2,
+            "raw_header": "Description",
+            "raw_model_payload": {
+              "raw_header": "Description"
+            },
+            "source_document_id": "pdf-sha256:def397b34664e49b76090205082134e037c8da6f9352edf5e78dca5231946789",
+            "table_id": "doc:pdf-sha256:def397b34664e49b76090205082134e037c8da6f9352edf5e78dca5231946789:page:2:rev:24bdbe3e010a7cd4:table:0"
+          }
+        ],
+        "continues_previous_page": false,
+        "id": "doc:pdf-sha256:def397b34664e49b76090205082134e037c8da6f9352edf5e78dca5231946789:page:2:rev:24bdbe3e010a7cd4:table:0",
+        "index": 0,
+        "page_number": 2,
+        "raw_model_payload": {
+          "bbox_candidate": null,
+          "continues_previous_page": false,
+          "headers": [
+            "Description"
+          ],
+          "rows": [
+            {
+              "bbox_candidate": null,
+              "cells": [
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 0,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "synthetic test description",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                }
+              ],
+              "continuation_of": null,
+              "continues_previous_page": false,
+              "handwritten": false,
+              "handwritten_replacements": [],
+              "kind": "item",
+              "logical_row_index": null,
+              "struck_through": false
+            }
+          ]
+        },
+        "rows": [
+          {
+            "bbox_candidate": null,
+            "canonical_value_proposals": [],
+            "continuation_of": null,
+            "continues_previous_page": false,
+            "handwritten": false,
+            "handwritten_replacements": [],
+            "id": "doc:pdf-sha256:def397b34664e49b76090205082134e037c8da6f9352edf5e78dca5231946789:page:2:rev:24bdbe3e010a7cd4:table:0:row:0",
+            "index": 0,
+            "model_kind": "item",
+            "page_number": 2,
+            "raw_cells": [
+              {
+                "alternatives": [],
+                "bbox_candidate": null,
+                "column_index": 0,
+                "column_span": 1,
+                "handwritten": false,
+                "handwritten_replacements": [],
+                "id": "doc:pdf-sha256:def397b34664e49b76090205082134e037c8da6f9352edf5e78dca5231946789:page:2:rev:24bdbe3e010a7cd4:table:0:row:0:cell:0",
+                "page_number": 2,
+                "raw_model_payload": {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 0,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "synthetic test description",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                "raw_value": "synthetic test description",
+                "row_id": "doc:pdf-sha256:def397b34664e49b76090205082134e037c8da6f9352edf5e78dca5231946789:page:2:rev:24bdbe3e010a7cd4:table:0:row:0",
+                "row_span": 1,
+                "source_document_id": "pdf-sha256:def397b34664e49b76090205082134e037c8da6f9352edf5e78dca5231946789",
+                "struck_through": false,
+                "table_id": "doc:pdf-sha256:def397b34664e49b76090205082134e037c8da6f9352edf5e78dca5231946789:page:2:rev:24bdbe3e010a7cd4:table:0",
+                "unreadable": false
+              }
+            ],
+            "raw_model_payload": {
+              "bbox_candidate": null,
+              "cells": [
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 0,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "synthetic test description",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                }
+              ],
+              "continuation_of": null,
+              "continues_previous_page": false,
+              "handwritten": false,
+              "handwritten_replacements": [],
+              "kind": "item",
+              "logical_row_index": null,
+              "struck_through": false
+            },
+            "role_verified": false,
+            "server_role_candidate": null,
+            "source_document_id": "pdf-sha256:def397b34664e49b76090205082134e037c8da6f9352edf5e78dca5231946789",
+            "struck_through": false,
+            "table_id": "doc:pdf-sha256:def397b34664e49b76090205082134e037c8da6f9352edf5e78dca5231946789:page:2:rev:24bdbe3e010a7cd4:table:0"
+          }
+        ],
+        "source_document_id": "pdf-sha256:def397b34664e49b76090205082134e037c8da6f9352edf5e78dca5231946789"
+      }
+    ],
+    "unreadable_fragments": []
+  },
+  "model_id": "qwen_vision",
+  "model_version": "qwen3.6-35b-a3b",
+  "page_number": 2,
+  "prompt_version": "qwen-vision-page-v1.4",
+  "provider_id": "yandex_ai_studio",
+  "schema_version": "vision-page-ccaafa70f44e0b74",
+  "state": "completed",
+  "updated_at": "2026-11-12T06:25:59.971963+00:00"
+}

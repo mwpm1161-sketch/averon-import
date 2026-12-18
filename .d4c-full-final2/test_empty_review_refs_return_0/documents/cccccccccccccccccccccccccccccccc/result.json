@@ -1,0 +1,43 @@
+{
+  "document_fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "revision": 10,
+  "review_ledger_revision": 2,
+  "rows": [
+    {
+      "id": "pilot-row",
+      "page": 25,
+      "row_type": "item",
+      "status": "review",
+      "name": "Воздуховод",
+      "unit": "",
+      "quantity": "",
+      "mass": "",
+      "physical_row_refs": [],
+      "ocr_metadata": {
+        "provider": "yandex_vision",
+        "physical_row_refs": []
+      },
+      "value_candidates": {
+        "unit": {
+          "value_candidate": "шт."
+        }
+      },
+      "review_reasons": [
+        "critical_value_missing"
+      ],
+      "critical_blockers": [
+        "critical_value_missing"
+      ]
+    }
+  ],
+  "page_statuses": {
+    "25": {
+      "page": 25,
+      "page_disposition": "SPEC_OUTPUT",
+      "output_status": "REVIEW_REQUIRED",
+      "blockers": []
+    }
+  },
+  "errors": [],
+  "summary": {}
+}

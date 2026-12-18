@@ -1,0 +1,32 @@
+{
+  "attempts": [
+    {
+      "actual_cost_rub": null,
+      "dispatch_intent_at": "2026-11-12T05:56:50.453945+00:00",
+      "dispatched_at": null,
+      "elapsed_s": 0.0549558000639081,
+      "finish_reason": null,
+      "finished_at": "2026-11-12T05:56:50.474012+00:00",
+      "http_status": null,
+      "request_latency_ms": null,
+      "request_started": false,
+      "reserved_cost_rub": "0.200000000",
+      "reserved_input_tokens": 100,
+      "reserved_output_tokens": 100,
+      "safe_error_code": "cancelled_before_dispatch",
+      "started_at": "2026-11-12T05:56:50.422336+00:00",
+      "state": "failed",
+      "usage": null
+    }
+  ],
+  "configuration_fingerprint": "5f1917010c502ea476a9c110341dc7acfb6697e1fd42605e57b328ca97773963",
+  "extraction": null,
+  "model_id": "qwen_vision",
+  "model_version": "qwen-test",
+  "page_number": 1,
+  "prompt_version": "qwen-vision-page-v1.4",
+  "provider_id": "yandex_ai_studio",
+  "schema_version": "vision-page-ccaafa70f44e0b74",
+  "state": "failed",
+  "updated_at": "2026-11-12T05:56:50.474012+00:00"
+}

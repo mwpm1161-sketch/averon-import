@@ -1,0 +1,1744 @@
+{
+  "__intents__": {
+    "intent:78cad7ff1091d00c87fd43c456ebea9f42df280f83f9c03a9c0ccb58f9e7b296": {
+      "intent": {
+        "source_row_id": "nobo-NFK4N 07",
+        "source_text": "Электрический конвектор влагозащищенный Q=750 Вт NFK4N 07 NOBO шт.",
+        "product_class": "",
+        "normalized_name": "Электрический конвектор влагозащищенный Q=750 Вт",
+        "manufacturer": "NOBO",
+        "brand": "NOBO",
+        "model": "NFK4N 07",
+        "article": "",
+        "attributes": {
+          "power": 0.75
+        },
+        "required_attributes": {
+          "power": 0.75
+        },
+        "preferred_attributes": {
+          "manufacturer": "NOBO"
+        },
+        "quantity": "2",
+        "unit": "шт.",
+        "search_queries": [
+          "Электрический конвектор влагозащищенный Q=750 Вт",
+          "Электрический конвектор влагозащищенный Q=750 Вт NFK4N 07"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Электрический конвектор влагозащищенный Q=750 Вт",
+            "type_mark": "NFK4N 07",
+            "manufacturer": "NOBO",
+            "unit": "шт.",
+            "quantity": "2"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": []
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "nobo-NFK4N 07",
+          "source_text": "Электрический конвектор влагозащищенный Q=750 Вт NFK4N 07 NOBO шт.",
+          "product_class": "",
+          "normalized_name": "Электрический конвектор влагозащищенный Q=750 Вт",
+          "manufacturer": "NOBO",
+          "brand": "NOBO",
+          "model": "NFK4N 07",
+          "article": "",
+          "attributes": {
+            "power": 0.75
+          },
+          "required_attributes": {
+            "power": 0.75
+          },
+          "preferred_attributes": {
+            "manufacturer": "NOBO"
+          },
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [
+            "Электрический конвектор влагозащищенный Q=750 Вт",
+            "Электрический конвектор влагозащищенный Q=750 Вт NFK4N 07"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Электрический конвектор влагозащищенный Q=750 Вт",
+              "type_mark": "NFK4N 07",
+              "manufacturer": "NOBO",
+              "unit": "шт.",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "nobo-NFK4N 07",
+          "source_text": "Электрический конвектор влагозащищенный Q=750 Вт NFK4N 07 NOBO шт.",
+          "product_class": "",
+          "normalized_name": "Электрический конвектор влагозащищенный Q=750 Вт",
+          "manufacturer": "NOBO",
+          "brand": "NOBO",
+          "model": "NFK4N 07",
+          "article": "",
+          "attributes": {
+            "power": 0.75
+          },
+          "required_attributes": {
+            "power": 0.75
+          },
+          "preferred_attributes": {
+            "manufacturer": "NOBO"
+          },
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [
+            "Электрический конвектор влагозащищенный Q=750 Вт",
+            "Электрический конвектор влагозащищенный Q=750 Вт NFK4N 07"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Электрический конвектор влагозащищенный Q=750 Вт",
+              "type_mark": "NFK4N 07",
+              "manufacturer": "NOBO",
+              "unit": "шт.",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    }
+  },
+  "search:local_catalog:1:3584a21130471e98f24c2dd7546db7a26b97a4037b3749b9fac8e6ed6bf0eea6:20": {
+    "intent": {
+      "source_row_id": "nobo-NFK4N 07",
+      "source_text": "Электрический конвектор влагозащищенный Q=750 Вт NFK4N 07 NOBO шт.",
+      "product_class": "",
+      "normalized_name": "Электрический конвектор влагозащищенный Q=750 Вт",
+      "manufacturer": "NOBO",
+      "brand": "NOBO",
+      "model": "NFK4N 07",
+      "article": "",
+      "attributes": {
+        "power": 0.75
+      },
+      "required_attributes": {
+        "power": 0.75
+      },
+      "preferred_attributes": {
+        "manufacturer": "NOBO"
+      },
+      "quantity": "2",
+      "unit": "шт.",
+      "search_queries": [
+        "Электрический конвектор влагозащищенный Q=750 Вт",
+        "Электрический конвектор влагозащищенный Q=750 Вт NFK4N 07"
+      ],
+      "evidence": {
+        "source_fields": {
+          "name": "Электрический конвектор влагозащищенный Q=750 Вт",
+          "type_mark": "NFK4N 07",
+          "manufacturer": "NOBO",
+          "unit": "шт.",
+          "quantity": "2"
+        },
+        "mode": "deterministic_fallback"
+      },
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": {
+      "offer_id": "demo-nobo-nfk4n-07",
+      "provider": "local_catalog",
+      "source_item_id": "ADS-NOBO-007",
+      "title": "Электрический конвектор NOBO NFK4N 07, 750 Вт",
+      "article": "NFK4N07",
+      "manufacturer": "NOBO",
+      "brand": "NOBO",
+      "price": "14990",
+      "currency": "RUB",
+      "price_unit": "шт.",
+      "availability": true,
+      "availability_text": "В наличии",
+      "url": "/demo-catalog/products/demo-nobo-nfk4n-07",
+      "attributes": {
+        "model": "NFK4N 07",
+        "mounting_type": "настенный",
+        "power": 0.75,
+        "protection_class": "IP24",
+        "voltage": 230
+      },
+      "retrieved_at": "2026-10-05T13:22:06.520870Z",
+      "data_provenance": {
+        "source": "averon_demo_store",
+        "source_item_id": "ADS-NOBO-007"
+      },
+      "history_retrieval_classification": null
+    },
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "demo-nobo-nfk4n-07",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-NOBO-007",
+        "title": "Электрический конвектор NOBO NFK4N 07, 750 Вт",
+        "article": "NFK4N07",
+        "manufacturer": "NOBO",
+        "brand": "NOBO",
+        "price": "14990",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "/demo-catalog/products/demo-nobo-nfk4n-07",
+        "attributes": {
+          "model": "NFK4N 07",
+          "mounting_type": "настенный",
+          "power": 0.75,
+          "protection_class": "IP24",
+          "voltage": 230
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-NOBO-007"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-nobo-nfk4n-05",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-NOBO-005",
+        "title": "Электрический конвектор NOBO NFK4N 05, 500 Вт",
+        "article": "NFK4N05",
+        "manufacturer": "NOBO",
+        "brand": "NOBO",
+        "price": "12990",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "/demo-catalog/products/demo-nobo-nfk4n-05",
+        "attributes": {
+          "model": "NFK4N 05",
+          "mounting_type": "настенный",
+          "power": 0.5,
+          "protection_class": "IP24",
+          "voltage": 230
+        },
+        "retrieved_at": "2026-10-05T13:22:06.519866Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-NOBO-005"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-nobo-nfk4n-10",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-NOBO-010",
+        "title": "Электрический конвектор NOBO NFK4N 10, 1000 Вт",
+        "article": "NFK4N10",
+        "manufacturer": "NOBO",
+        "brand": "NOBO",
+        "price": "16990",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "/demo-catalog/products/demo-nobo-nfk4n-10",
+        "attributes": {
+          "model": "NFK4N 10",
+          "mounting_type": "настенный",
+          "power": 1.0,
+          "protection_class": "IP24",
+          "voltage": 230
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-NOBO-010"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-nobo-nfk4n-15",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-NOBO-015",
+        "title": "Электрический конвектор NOBO NFK4N 15, 1500 Вт",
+        "article": "NFK4N15",
+        "manufacturer": "NOBO",
+        "brand": "NOBO",
+        "price": "19990",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": false,
+        "availability_text": "Под заказ",
+        "url": "/demo-catalog/products/demo-nobo-nfk4n-15",
+        "attributes": {
+          "model": "NFK4N 15",
+          "mounting_type": "настенный",
+          "power": 1.5,
+          "protection_class": "IP24",
+          "voltage": 230
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-NOBO-015"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-adax-clea-h-07",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-ADAX-007",
+        "title": "Конвектор ADAX Clea H 07, 750 Вт",
+        "article": "CLEAH07",
+        "manufacturer": "ADAX",
+        "brand": "ADAX",
+        "price": "13950",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "/demo-catalog/products/demo-adax-clea-h-07",
+        "attributes": {
+          "model": "Clea H 07",
+          "mounting_type": "настенный",
+          "power": 0.75,
+          "protection_class": "IP24",
+          "voltage": 230
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-ADAX-007"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-thermor-evidence-07",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-THM-007",
+        "title": "Конвектор Thermor Evidence 3 Elec 750 Вт",
+        "article": "EVIDENCE750",
+        "manufacturer": "Thermor",
+        "brand": "Thermor",
+        "price": "9990",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": false,
+        "availability_text": "Ожидается поставка",
+        "url": "/demo-catalog/products/demo-thermor-evidence-07",
+        "attributes": {
+          "model": "Evidence 3 Elec",
+          "mounting_type": "настенный",
+          "power": 0.75,
+          "voltage": 230
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-THM-007"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-regulator-nobo-orion700",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-REG-OR700",
+        "title": "Система управления конвекторами NOBO Orion 700",
+        "article": "ORION700",
+        "manufacturer": "NOBO",
+        "brand": "NOBO",
+        "price": "18990",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": false,
+        "availability_text": "Под заказ",
+        "url": "/demo-catalog/products/demo-regulator-nobo-orion700",
+        "attributes": {
+          "features": "централизованное управление",
+          "model": "Orion 700",
+          "voltage": 230
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-REG-OR700"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-adax-clea-h-05",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-ADAX-005",
+        "title": "Конвектор ADAX Clea H 05, 500 Вт",
+        "article": "CLEAH05",
+        "manufacturer": "ADAX",
+        "brand": "ADAX",
+        "price": "11950",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "/demo-catalog/products/demo-adax-clea-h-05",
+        "attributes": {
+          "model": "Clea H 05",
+          "mounting_type": "настенный",
+          "power": 0.5,
+          "protection_class": "IP24",
+          "voltage": 230
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-ADAX-005"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-adax-clea-h-10",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-ADAX-010",
+        "title": "Конвектор ADAX Clea H 10, 1000 Вт",
+        "article": "CLEAH10",
+        "manufacturer": "ADAX",
+        "brand": "ADAX",
+        "price": "15850",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": false,
+        "availability_text": "Под заказ",
+        "url": "/demo-catalog/products/demo-adax-clea-h-10",
+        "attributes": {
+          "model": "Clea H 10",
+          "mounting_type": "настенный",
+          "power": 1.0,
+          "protection_class": "IP24",
+          "voltage": 230
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-ADAX-010"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-adax-clea-h-15",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-ADAX-015",
+        "title": "Конвектор ADAX Clea H 15, 1500 Вт",
+        "article": "CLEAH15",
+        "manufacturer": "ADAX",
+        "brand": "ADAX",
+        "price": "18750",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "/demo-catalog/products/demo-adax-clea-h-15",
+        "attributes": {
+          "model": "Clea H 15",
+          "mounting_type": "настенный",
+          "power": 1.5,
+          "protection_class": "IP24",
+          "voltage": 230
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-ADAX-015"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-thermor-evidence-05",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-THM-005",
+        "title": "Конвектор Thermor Evidence 3 Elec 500 Вт",
+        "article": "EVIDENCE500",
+        "manufacturer": "Thermor",
+        "brand": "Thermor",
+        "price": "8990",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "/demo-catalog/products/demo-thermor-evidence-05",
+        "attributes": {
+          "model": "Evidence 3 Elec",
+          "mounting_type": "настенный",
+          "power": 0.5,
+          "voltage": 230
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-THM-005"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-thermor-evidence-10",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-THM-010",
+        "title": "Конвектор Thermor Evidence 3 Elec 1000 Вт",
+        "article": "EVIDENCE1000",
+        "manufacturer": "Thermor",
+        "brand": "Thermor",
+        "price": "10990",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "/demo-catalog/products/demo-thermor-evidence-10",
+        "attributes": {
+          "model": "Evidence 3 Elec",
+          "mounting_type": "настенный",
+          "power": 1.0,
+          "voltage": 230
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-THM-010"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-thermor-evidence-15",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-THM-015",
+        "title": "Конвектор Thermor Evidence 3 Elec 1500 Вт",
+        "article": "EVIDENCE1500",
+        "manufacturer": "Thermor",
+        "brand": "Thermor",
+        "price": "12490",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "/demo-catalog/products/demo-thermor-evidence-15",
+        "attributes": {
+          "model": "Evidence 3 Elec",
+          "mounting_type": "настенный",
+          "power": 1.5,
+          "voltage": 230
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-THM-015"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-floor-eva-1000",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-FLR-EVA1000",
+        "title": "Внутрипольный конвектор EVA KB.80.258.1000",
+        "article": "KB.80.258.1000",
+        "manufacturer": "EVA",
+        "brand": "EVA",
+        "price": "31800",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "/demo-catalog/products/demo-floor-eva-1000",
+        "attributes": {
+          "dimensions": "258x80x1000",
+          "model": "KB",
+          "mounting_type": "внутрипольный",
+          "power": 0.57
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-FLR-EVA1000"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-floor-kzto-1000",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-FLR-KZ1000",
+        "title": "Встраиваемый конвектор КЗТО Бриз 260×80×1000",
+        "article": "БРИЗ-260-80-1000",
+        "manufacturer": "КЗТО Радиатор",
+        "brand": "КЗТО",
+        "price": "28900",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "/demo-catalog/products/demo-floor-kzto-1000",
+        "attributes": {
+          "dimensions": "260x80x1000",
+          "model": "Бриз",
+          "mounting_type": "внутрипольный",
+          "power": 0.54
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-FLR-KZ1000"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-floor-kzto-1500",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-FLR-KZ1500",
+        "title": "Встраиваемый конвектор КЗТО Бриз 260×80×1500",
+        "article": "БРИЗ-260-80-1500",
+        "manufacturer": "КЗТО Радиатор",
+        "brand": "КЗТО",
+        "price": "34900",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "/demo-catalog/products/demo-floor-kzto-1500",
+        "attributes": {
+          "dimensions": "260x80x1500",
+          "model": "Бриз",
+          "mounting_type": "внутрипольный",
+          "power": 0.81
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-FLR-KZ1500"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-floor-kzto-2000",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-FLR-KZ2000",
+        "title": "Встраиваемый конвектор КЗТО Бриз 260×80×2000",
+        "article": "БРИЗ-260-80-2000",
+        "manufacturer": "КЗТО Радиатор",
+        "brand": "КЗТО",
+        "price": "41900",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": false,
+        "availability_text": "Под заказ",
+        "url": "/demo-catalog/products/demo-floor-kzto-2000",
+        "attributes": {
+          "dimensions": "260x80x2000",
+          "model": "Бриз",
+          "mounting_type": "внутрипольный",
+          "power": 1.08
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-FLR-KZ2000"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-floor-techno-1000",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-FLR-TC1000",
+        "title": "Внутрипольный конвектор Techno Usual KVZ 250-85-1000",
+        "article": "KVZ-250-85-1000",
+        "manufacturer": "Techno",
+        "brand": "Techno",
+        "price": "26700",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "/demo-catalog/products/demo-floor-techno-1000",
+        "attributes": {
+          "dimensions": "250x85x1000",
+          "model": "Usual KVZ",
+          "mounting_type": "внутрипольный",
+          "power": 0.51
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-FLR-TC1000"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-floor-varmann-1000",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-FLR-VM1000",
+        "title": "Внутрипольный конвектор Varmann Qtherm 230×90×1000",
+        "article": "QTHERM-230-90-1000",
+        "manufacturer": "Varmann",
+        "brand": "Varmann",
+        "price": "45900",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": false,
+        "availability_text": "Под заказ",
+        "url": "/demo-catalog/products/demo-floor-varmann-1000",
+        "attributes": {
+          "dimensions": "230x90x1000",
+          "features": "вентилятор",
+          "model": "Qtherm",
+          "mounting_type": "внутрипольный",
+          "power": 0.88
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-FLR-VM1000"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "demo-mat-150-2",
+        "provider": "local_catalog",
+        "source_item_id": "ADS-MAT-1502",
+        "title": "Нагревательный мат Warmstad 150 Вт/м², 2 м²",
+        "article": "WSM-300",
+        "manufacturer": "Warmstad",
+        "brand": "Warmstad",
+        "price": "6290",
+        "currency": "RUB",
+        "price_unit": "компл.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "/demo-catalog/products/demo-mat-150-2",
+        "attributes": {
+          "area": 2,
+          "model": "WSM-300",
+          "power": 0.3,
+          "power_density": 150,
+          "voltage": 230
+        },
+        "retrieved_at": "2026-10-05T13:22:06.520870Z",
+        "data_provenance": {
+          "source": "averon_demo_store",
+          "source_item_id": "ADS-MAT-1502"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "demo-nobo-nfk4n-07",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-NOBO-007",
+          "title": "Электрический конвектор NOBO NFK4N 07, 750 Вт",
+          "article": "NFK4N07",
+          "manufacturer": "NOBO",
+          "brand": "NOBO",
+          "price": "14990",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "/demo-catalog/products/demo-nobo-nfk4n-07",
+          "attributes": {
+            "model": "NFK4N 07",
+            "mounting_type": "настенный",
+            "power": 0.75,
+            "protection_class": "IP24",
+            "voltage": 230
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-NOBO-007"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "MATCH",
+        "rank": 1,
+        "matched_attributes": [
+          "model",
+          "power",
+          "manufacturer"
+        ],
+        "supporting_attributes": [],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Совпало: model, power, manufacturer",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": []
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-adax-clea-h-07",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-ADAX-007",
+          "title": "Конвектор ADAX Clea H 07, 750 Вт",
+          "article": "CLEAH07",
+          "manufacturer": "ADAX",
+          "brand": "ADAX",
+          "price": "13950",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "/demo-catalog/products/demo-adax-clea-h-07",
+          "attributes": {
+            "model": "Clea H 07",
+            "mounting_type": "настенный",
+            "power": 0.75,
+            "protection_class": "IP24",
+            "voltage": 230
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-ADAX-007"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "ALTERNATIVE",
+        "rank": 2,
+        "matched_attributes": [
+          "power"
+        ],
+        "supporting_attributes": [],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Совпало: power; Отличается: model, manufacturer",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model",
+            "manufacturer"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-thermor-evidence-07",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-THM-007",
+          "title": "Конвектор Thermor Evidence 3 Elec 750 Вт",
+          "article": "EVIDENCE750",
+          "manufacturer": "Thermor",
+          "brand": "Thermor",
+          "price": "9990",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": false,
+          "availability_text": "Ожидается поставка",
+          "url": "/demo-catalog/products/demo-thermor-evidence-07",
+          "attributes": {
+            "model": "Evidence 3 Elec",
+            "mounting_type": "настенный",
+            "power": 0.75,
+            "voltage": 230
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-THM-007"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "ALTERNATIVE",
+        "rank": 3,
+        "matched_attributes": [
+          "power"
+        ],
+        "supporting_attributes": [],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Совпало: power; Отличается: model, manufacturer",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model",
+            "manufacturer"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-regulator-nobo-orion700",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-REG-OR700",
+          "title": "Система управления конвекторами NOBO Orion 700",
+          "article": "ORION700",
+          "manufacturer": "NOBO",
+          "brand": "NOBO",
+          "price": "18990",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": false,
+          "availability_text": "Под заказ",
+          "url": "/demo-catalog/products/demo-regulator-nobo-orion700",
+          "attributes": {
+            "features": "централизованное управление",
+            "model": "Orion 700",
+            "voltage": 230
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-REG-OR700"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REVIEW",
+        "rank": 4,
+        "matched_attributes": [
+          "manufacturer"
+        ],
+        "supporting_attributes": [],
+        "conflicting_attributes": [],
+        "missing_attributes": [
+          "power"
+        ],
+        "explanation": "Совпало: manufacturer; Отличается: model; Не подтверждено: power",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-nobo-nfk4n-05",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-NOBO-005",
+          "title": "Электрический конвектор NOBO NFK4N 05, 500 Вт",
+          "article": "NFK4N05",
+          "manufacturer": "NOBO",
+          "brand": "NOBO",
+          "price": "12990",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "/demo-catalog/products/demo-nobo-nfk4n-05",
+          "attributes": {
+            "model": "NFK4N 05",
+            "mounting_type": "настенный",
+            "power": 0.5,
+            "protection_class": "IP24",
+            "voltage": 230
+          },
+          "retrieved_at": "2026-10-05T13:22:06.519866Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-NOBO-005"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REJECT",
+        "rank": 5,
+        "matched_attributes": [
+          "manufacturer"
+        ],
+        "supporting_attributes": [],
+        "conflicting_attributes": [
+          "power"
+        ],
+        "missing_attributes": [],
+        "explanation": "Совпало: manufacturer; Отличается: model; Не подходит: power",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": true,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-nobo-nfk4n-10",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-NOBO-010",
+          "title": "Электрический конвектор NOBO NFK4N 10, 1000 Вт",
+          "article": "NFK4N10",
+          "manufacturer": "NOBO",
+          "brand": "NOBO",
+          "price": "16990",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "/demo-catalog/products/demo-nobo-nfk4n-10",
+          "attributes": {
+            "model": "NFK4N 10",
+            "mounting_type": "настенный",
+            "power": 1.0,
+            "protection_class": "IP24",
+            "voltage": 230
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-NOBO-010"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REJECT",
+        "rank": 6,
+        "matched_attributes": [
+          "manufacturer"
+        ],
+        "supporting_attributes": [],
+        "conflicting_attributes": [
+          "power"
+        ],
+        "missing_attributes": [],
+        "explanation": "Совпало: manufacturer; Отличается: model; Не подходит: power",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": true,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-nobo-nfk4n-15",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-NOBO-015",
+          "title": "Электрический конвектор NOBO NFK4N 15, 1500 Вт",
+          "article": "NFK4N15",
+          "manufacturer": "NOBO",
+          "brand": "NOBO",
+          "price": "19990",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": false,
+          "availability_text": "Под заказ",
+          "url": "/demo-catalog/products/demo-nobo-nfk4n-15",
+          "attributes": {
+            "model": "NFK4N 15",
+            "mounting_type": "настенный",
+            "power": 1.5,
+            "protection_class": "IP24",
+            "voltage": 230
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-NOBO-015"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REJECT",
+        "rank": 7,
+        "matched_attributes": [
+          "manufacturer"
+        ],
+        "supporting_attributes": [],
+        "conflicting_attributes": [
+          "power"
+        ],
+        "missing_attributes": [],
+        "explanation": "Совпало: manufacturer; Отличается: model; Не подходит: power",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": true,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-adax-clea-h-05",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-ADAX-005",
+          "title": "Конвектор ADAX Clea H 05, 500 Вт",
+          "article": "CLEAH05",
+          "manufacturer": "ADAX",
+          "brand": "ADAX",
+          "price": "11950",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "/demo-catalog/products/demo-adax-clea-h-05",
+          "attributes": {
+            "model": "Clea H 05",
+            "mounting_type": "настенный",
+            "power": 0.5,
+            "protection_class": "IP24",
+            "voltage": 230
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-ADAX-005"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REJECT",
+        "rank": 8,
+        "matched_attributes": [],
+        "supporting_attributes": [],
+        "conflicting_attributes": [
+          "power"
+        ],
+        "missing_attributes": [],
+        "explanation": "Отличается: model, manufacturer; Не подходит: power",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": true,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model",
+            "manufacturer"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-adax-clea-h-10",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-ADAX-010",
+          "title": "Конвектор ADAX Clea H 10, 1000 Вт",
+          "article": "CLEAH10",
+          "manufacturer": "ADAX",
+          "brand": "ADAX",
+          "price": "15850",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": false,
+          "availability_text": "Под заказ",
+          "url": "/demo-catalog/products/demo-adax-clea-h-10",
+          "attributes": {
+            "model": "Clea H 10",
+            "mounting_type": "настенный",
+            "power": 1.0,
+            "protection_class": "IP24",
+            "voltage": 230
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-ADAX-010"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REJECT",
+        "rank": 9,
+        "matched_attributes": [],
+        "supporting_attributes": [],
+        "conflicting_attributes": [
+          "power"
+        ],
+        "missing_attributes": [],
+        "explanation": "Отличается: model, manufacturer; Не подходит: power",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": true,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model",
+            "manufacturer"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-adax-clea-h-15",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-ADAX-015",
+          "title": "Конвектор ADAX Clea H 15, 1500 Вт",
+          "article": "CLEAH15",
+          "manufacturer": "ADAX",
+          "brand": "ADAX",
+          "price": "18750",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "/demo-catalog/products/demo-adax-clea-h-15",
+          "attributes": {
+            "model": "Clea H 15",
+            "mounting_type": "настенный",
+            "power": 1.5,
+            "protection_class": "IP24",
+            "voltage": 230
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-ADAX-015"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REJECT",
+        "rank": 10,
+        "matched_attributes": [],
+        "supporting_attributes": [],
+        "conflicting_attributes": [
+          "power"
+        ],
+        "missing_attributes": [],
+        "explanation": "Отличается: model, manufacturer; Не подходит: power",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": true,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model",
+            "manufacturer"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-floor-eva-1000",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-FLR-EVA1000",
+          "title": "Внутрипольный конвектор EVA KB.80.258.1000",
+          "article": "KB.80.258.1000",
+          "manufacturer": "EVA",
+          "brand": "EVA",
+          "price": "31800",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "/demo-catalog/products/demo-floor-eva-1000",
+          "attributes": {
+            "dimensions": "258x80x1000",
+            "model": "KB",
+            "mounting_type": "внутрипольный",
+            "power": 0.57
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-FLR-EVA1000"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REJECT",
+        "rank": 11,
+        "matched_attributes": [],
+        "supporting_attributes": [],
+        "conflicting_attributes": [
+          "power"
+        ],
+        "missing_attributes": [],
+        "explanation": "Отличается: model, manufacturer; Не подходит: power",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": true,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model",
+            "manufacturer"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-floor-kzto-1000",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-FLR-KZ1000",
+          "title": "Встраиваемый конвектор КЗТО Бриз 260×80×1000",
+          "article": "БРИЗ-260-80-1000",
+          "manufacturer": "КЗТО Радиатор",
+          "brand": "КЗТО",
+          "price": "28900",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "/demo-catalog/products/demo-floor-kzto-1000",
+          "attributes": {
+            "dimensions": "260x80x1000",
+            "model": "Бриз",
+            "mounting_type": "внутрипольный",
+            "power": 0.54
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-FLR-KZ1000"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REJECT",
+        "rank": 12,
+        "matched_attributes": [],
+        "supporting_attributes": [],
+        "conflicting_attributes": [
+          "power"
+        ],
+        "missing_attributes": [],
+        "explanation": "Отличается: model, manufacturer; Не подходит: power",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": true,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model",
+            "manufacturer"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-floor-kzto-1500",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-FLR-KZ1500",
+          "title": "Встраиваемый конвектор КЗТО Бриз 260×80×1500",
+          "article": "БРИЗ-260-80-1500",
+          "manufacturer": "КЗТО Радиатор",
+          "brand": "КЗТО",
+          "price": "34900",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "/demo-catalog/products/demo-floor-kzto-1500",
+          "attributes": {
+            "dimensions": "260x80x1500",
+            "model": "Бриз",
+            "mounting_type": "внутрипольный",
+            "power": 0.81
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-FLR-KZ1500"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REJECT",
+        "rank": 13,
+        "matched_attributes": [],
+        "supporting_attributes": [],
+        "conflicting_attributes": [
+          "power"
+        ],
+        "missing_attributes": [],
+        "explanation": "Отличается: model, manufacturer; Не подходит: power",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": true,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model",
+            "manufacturer"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-floor-kzto-2000",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-FLR-KZ2000",
+          "title": "Встраиваемый конвектор КЗТО Бриз 260×80×2000",
+          "article": "БРИЗ-260-80-2000",
+          "manufacturer": "КЗТО Радиатор",
+          "brand": "КЗТО",
+          "price": "41900",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": false,
+          "availability_text": "Под заказ",
+          "url": "/demo-catalog/products/demo-floor-kzto-2000",
+          "attributes": {
+            "dimensions": "260x80x2000",
+            "model": "Бриз",
+            "mounting_type": "внутрипольный",
+            "power": 1.08
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-FLR-KZ2000"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REJECT",
+        "rank": 14,
+        "matched_attributes": [],
+        "supporting_attributes": [],
+        "conflicting_attributes": [
+          "power"
+        ],
+        "missing_attributes": [],
+        "explanation": "Отличается: model, manufacturer; Не подходит: power",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": true,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model",
+            "manufacturer"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-floor-techno-1000",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-FLR-TC1000",
+          "title": "Внутрипольный конвектор Techno Usual KVZ 250-85-1000",
+          "article": "KVZ-250-85-1000",
+          "manufacturer": "Techno",
+          "brand": "Techno",
+          "price": "26700",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "/demo-catalog/products/demo-floor-techno-1000",
+          "attributes": {
+            "dimensions": "250x85x1000",
+            "model": "Usual KVZ",
+            "mounting_type": "внутрипольный",
+            "power": 0.51
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-FLR-TC1000"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REJECT",
+        "rank": 15,
+        "matched_attributes": [],
+        "supporting_attributes": [],
+        "conflicting_attributes": [
+          "power"
+        ],
+        "missing_attributes": [],
+        "explanation": "Отличается: model, manufacturer; Не подходит: power",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": true,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model",
+            "manufacturer"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-floor-varmann-1000",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-FLR-VM1000",
+          "title": "Внутрипольный конвектор Varmann Qtherm 230×90×1000",
+          "article": "QTHERM-230-90-1000",
+          "manufacturer": "Varmann",
+          "brand": "Varmann",
+          "price": "45900",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": false,
+          "availability_text": "Под заказ",
+          "url": "/demo-catalog/products/demo-floor-varmann-1000",
+          "attributes": {
+            "dimensions": "230x90x1000",
+            "features": "вентилятор",
+            "model": "Qtherm",
+            "mounting_type": "внутрипольный",
+            "power": 0.88
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-FLR-VM1000"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REJECT",
+        "rank": 16,
+        "matched_attributes": [],
+        "supporting_attributes": [],
+        "conflicting_attributes": [
+          "power"
+        ],
+        "missing_attributes": [],
+        "explanation": "Отличается: model, manufacturer; Не подходит: power",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": true,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model",
+            "manufacturer"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-mat-150-2",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-MAT-1502",
+          "title": "Нагревательный мат Warmstad 150 Вт/м², 2 м²",
+          "article": "WSM-300",
+          "manufacturer": "Warmstad",
+          "brand": "Warmstad",
+          "price": "6290",
+          "currency": "RUB",
+          "price_unit": "компл.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "/demo-catalog/products/demo-mat-150-2",
+          "attributes": {
+            "area": 2,
+            "model": "WSM-300",
+            "power": 0.3,
+            "power_density": 150,
+            "voltage": 230
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-MAT-1502"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REJECT",
+        "rank": 17,
+        "matched_attributes": [],
+        "supporting_attributes": [],
+        "conflicting_attributes": [
+          "power"
+        ],
+        "missing_attributes": [],
+        "explanation": "Отличается: model, manufacturer; Не подходит: power",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": true,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model",
+            "manufacturer"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-thermor-evidence-05",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-THM-005",
+          "title": "Конвектор Thermor Evidence 3 Elec 500 Вт",
+          "article": "EVIDENCE500",
+          "manufacturer": "Thermor",
+          "brand": "Thermor",
+          "price": "8990",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "/demo-catalog/products/demo-thermor-evidence-05",
+          "attributes": {
+            "model": "Evidence 3 Elec",
+            "mounting_type": "настенный",
+            "power": 0.5,
+            "voltage": 230
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-THM-005"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REJECT",
+        "rank": 18,
+        "matched_attributes": [],
+        "supporting_attributes": [],
+        "conflicting_attributes": [
+          "power"
+        ],
+        "missing_attributes": [],
+        "explanation": "Отличается: model, manufacturer; Не подходит: power",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": true,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model",
+            "manufacturer"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-thermor-evidence-10",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-THM-010",
+          "title": "Конвектор Thermor Evidence 3 Elec 1000 Вт",
+          "article": "EVIDENCE1000",
+          "manufacturer": "Thermor",
+          "brand": "Thermor",
+          "price": "10990",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "/demo-catalog/products/demo-thermor-evidence-10",
+          "attributes": {
+            "model": "Evidence 3 Elec",
+            "mounting_type": "настенный",
+            "power": 1.0,
+            "voltage": 230
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-THM-010"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REJECT",
+        "rank": 19,
+        "matched_attributes": [],
+        "supporting_attributes": [],
+        "conflicting_attributes": [
+          "power"
+        ],
+        "missing_attributes": [],
+        "explanation": "Отличается: model, manufacturer; Не подходит: power",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": true,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model",
+            "manufacturer"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "demo-thermor-evidence-15",
+          "provider": "local_catalog",
+          "source_item_id": "ADS-THM-015",
+          "title": "Конвектор Thermor Evidence 3 Elec 1500 Вт",
+          "article": "EVIDENCE1500",
+          "manufacturer": "Thermor",
+          "brand": "Thermor",
+          "price": "12490",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "/demo-catalog/products/demo-thermor-evidence-15",
+          "attributes": {
+            "model": "Evidence 3 Elec",
+            "mounting_type": "настенный",
+            "power": 1.5,
+            "voltage": 230
+          },
+          "retrieved_at": "2026-10-05T13:22:06.520870Z",
+          "data_provenance": {
+            "source": "averon_demo_store",
+            "source_item_id": "ADS-THM-015"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REJECT",
+        "rank": 20,
+        "matched_attributes": [],
+        "supporting_attributes": [],
+        "conflicting_attributes": [
+          "power"
+        ],
+        "missing_attributes": [],
+        "explanation": "Отличается: model, manufacturer; Не подходит: power",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": true,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": [
+            "model",
+            "manufacturer"
+          ]
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 0.004098,
+      "matching_s": 0.002279,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false
+  }
+}

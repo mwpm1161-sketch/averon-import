@@ -1,0 +1,72 @@
+{
+  "attempts": [
+    {
+      "actual_cost_rub": null,
+      "dispatch_intent_at": "2026-11-12T06:15:56.311371+00:00",
+      "dispatched_at": "2026-11-12T06:15:56.316388+00:00",
+      "elapsed_s": 0.01754970010370016,
+      "finish_reason": null,
+      "finished_at": "2026-11-12T06:15:56.323411+00:00",
+      "http_status": null,
+      "request_latency_ms": null,
+      "request_started": true,
+      "reserved_cost_rub": "0.005",
+      "reserved_input_tokens": 10,
+      "reserved_output_tokens": 10,
+      "safe_error_code": "synthetic_timeout",
+      "started_at": "2026-11-12T06:15:56.305351+00:00",
+      "state": "unknown_outcome",
+      "usage": null
+    },
+    {
+      "actual_cost_rub": "0.0044",
+      "dispatch_intent_at": "2026-11-12T06:15:56.573892+00:00",
+      "dispatched_at": "2026-11-12T06:15:56.577906+00:00",
+      "elapsed_s": 0.028017300181090832,
+      "finish_reason": null,
+      "finished_at": "2026-11-12T06:15:56.592955+00:00",
+      "http_status": null,
+      "request_latency_ms": null,
+      "request_started": true,
+      "reserved_cost_rub": "0.005",
+      "reserved_input_tokens": 10,
+      "reserved_output_tokens": 10,
+      "safe_error_code": null,
+      "started_at": "2026-11-12T06:15:56.564810+00:00",
+      "state": "completed",
+      "usage": {
+        "cached_input_tokens": null,
+        "input_tokens": 10,
+        "output_tokens": 8,
+        "reasoning_tokens": null
+      }
+    }
+  ],
+  "configuration_fingerprint": "e3ad96cdb02a7e4c00752622568f0da7fc718173e6c6f9266b851e0e8b7cb30c",
+  "extraction": {
+    "error_code": null,
+    "extraction_fingerprint": "3e3be9b96ae1530a4fbc67533289ddcfe586df33f2fd1400c87d88686efe2480",
+    "issues": [],
+    "page_handwriting": [],
+    "page_number": 1,
+    "raw_model_payload": {
+      "future_vendor_field": "SYNTHETIC_ONLY_RAW_FIELD",
+      "handwritten_replacements": [],
+      "page": 1,
+      "tables": [],
+      "unreadable_fragments": []
+    },
+    "source_document_id": "pdf-sha256:05ca51fe2ba68bd8dd748e3dd7270eff8f8f8fe391e076f711c8f8b4c8d6007c",
+    "status": "no_specification",
+    "tables": [],
+    "unreadable_fragments": []
+  },
+  "model_id": "synthetic-model",
+  "model_version": "synthetic-v1",
+  "page_number": 1,
+  "prompt_version": "prompt-v1",
+  "provider_id": "mock-vision",
+  "schema_version": "schema-v1",
+  "state": "completed",
+  "updated_at": "2026-11-12T06:15:56.592955+00:00"
+}

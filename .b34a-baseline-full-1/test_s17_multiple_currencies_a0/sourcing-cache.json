@@ -1,0 +1,520 @@
+{
+  "__intents__": {
+    "intent:v2:e75c43c42ff7989c877b3341c03f0542f33eb5a797b83b359c7cfb668bcab008": {
+      "intent": {
+        "source_row_id": "r",
+        "source_text": "Клапан шт.",
+        "product_class": "арматура",
+        "normalized_name": "Клапан",
+        "manufacturer": "",
+        "brand": "",
+        "model": "",
+        "article": "",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {},
+        "quantity": "1",
+        "unit": "шт.",
+        "search_queries": [
+          "Клапан",
+          "Клапан"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Клапан",
+            "unit": "шт.",
+            "quantity": "1"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": []
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "r",
+          "source_text": "Клапан шт.",
+          "product_class": "арматура",
+          "normalized_name": "Клапан",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "1",
+          "unit": "шт.",
+          "search_queries": [
+            "Клапан",
+            "Клапан"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан",
+              "unit": "шт.",
+              "quantity": "1"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "r",
+          "source_text": "Клапан шт.",
+          "product_class": "арматура",
+          "normalized_name": "Клапан",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "1",
+          "unit": "шт.",
+          "search_queries": [
+            "Клапан",
+            "Клапан"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан",
+              "unit": "шт.",
+              "quantity": "1"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    },
+    "intent:v2:10be809004049c0ae06a18995cb3dbce45f6e1c537c2b242844ffb99111644ab": {
+      "intent": {
+        "source_row_id": "e",
+        "source_text": "Насос шт.",
+        "product_class": "насосное оборудование",
+        "normalized_name": "Насос",
+        "manufacturer": "",
+        "brand": "",
+        "model": "",
+        "article": "",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {},
+        "quantity": "1",
+        "unit": "шт.",
+        "search_queries": [
+          "Насос",
+          "Насос"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Насос",
+            "unit": "шт.",
+            "quantity": "1"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": []
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "e",
+          "source_text": "Насос шт.",
+          "product_class": "насосное оборудование",
+          "normalized_name": "Насос",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "1",
+          "unit": "шт.",
+          "search_queries": [
+            "Насос",
+            "Насос"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Насос",
+              "unit": "шт.",
+              "quantity": "1"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "e",
+          "source_text": "Насос шт.",
+          "product_class": "насосное оборудование",
+          "normalized_name": "Насос",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "1",
+          "unit": "шт.",
+          "search_queries": [
+            "Насос",
+            "Насос"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Насос",
+              "unit": "шт.",
+              "quantity": "1"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    }
+  },
+  "search:v2:local_catalog:1:b65ae1c37660abc8a632804948d31c1a4c4df5a94052962b5eabeba214ae412c:20": {
+    "intent": {
+      "source_row_id": "r",
+      "source_text": "Клапан шт.",
+      "product_class": "арматура",
+      "normalized_name": "Клапан",
+      "manufacturer": "",
+      "brand": "",
+      "model": "",
+      "article": "",
+      "attributes": {},
+      "required_attributes": {},
+      "preferred_attributes": {},
+      "quantity": "1",
+      "unit": "шт.",
+      "search_queries": [
+        "Клапан",
+        "Клапан"
+      ],
+      "evidence": {
+        "source_fields": {
+          "name": "Клапан",
+          "unit": "шт.",
+          "quantity": "1"
+        },
+        "mode": "deterministic_fallback"
+      },
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": {
+      "offer_id": "rub",
+      "provider": "local_catalog",
+      "source_item_id": "source-1",
+      "title": "Клапан RUB",
+      "article": "",
+      "manufacturer": "",
+      "brand": "",
+      "price": "10",
+      "currency": "RUB",
+      "price_unit": "шт.",
+      "availability": true,
+      "availability_text": "В наличии",
+      "url": "https://catalog.example/offer-1",
+      "attributes": {
+        "diameter": 50,
+        "pressure": 16
+      },
+      "retrieved_at": "2026-11-12T06:06:53.612992Z",
+      "data_provenance": {
+        "source": "fixture",
+        "source_item_id": "source-1"
+      },
+      "history_retrieval_classification": null
+    },
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "rub",
+        "provider": "local_catalog",
+        "source_item_id": "source-1",
+        "title": "Клапан RUB",
+        "article": "",
+        "manufacturer": "",
+        "brand": "",
+        "price": "10",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "https://catalog.example/offer-1",
+        "attributes": {
+          "diameter": 50,
+          "pressure": 16
+        },
+        "retrieved_at": "2026-11-12T06:06:53.612992Z",
+        "data_provenance": {
+          "source": "fixture",
+          "source_item_id": "source-1"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "rub",
+          "provider": "local_catalog",
+          "source_item_id": "source-1",
+          "title": "Клапан RUB",
+          "article": "",
+          "manufacturer": "",
+          "brand": "",
+          "price": "10",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "https://catalog.example/offer-1",
+          "attributes": {
+            "diameter": 50,
+            "pressure": 16
+          },
+          "retrieved_at": "2026-11-12T06:06:53.612992Z",
+          "data_provenance": {
+            "source": "fixture",
+            "source_item_id": "source-1"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "LIKELY_MATCH",
+        "rank": 1,
+        "matched_attributes": [],
+        "supporting_attributes": [
+          "normalized_name"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Поддерживается: normalized_name",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "normalized_name"
+          ],
+          "model_evidence_source": "",
+          "preferred_differences": []
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 0.000932,
+      "matching_s": 0.000101,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false,
+    "provider_outcomes": [],
+    "commercial_evidence": [],
+    "commercial_selection_state": null,
+    "commercial_selection_reasons": []
+  },
+  "search:v2:local_catalog:1:33e36553df8ba6dabb5d860b62981e87bf6bf65dafd2f939963ced9aa00a4e94:20": {
+    "intent": {
+      "source_row_id": "e",
+      "source_text": "Насос шт.",
+      "product_class": "насосное оборудование",
+      "normalized_name": "Насос",
+      "manufacturer": "",
+      "brand": "",
+      "model": "",
+      "article": "",
+      "attributes": {},
+      "required_attributes": {},
+      "preferred_attributes": {},
+      "quantity": "1",
+      "unit": "шт.",
+      "search_queries": [
+        "Насос",
+        "Насос"
+      ],
+      "evidence": {
+        "source_fields": {
+          "name": "Насос",
+          "unit": "шт.",
+          "quantity": "1"
+        },
+        "mode": "deterministic_fallback"
+      },
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": {
+      "offer_id": "eur",
+      "provider": "local_catalog",
+      "source_item_id": "source-1",
+      "title": "Насос EUR",
+      "article": "",
+      "manufacturer": "",
+      "brand": "",
+      "price": "20",
+      "currency": "EUR",
+      "price_unit": "шт.",
+      "availability": true,
+      "availability_text": "В наличии",
+      "url": "https://catalog.example/offer-1",
+      "attributes": {
+        "diameter": 50,
+        "pressure": 16
+      },
+      "retrieved_at": "2026-11-12T06:06:53.612992Z",
+      "data_provenance": {
+        "source": "fixture",
+        "source_item_id": "source-1"
+      },
+      "history_retrieval_classification": null
+    },
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "eur",
+        "provider": "local_catalog",
+        "source_item_id": "source-1",
+        "title": "Насос EUR",
+        "article": "",
+        "manufacturer": "",
+        "brand": "",
+        "price": "20",
+        "currency": "EUR",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "https://catalog.example/offer-1",
+        "attributes": {
+          "diameter": 50,
+          "pressure": 16
+        },
+        "retrieved_at": "2026-11-12T06:06:53.612992Z",
+        "data_provenance": {
+          "source": "fixture",
+          "source_item_id": "source-1"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "eur",
+          "provider": "local_catalog",
+          "source_item_id": "source-1",
+          "title": "Насос EUR",
+          "article": "",
+          "manufacturer": "",
+          "brand": "",
+          "price": "20",
+          "currency": "EUR",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "https://catalog.example/offer-1",
+          "attributes": {
+            "diameter": 50,
+            "pressure": 16
+          },
+          "retrieved_at": "2026-11-12T06:06:53.612992Z",
+          "data_provenance": {
+            "source": "fixture",
+            "source_item_id": "source-1"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "LIKELY_MATCH",
+        "rank": 1,
+        "matched_attributes": [],
+        "supporting_attributes": [
+          "normalized_name"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Поддерживается: normalized_name",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "normalized_name"
+          ],
+          "model_evidence_source": "",
+          "preferred_differences": []
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 0.000964,
+      "matching_s": 0.000124,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false,
+    "provider_outcomes": [],
+    "commercial_evidence": [],
+    "commercial_selection_state": null,
+    "commercial_selection_reasons": []
+  }
+}

@@ -1,0 +1,123 @@
+{
+  "search:v2:manual-fixture:manual-fixture-1:af5b3d39bad9968331d232c9915fff4b2a0f377f11a7138709f31e30ab31ffa6:20": {
+    "intent": {
+      "source_row_id": "manual-1",
+      "source_text": "Насос циркуляционный MAGNA3 32-80 Grundfos шт.",
+      "product_class": "насосное оборудование",
+      "normalized_name": "Насос циркуляционный",
+      "manufacturer": "Grundfos",
+      "brand": "Grundfos",
+      "model": "MAGNA3 32-80",
+      "article": "",
+      "attributes": {},
+      "required_attributes": {},
+      "preferred_attributes": {
+        "manufacturer": "Grundfos"
+      },
+      "quantity": "2",
+      "unit": "шт.",
+      "search_queries": [
+        "Насос циркуляционный",
+        "Насос циркуляционный MAGNA3 32-80"
+      ],
+      "evidence": {
+        "source_fields": {
+          "name": "Насос циркуляционный",
+          "type_mark": "MAGNA3 32-80",
+          "manufacturer": "Grundfos",
+          "unit": "шт.",
+          "quantity": "2"
+        },
+        "mode": "deterministic_fallback"
+      },
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": null,
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "manual-offer",
+        "provider": "manual-fixture",
+        "source_item_id": "catalog-1",
+        "title": "Насос циркуляционный MAGNA3 32-80",
+        "article": "",
+        "manufacturer": "",
+        "brand": "",
+        "price": "100.00",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "",
+        "attributes": {},
+        "retrieved_at": "2026-10-16T05:18:16.024601Z",
+        "data_provenance": {
+          "source": "fixture"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "manual-offer",
+          "provider": "manual-fixture",
+          "source_item_id": "catalog-1",
+          "title": "Насос циркуляционный MAGNA3 32-80",
+          "article": "",
+          "manufacturer": "",
+          "brand": "",
+          "price": "100.00",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "",
+          "attributes": {},
+          "retrieved_at": "2026-10-16T05:18:16.024601Z",
+          "data_provenance": {
+            "source": "fixture"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REVIEW",
+        "rank": 1,
+        "matched_attributes": [],
+        "supporting_attributes": [
+          "model"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [
+          "manufacturer"
+        ],
+        "explanation": "Поддерживается по title: model; Не подтверждено: manufacturer",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "model"
+          ],
+          "model_evidence_source": "title",
+          "preferred_differences": []
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 4e-06,
+      "matching_s": 0.000152,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false,
+    "provider_outcomes": [],
+    "commercial_evidence": [],
+    "commercial_selection_state": null,
+    "commercial_selection_reasons": []
+  }
+}

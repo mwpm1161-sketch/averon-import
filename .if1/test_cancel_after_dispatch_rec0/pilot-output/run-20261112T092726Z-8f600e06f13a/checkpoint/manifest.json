@@ -1,0 +1,15 @@
+{
+  "format_version": 2,
+  "identity": {
+    "adapter_fingerprint": "bb95a1c132071bfa80f911423ea6a60c59282c74e6d9d850a9eb6b1f416084c8",
+    "page_count": 3,
+    "private_adapter_scope_fingerprint": "263b70e496842a188c595e1c7ff66d08dc4936500397698b57c3afa9095b1ccc",
+    "processing_fingerprint": "6d7449b1a7dfadd135314e2306f2e2e805013ea7757e05e4d84029953c17b4e7",
+    "run_id": "7812617493b04b46aa560981a346b93b",
+    "source_document_id": "pdf-sha256:44b6b963ca625362dda1b284e5f602727518d98fed318895ae026e324f150028",
+    "source_mtime_ns": 1794475646616367500,
+    "source_sha256": "44b6b963ca625362dda1b284e5f602727518d98fed318895ae026e324f150028",
+    "source_size_bytes": 1495
+  },
+  "identity_fingerprint": "92f375356426d5d0430c316ef6b55e98176b5cd6bb63dd177653af39eff0c48f"
+}

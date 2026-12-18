@@ -1,0 +1,558 @@
+diff --git a/averon_import/services/one_c_history/service.py b/averon_import/services/one_c_history/service.py
+index e55be0cb6fd4a996870f21cbd2a22beb6db06e0b..500f9879bcf2e7bf110330cabfaae58bb59db100 100644
+--- a/averon_import/services/one_c_history/service.py
++++ b/averon_import/services/one_c_history/service.py
+@@ -212,6 +212,32 @@ class OneCHistoryImportService:
+                     detected["group_field_mapping"]["warehouse"] = None
+                 detected["field_mapping"] = dict(detected["event_field_mapping"])
+                 detected["item_name_parse_strategy"] = profile_to_apply.item_name_parse_strategy
++            ambiguities = detected.get("ambiguous_header_fields", {"group": {}, "event": {}})
++            has_ambiguous_headers = any(bool(ambiguities.get(role)) for role in ("group", "event"))
++            legacy_ambiguous_profile = bool(
++                has_ambiguous_headers
++                and profile_to_apply is not None
++                and profile_to_apply.parser_version < PARSER_VERSION
++            )
++            if legacy_ambiguous_profile:
++                for field in ambiguities.get("event", {}):
++                    detected["event_field_mapping"][field] = None
++                for field in ambiguities.get("group", {}):
++                    detected["group_field_mapping"][field] = None
++                detected["field_mapping"] = dict(detected["event_field_mapping"])
++            profile_maps_ambiguities = all(
++                mapping.get(field) in indexes
++                for role, mapping in (
++                    ("group", detected["group_field_mapping"]),
++                    ("event", detected["event_field_mapping"]),
++                )
++                for field, indexes in ambiguities.get(role, {}).items()
++            )
++            trusted_ambiguous_profile = bool(
++                profile_to_apply is not None
++                and profile_to_apply.parser_version >= PARSER_VERSION
++                and profile_maps_ambiguities
++            )
+             if selected_profile:
+                 profile_revision = selected_profile.revision
+             group_mapping = detected["group_field_mapping"]
+@@ -222,7 +248,9 @@ class OneCHistoryImportService:
+                 event_mapping.get(name) is not None
+                 for name in ("quantity", "reported_unit_price_gross", "amount_gross")
+                 )
+-            ) or (detected.get("warehouse_header_ambiguous") and event_mapping.get("warehouse") is None)
++            ) or (detected.get("warehouse_header_ambiguous") and event_mapping.get("warehouse") is None) or (
++                has_ambiguous_headers and not trusted_ambiguous_profile
++            )
+             parsed = None
+             if not mapping_required:
+                 parsed = await asyncio.to_thread(
+@@ -299,6 +327,7 @@ class OneCHistoryImportService:
+             "group_header_signature": detected.get("group_header_signature"),
+             "event_header_signature": detected.get("event_header_signature"),
+             "item_name_parse_strategy": detected["item_name_parse_strategy"],
++            "ambiguous_header_fields": detected.get("ambiguous_header_fields", {}),
+             "warehouse_header_ambiguous": bool(detected.get("warehouse_header_ambiguous")),
+         }
+         return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+@@ -363,6 +392,18 @@ class OneCHistoryImportService:
+                 "count": 1,
+                 "message": "Найдено несколько совместимых профилей. Выберите профиль импорта.",
+             })
++        elif record.mapping_required and any(
++            bool(detected.get("ambiguous_header_fields", {}).get(role))
++            for role in ("group", "event")
++        ):
++            warnings.insert(0, {
++                "code": "ambiguous_headers",
++                "count": sum(
++                    len(detected.get("ambiguous_header_fields", {}).get(role, {}))
++                    for role in ("group", "event")
++                ),
++                "message": "Повторяются заголовки значимых полей. Выберите нужные столбцы вручную и проверьте сопоставление.",
++            })
+         elif record.mapping_required:
+             warnings.insert(0, {
+                 "code": "mapping_required",
+@@ -388,6 +429,7 @@ class OneCHistoryImportService:
+                 "field_mapping": detected["field_mapping"],
+                 "group_field_mapping": detected.get("group_field_mapping", {}),
+                 "event_field_mapping": detected.get("event_field_mapping", detected["field_mapping"]),
++                "ambiguous_header_fields": detected.get("ambiguous_header_fields", {"group": {}, "event": {}}),
+                 "warehouse_header_ambiguous": bool(detected.get("warehouse_header_ambiguous")),
+                 "item_name_parse_strategy": detected["item_name_parse_strategy"],
+                 "mapping_profile_id": record.profile_id,
+@@ -429,7 +471,7 @@ class OneCHistoryImportService:
+                     "header_row", "group_header_row", "event_header_row", "headers",
+                     "group_headers", "field_mapping", "group_field_mapping",
+                     "event_field_mapping", "group_header_signature",
+-                    "event_header_signature", "header_signature", "layout_type",
++                    "event_header_signature", "header_signature", "layout_type", "ambiguous_header_fields",
+                     "item_name_parse_strategy", "warehouse_header_ambiguous",
+                 )},
+             }
+@@ -476,6 +518,13 @@ class OneCHistoryImportService:
+                 raise OneCImportError("Сопоставление содержит столбец вне заголовков.")
+             if any(index is not None and index >= len(group_headers) for index in group_mapping.values()):
+                 raise OneCImportError("Сопоставление полей группы содержит столбец вне заголовков.")
++            ambiguities = structure.get("ambiguous_header_fields", {"group": {}, "event": {}})
++            for role, role_mapping in (("group", group_mapping), ("event", event_mapping)):
++                for field, indexes in ambiguities.get(role, {}).items():
++                    if role_mapping.get(field) not in indexes:
++                        raise OneCImportError(
++                            f"Повторный заголовок поля «{field}»: выберите один из столбцов вручную."
++                        )
+             group_signature = header_signature(group_headers) if group_headers else None
+             event_signature = header_signature(headers)
+             combined_signature = (
+@@ -498,6 +547,7 @@ class OneCHistoryImportService:
+                 "field_mapping": event_mapping,
+                 "group_field_mapping": group_mapping,
+                 "event_field_mapping": event_mapping,
++                "ambiguous_header_fields": structure.get("ambiguous_header_fields", {"group": {}, "event": {}}),
+                 "item_name_parse_strategy": request.item_name_parse_strategy,
+                 "warehouse_header_ambiguous": structure.get("warehouse_header_ambiguous", False),
+             })
+@@ -622,6 +672,13 @@ class OneCHistoryImportService:
+                 raise OneCImportError("Выберите столбец «Склад» вручную: заголовок встречается несколько раз.")
+             if any(index is not None and index >= len(detected.get("group_headers", detected["headers"])) for index in group_mapping.values()):
+                 raise OneCImportError("Сопоставление полей группы содержит столбец вне заголовков.")
++            ambiguities = detected.get("ambiguous_header_fields", {"group": {}, "event": {}})
++            for role, role_mapping in (("group", group_mapping), ("event", event_mapping)):
++                for field, indexes in ambiguities.get(role, {}).items():
++                    if role_mapping.get(field) not in indexes:
++                        raise OneCImportError(
++                            f"Повторный заголовок поля «{field}»: выберите один из столбцов вручную."
++                        )
+             profile_id = request.profile_id if request.save_profile else (
+                 pending.profile_id if pending.profile_mapping_key == pending.analysis_key else None
+             )
+diff --git a/averon_import/services/one_c_history/xlsx_import.py b/averon_import/services/one_c_history/xlsx_import.py
+index bed0a6fc9ad89188a6a7601f29a813283e0862ec..b170c0cd195c7faf30b92a35ae9aeab56c4e79c0 100644
+--- a/averon_import/services/one_c_history/xlsx_import.py
++++ b/averon_import/services/one_c_history/xlsx_import.py
+@@ -23,7 +23,7 @@ from averon_import.core.unit_normalization import normalize_unit_family
+ from averon_import.services.one_c_history.models import FIELD_NAMES
+ 
+ 
+-PARSER_VERSION = 4
++PARSER_VERSION = 5
+ SUPPORTED_PROFILE_PARSER_VERSIONS = frozenset(range(1, PARSER_VERSION + 1))
+ MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+ MAX_ZIP_MEMBERS = 1500
+@@ -253,21 +253,39 @@ def header_signature(headers: list[str]) -> str:
+     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+ 
+ 
+-def _header_mapping(headers: list[str]) -> dict[str, int | None]:
+-    result: dict[str, int | None] = {key: None for key in FIELD_NAMES}
+-    for index, label in enumerate(headers):
+-        normalized = _header_key(label)
+-        for field, aliases in FIELD_ALIASES.items():
+-            if result[field] is None and normalized in aliases:
+-                result[field] = index
+-    warehouse_columns = [
+-        index for index, label in enumerate(headers)
+-        if _header_key(label) in FIELD_ALIASES["warehouse"]
+-    ]
+-    result["warehouse"] = warehouse_columns[0] if len(warehouse_columns) == 1 else None
++def _header_candidates(headers: list[str]) -> dict[str, list[int]]:
++    result: dict[str, list[int]] = {}
++    normalized = [_header_key(label) for label in headers]
++    for field, aliases in FIELD_ALIASES.items():
++        matches = [index for index, key in enumerate(normalized) if key in aliases]
++        if matches:
++            result[field] = matches
+     return result
+ 
+ 
++def _ambiguous_header_fields(headers: list[str]) -> dict[str, list[int]]:
++    return {
++        field: indexes
++        for field, indexes in _header_candidates(headers).items()
++        if len(indexes) > 1
++    }
++
++
++def _role_header_ambiguities(group_headers: list[str], event_headers: list[str]) -> dict[str, dict[str, list[int]]]:
++    return {
++        "group": _ambiguous_header_fields(group_headers),
++        "event": _ambiguous_header_fields(event_headers),
++    }
++
++
++def _header_mapping(headers: list[str]) -> dict[str, int | None]:
++    candidates = _header_candidates(headers)
++    return {
++        field: candidates[field][0] if len(candidates.get(field, [])) == 1 else None
++        for field in FIELD_NAMES
++    }
++
++
+ def _warehouse_header_ambiguous(headers: list[str]) -> bool:
+     return sum(_header_key(label) in FIELD_ALIASES["warehouse"] for label in headers) > 1
+ 
+@@ -685,7 +703,7 @@ def _detect_header(sheet) -> tuple[int, list[str], dict[str, int | None]]:
+         while headers and not headers[-1]:
+             headers.pop()
+         mapping = _header_mapping(headers)
+-        present = {field for field, index in mapping.items() if index is not None}
++        present = set(_header_candidates(headers))
+         score = len(present)
+         core = "item_name" in present and bool(present.intersection({"quantity", "reported_unit_price_gross", "amount_gross"}))
+         if core and (best is None or score > best[0]):
+@@ -736,19 +754,21 @@ def _detect_two_level_header(sheet) -> dict | None:
+         group_mapping = _header_mapping(group_headers)
+         group_mapping["warehouse"] = None
+         event_mapping = _header_mapping(event_headers)
+-        core_count = sum(event_mapping.get(field) is not None for field in (
++        group_fields = set(_header_candidates(group_headers))
++        event_fields = set(_header_candidates(event_headers))
++        core_count = sum(field in event_fields for field in (
+             "quantity", "reported_unit_price_gross", "amount_gross",
+         ))
+-        context_count = sum(event_mapping.get(field) is not None for field in (
++        context_count = sum(field in event_fields for field in (
+             "document_date", "document_reference", "counterparty", "contract",
+         ))
+-        if group_mapping.get("item_name") is None or core_count < 2 or context_count < 1:
++        if "item_name" not in group_fields or core_count < 2 or context_count < 1:
+             continue
+         # A group label row and the event header row have separate roles. Do not
+         # mistake a normal one-row flat header for a pair with item_name repeated.
+-        if event_mapping.get("item_name") is not None:
++        if "item_name" in event_fields:
+             continue
+-        score = sum(index is not None for index in event_mapping.values()) + core_count * 4 + context_count
++        score = len(event_fields) + core_count * 4 + context_count
+         candidates.append((score, -group_row, {
+             "layout_type": "hierarchical_grouped",
+             "header_row": event_row,
+@@ -759,6 +779,7 @@ def _detect_two_level_header(sheet) -> dict | None:
+             "field_mapping": event_mapping,
+             "group_field_mapping": group_mapping,
+             "event_field_mapping": event_mapping,
++            "ambiguous_header_fields": _role_header_ambiguities(group_headers, event_headers),
+             "warehouse_header_ambiguous": _warehouse_header_ambiguous(event_headers),
+             "item_name_parse_strategy": "comma_suffix_unit" if group_mapping.get("unit") is None else "none",
+         }))
+@@ -809,6 +830,9 @@ def _detect_sheet_structure(sheet) -> dict:
+         "field_mapping": mapping,
+         "group_field_mapping": group_mapping,
+         "event_field_mapping": event_mapping,
++        "ambiguous_header_fields": _role_header_ambiguities(
++            group_headers if layout_type == "hierarchical_grouped" else [], headers,
++        ),
+         "group_header_signature": group_sig,
+         "event_header_signature": header_signature(headers),
+         "header_signature": header_signature(headers),
+@@ -862,6 +886,7 @@ def inspect_sheet_mapping(
+                 "field_mapping": event_mapping, "group_field_mapping": group_mapping,
+                 "event_field_mapping": event_mapping, "group_header_signature": group_signature,
+                 "event_header_signature": event_signature, "header_signature": combined,
++                "ambiguous_header_fields": _role_header_ambiguities(group_headers, event_headers),
+                 "item_name_parse_strategy": "comma_suffix_unit" if group_mapping.get("unit") is None else "none",
+                 "warehouse_header_ambiguous": _warehouse_header_ambiguous(event_headers),
+             }
+@@ -890,6 +915,9 @@ def inspect_sheet_mapping(
+                 "headers": headers, "group_headers": group_headers,
+                 "field_mapping": mapping, "group_field_mapping": group_mapping,
+                 "event_field_mapping": event_mapping, "group_header_signature": group_signature,
++                "ambiguous_header_fields": _role_header_ambiguities(
++                    group_headers if layout == "hierarchical_grouped" else [], headers,
++                ),
+                 "event_header_signature": header_signature(headers), "header_signature": header_signature(headers),
+                 "item_name_parse_strategy": "comma_suffix_unit" if mapping.get("unit") is None else "none",
+                 "warehouse_header_ambiguous": _warehouse_header_ambiguous(headers),
+@@ -1323,6 +1351,16 @@ def _split_name_unit(name: str, raw_unit: str, strategy: str) -> tuple[str, str]
+     return name.strip(), raw_unit
+ 
+ 
++def _unit_values_conflict(group_unit: str, event_unit: str) -> bool:
++    if not group_unit or not event_unit:
++        return False
++    group_family = normalize_unit_family(group_unit)
++    event_family = normalize_unit_family(event_unit)
++    if group_family and event_family:
++        return group_family != event_family
++    return _header_key(group_unit) != _header_key(event_unit)
++
++
+ def parse_workbook(
+     path: Path,
+     *,
+@@ -1394,6 +1432,8 @@ def parse_workbook(
+         type_counts: Counter[str] = Counter()
+         event_dates: list[str] = []
+         invalid_numeric_event_count = 0
++        unit_conflict_count = 0
++        unit_conflict_rows: list[int] = []
+         group_count = 0
+         observed_rows = 0
+         skipped_row_count = 0
+@@ -1411,6 +1451,7 @@ def parse_workbook(
+             if any(cell.data_type == "f" for cell in cells):
+                 raise OneCImportError("Формулы в исходном отчёте не поддерживаются. Сохраните значения без формул.")
+ 
++            unit_conflict = False
+             if layout_type == "hierarchical_grouped":
+                 # In grouped reports, group and event headers have independent
+                 # meanings. In particular, the same physical column can hold
+@@ -1488,7 +1529,9 @@ def parse_workbook(
+                 # into a new canonical item identity.
+                 code = current_item.item_code or None
+                 name = current_item.item_name
+-                unit = current_item.raw_unit or (_cell_value(_mapped(row, event_mapping, "unit")) or "")
++                event_unit = _cell_value(_mapped(row, event_mapping, "unit")) or ""
++                unit_conflict = _unit_values_conflict(current_item.raw_unit, event_unit)
++                unit = event_unit if unit_conflict else current_item.raw_unit or event_unit
+                 group_num: int | None = current_item.group_number
+                 raw_group_label = current_item.raw_label
+                 row_optional = {
+@@ -1505,6 +1548,10 @@ def parse_workbook(
+                     field: _cell_value(_mapped(row, event_mapping, field))
+                     for field in FIELD_NAMES if event_mapping.get(field) is not None
+                 })
++                source_facts["group_unit"] = current_item.raw_unit or None
++                source_facts["unit"] = event_unit or None
++                if unit_conflict:
++                    source_facts["unit_conflict"] = "true"
+                 if event_mapping.get("warehouse") is not None:
+                     source_facts["warehouse"] = _warehouse_value(row, event_mapping)
+             else:
+@@ -1608,6 +1655,10 @@ def parse_workbook(
+             }
+             if invalid_numeric_fields:
+                 invalid_numeric_event_count += 1
++            if layout_type == "hierarchical_grouped" and unit_conflict:
++                unit_conflict_count += 1
++                if len(unit_conflict_rows) < MAX_WARNING_EXAMPLES:
++                    unit_conflict_rows.append(row_number)
+             quantity = numeric_values["quantity"]
+             reported_price = numeric_values["reported_unit_price_gross"]
+             amount = numeric_values["amount_gross"]
+@@ -1641,7 +1692,7 @@ def parse_workbook(
+                 reported_unit_price_gross=_decimal_text(reported_price),
+                 effective_unit_price_gross=_decimal_text(effective_price),
+                 amount_gross=_decimal_text(amount),
+-                price_usable=effective_price is not None and not invalid_numeric_fields,
++                price_usable=effective_price is not None and not invalid_numeric_fields and not unit_conflict,
+                 optional_facts=optional,
+                 source_facts=source_facts,
+             ))
+@@ -1673,6 +1724,15 @@ def parse_workbook(
+                 "count": invalid_numeric_event_count,
+                 "message": "В числовых полях событий есть некорректные или неоднозначные значения; исходный текст сохранён, цена не используется для безопасного совпадения.",
+             })
++        if unit_conflict_count:
++            source_rows_text = ", ".join(str(row) for row in unit_conflict_rows)
++            warnings.insert(0, {
++                "code": "group_event_unit_conflicts",
++                "count": unit_conflict_count,
++                "source_rows": unit_conflict_rows,
++                "message": "Единица события противоречит единице группы. "
++                f"Строки: {source_rows_text}. Исходные значения сохранены, цена исключена из безопасного сопоставления.",
++            })
+         if code_conflict_count:
+             warnings.append({"code": "stable_code_identity_conflict", "count": code_conflict_count, "message": "У одного кода обнаружены различные описательные данные или единицы; факты сохранены для проверки."})
+         group_event_code_conflicts = sum(issue["code"] == "group_event_code_conflict" for issue in identity_issues)
+diff --git a/tests/test_one_c_history_import.py b/tests/test_one_c_history_import.py
+index afcef9d3c5c59b0719f1d3f5e036961a10f911bb..527c9f65b41ae56de923062a3a6ef8469ef7ff9d 100644
+--- a/tests/test_one_c_history_import.py
++++ b/tests/test_one_c_history_import.py
+@@ -869,6 +869,185 @@ def test_duplicate_warehouse_headers_require_manual_event_mapping(tmp_path):
+     assert warehouses == ["Склад A", "Склад B"]
+ 
+ 
++@pytest.mark.parametrize(
++    ("duplicate_field", "duplicate_headers"),
++    [
++        ("quantity", ("Количество", "Количество")),
++        ("reported_unit_price_gross", ("Цена", "Цена с НДС")),
++        ("reported_unit_price_gross", ("Цена с НДС", "Цена")),
++        ("amount_gross", ("Сумма", "Сумма с НДС")),
++        ("document_date", ("Дата документа", "Дата")),
++    ],
++)
++def test_duplicate_significant_headers_do_not_auto_select_first_column(
++    tmp_path, duplicate_field, duplicate_headers,
++):
++    headers = ["Код номенклатуры", "Наименование", "Ед. изм."]
++    values = ["DUP-1", "Клапан тестовый", "шт"]
++    duplicate_fields = {
++        "quantity": "quantity",
++        "reported_unit_price_gross": "price",
++        "amount_gross": "amount",
++        "document_date": "date",
++    }
++    for field, pair in ((duplicate_fields[duplicate_field], duplicate_headers),):
++        headers.extend(pair)
++        values.extend({
++            "quantity": [2, 3],
++            "price": [10, 99],
++            "amount": [20, 297],
++            "date": [datetime(2026, 6, 1), datetime(2026, 6, 2)],
++        }[field])
++    unique = {
++        "quantity": ("Количество", 2),
++        "reported_unit_price_gross": ("Цена с НДС", 10),
++        "amount_gross": ("Сумма с НДС", 20),
++        "document_date": ("Дата документа", datetime(2026, 6, 1)),
++    }
++    for field, (label, value) in unique.items():
++        if field != duplicate_field:
++            headers.append(label)
++            values.append(value)
++    headers.extend(["Документ прихода", "Контрагент"])
++    values.extend(["Поступление №1", "Поставщик"])
++    path = tmp_path / "duplicate-significant-header.xlsx"
++    _xlsx_bytes(path, headers=headers, rows=[values])
++    service = _make_service(tmp_path / "store")
++
++    preview = asyncio.run(service.create_preview(_upload(path.read_bytes())))
++
++    assert preview["mapping_required"] is True
++    assert duplicate_field in preview["ambiguous_header_fields"]["event"]
++    assert preview["event_field_mapping"][duplicate_field] is None
++
++
++def test_legacy_profile_with_duplicate_price_headers_requires_remapping(tmp_path):
++    headers = [
++        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
++        "Цена", "Цена с НДС", "Сумма с НДС", "Дата документа", "Документ прихода",
++    ]
++    path = tmp_path / "legacy-duplicate-price.xlsx"
++    _xlsx_bytes(path, headers=headers, rows=[[
++        "OLD-1", "Шайба", "шт", 2, 10, 12, 24, datetime(2026, 6, 1), "Поступление №1",
++    ]])
++    detected = detect_workbook(path)
++    old_mapping = dict(detected["event_field_mapping"])
++    old_mapping["reported_unit_price_gross"] = headers.index("Цена")
++    old_profile = ImportProfile(
++        name="Legacy duplicate price", layout_type="flat", sheet_name=detected["sheet_name"],
++        header_row=detected["header_row"], field_mapping={k: v for k, v in old_mapping.items() if v is not None},
++        event_field_mapping={k: v for k, v in old_mapping.items() if v is not None},
++        header_signature=detected["header_signature"], parser_version=4,
++    )
++    service = _make_service(tmp_path / "store")
++    service.repository.save_profile(old_profile)
++
++    preview = asyncio.run(service.create_preview(_upload(path.read_bytes()), profile_id=old_profile.profile_id))
++
++    assert preview["mapping_required"] is True
++    assert preview["event_field_mapping"]["reported_unit_price_gross"] is None
++
++
++def test_manual_duplicate_header_mapping_is_saved_and_reused_only_as_parser_v5_profile(tmp_path):
++    headers = [
++        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество",
++        "Цена", "Цена с НДС", "Сумма с НДС", "Дата документа", "Документ прихода",
++    ]
++    payload = _xlsx_bytes(tmp_path / "manual-duplicate-price.xlsx", headers=headers, rows=[[
++        "MAP-1", "Шайба", "шт", 2, 10, 12, 24, datetime(2026, 6, 1), "Поступление товаров и услуг №1",
++    ]])
++    service = _make_service(tmp_path / "service")
++    selected_price_column = headers.index("Цена")
++
++    async def exercise():
++        preview = await service.create_preview(_upload(payload))
++        assert preview["mapping_required"] is True
++        event_mapping = dict(preview["event_field_mapping"])
++        event_mapping["reported_unit_price_gross"] = selected_price_column
++        analyzed = await service.analyze_preview(
++            preview["preview_id"],
++            PreviewMappingRequest(
++                sheet_name=preview["sheet_name"], header_row=preview["header_row"],
++                layout_type=preview["layout_type"], field_mapping=event_mapping,
++                event_field_mapping=event_mapping, item_name_parse_strategy=preview["item_name_parse_strategy"],
++            ),
++        )
++        assert analyzed["mapping_required"] is False
++        assert analyzed["event_field_mapping"]["reported_unit_price_gross"] == selected_price_column
++        imported = await service.import_confirmed(ImportMappingRequest(
++            preview_id=preview["preview_id"], sheet_name=analyzed["sheet_name"],
++            header_row=analyzed["header_row"], layout_type=analyzed["layout_type"],
++            field_mapping=analyzed["field_mapping"], event_field_mapping=analyzed["event_field_mapping"],
++            item_name_parse_strategy=analyzed["item_name_parse_strategy"], save_profile=True,
++            profile_name="Explicit duplicate price column",
++        ))
++        assert imported["status"] == "succeeded"
++        profile_id = imported["profile_id"]
++        profile = service.repository.profile(profile_id)
++        assert profile is not None and profile.parser_version == 5
++
++        reused = await service.create_preview(_upload(payload), profile_id=profile_id)
++        assert reused["mapping_required"] is False
++        assert reused["event_field_mapping"]["reported_unit_price_gross"] == selected_price_column
++
++    asyncio.run(exercise())
++
++
++@pytest.mark.parametrize(("event_unit", "price_usable"), [("кг", False), ("штука", True)])
++def test_group_event_units_are_compared_and_conflict_blocks_safe_match(tmp_path, event_unit, price_usable):
++    path = tmp_path / "group-event-unit-conflict.xlsx"
++    workbook = Workbook()
++    sheet = workbook.active
++    sheet.title = "TDSheet"
++    for row_number, values in (
++        (9, ["Код номенклатуры", "Наименование", "Ед. изм.", "Артикул", None, None, None, None, None]),
++        (10, [None, "Цена с НДС", "Ед. изм.", "Количество", "Сумма с НДС", "Дата документа", "Документ прихода", "Контрагент", "Артикул"]),
++        (11, ["UNIT-1", "Клапан тестовый", "шт", "ART-UNIT-1", None, None, None, None, None]),
++        (12, [None, 10, event_unit, 2, 20, datetime(2026, 6, 1), "Поступление товаров и услуг №1", "Поставщик", "ART-UNIT-1"]),
++    ):
++        for column, value in enumerate(values, start=1):
++            if value is not None:
++                sheet.cell(row=row_number, column=column, value=value)
++    workbook.save(path)
++    service = _make_service(tmp_path / "service")
++
++    async def activate():
++        preview, result = await _import_preview(service, path.read_bytes())
++        assert result["status"] == "succeeded"
++        return preview
++
++    preview = asyncio.run(activate())
++    unit_warnings = [
++        warning for warning in preview["summary"]["warnings"]
++        if warning["code"] == "group_event_unit_conflicts"
++    ]
++    if price_usable:
++        assert not unit_warnings
++    else:
++        assert unit_warnings[0]["source_rows"] == [12]
++    snapshot = service.repository.read_catalog_snapshot()
++    assert snapshot is not None
++    event = snapshot.items[0].events[0]
++    with sqlite3.connect(service.repository.database_path) as connection:
++        source_facts = json.loads(connection.execute(
++            "SELECT source_facts_json FROM purchase_events ORDER BY source_row LIMIT 1"
++        ).fetchone()[0])
++    intent = ProductIntent(
++        source_row_id="unit-conflict", source_text="Клапан тестовый", normalized_name="Клапан тестовый",
++        article="ART-UNIT-1", unit="шт", model="", required_attributes={}, search_queries=[],
++    )
++    result = OneCHistoryProvider(service.repository).lookup(intent)
++
++    assert source_facts["group_unit"] == "шт"
++    assert source_facts["unit"] == event_unit
++    assert event.price_usable is price_usable
++    if price_usable:
++        assert result.outcome == HistoryMatchOutcome.SAFE_MATCH
++    else:
++        assert result.outcome == HistoryMatchOutcome.REVIEW
++        assert event.effective_unit_price_gross == Decimal("10")
++
++
+ def test_parser_v1_profile_bridge_maps_unique_warehouse_without_rewriting_profile(tmp_path):
+     service = _make_service(tmp_path / "service")
+     path = tmp_path / "legacy-profile.xlsx"
+@@ -1134,8 +1313,8 @@ def test_decimal_parser_preserves_numeric_cell_and_decimal_inputs():
+ 
+ 
+ def test_numeric_parser_version_keeps_existing_mapping_profiles_supported():
+-    assert xlsx_import.PARSER_VERSION == 4
+-    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset({1, 2, 3, 4})
++    assert xlsx_import.PARSER_VERSION == 5
++    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset({1, 2, 3, 4, 5})
+ 
+ 
+ def test_import_preserves_negative_source_amount_and_derived_price(tmp_path):

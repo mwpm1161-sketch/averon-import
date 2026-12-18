@@ -1,0 +1,13 @@
+{
+  "file": "WHITE_15s_1080p.mp4",
+  "duration": "00:00:15.00",
+  "decoded_video_frames": 900,
+  "resolution": "1920x1080",
+  "frame_rate": 60,
+  "video_codec": "H.264 / yuv420p",
+  "audio": "AAC / stereo / 48 kHz",
+  "file_size_bytes": 9951535,
+  "audio_analysis": "Integrated loudness:\n    I:         -17.2 LUFS\n    Threshold: -27.3 LUFS\n\n  Loudness range:\n    LRA:         0.6 LU\n    Threshold: -37.1 LUFS\n    LRA low:   -17.4 LUFS\n    LRA high:  -16.8 LUFS\n\n  True peak:\n    Peak:       -3.5 dBFS\n[out#0/null @ 000001db327a7e40] video:0KiB audio:2816KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown\nsize=N/A time=00:00:15.01 bitrate=N/A speed= 123x",
+  "decoded_without_errors": true,
+  "visual_review": "See WHITE_verified_frames.jpg: frames decoded from the completed MP4."
+}

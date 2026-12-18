@@ -1,0 +1,81 @@
+{
+  "document_fingerprint": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "revision": 1,
+  "review_ledger_revision": 1,
+  "review_projection_version": 1,
+  "rows": [
+    {
+      "id": "row-10",
+      "page": 1,
+      "row_type": "item",
+      "status": "review",
+      "name": "Item 10",
+      "unit": "шт.",
+      "quantity": "",
+      "mass": "",
+      "physical_row_refs": [
+        {
+          "table": {
+            "page_number": 1,
+            "table_index": 0
+          },
+          "row_index": 10
+        }
+      ],
+      "value_candidates": {
+        "quantity": {
+          "value_candidate": "2",
+          "review_reason": "numeric_suspect"
+        }
+      },
+      "ocr_metadata": {
+        "physical_row_refs": [
+          {
+            "table": {
+              "page_number": 1,
+              "table_index": 0
+            },
+            "row_index": 10
+          }
+        ],
+        "raw_physical_cells": [
+          {
+            "row_index": 10,
+            "raw_text": "10"
+          }
+        ],
+        "value_candidates": {
+          "quantity": {
+            "value_candidate": "2",
+            "review_reason": "numeric_suspect"
+          }
+        }
+      },
+      "human_rejected_candidates": [
+        {
+          "field": "quantity",
+          "candidate_value": "2",
+          "decision_key": "9c4e0c6d00f7dd467f4106299204ac1838878b5bac15004c4dcb1d32a334301d",
+          "evidence_fingerprint": "bd564b7895450804638d9fd6f92b8f3ecbc8ad734942dc8b754294abbee424fe",
+          "provenance": "human"
+        }
+      ]
+    }
+  ],
+  "page_statuses": {},
+  "errors": [],
+  "summary": {
+    "total_rows": 1,
+    "status_counts": {
+      "review": 1
+    },
+    "type_counts": {
+      "item": 1
+    },
+    "page_errors": 0,
+    "unresolved_critical": 0,
+    "critical_rows": 0,
+    "review_rows": 1,
+    "ready_rows": 0
+  }
+}

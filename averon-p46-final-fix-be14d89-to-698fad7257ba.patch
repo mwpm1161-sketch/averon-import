@@ -1,0 +1,699 @@
+diff --git a/docs/P4.6_QWEN_TRIAL.md b/docs/P4.6_QWEN_TRIAL.md
+index d4d869d37..bb3c75068 100644
+--- a/docs/P4.6_QWEN_TRIAL.md
++++ b/docs/P4.6_QWEN_TRIAL.md
+@@ -74,8 +74,12 @@ Environment values are never printed or written; the report only records
+ * one live trial per machine: the lock now lives in a machine-global state dir
+   (system temp), not in `--out`, so two different output directories cannot run
+   concurrently;
+-* after a live attempt that made at least one physical request, a completion
+-  marker is written; another live run refuses to start without
++* the lock covers the previous-trial check, the repeat confirmation, the run and
++  the durable spend marker; the release happens only afterwards;
++* a `started` marker is written before the first provider instance/request, and
++  is replaced by the completed marker in the same critical section; a crash
++  therefore still requires a new repeat confirmation;
++* another live run refuses to start without
+   `AVERON_QWEN_TRIAL_REPEAT_CONFIRM=I_ACCEPT_REPEAT_REAL_CHARGES`;
+ * immediate stop: `--stop-file` creation, request cap, deadline, any unexpected
+   status/exception, or Ctrl+C.
+@@ -95,6 +99,9 @@ provider cap:
+    `AVERON_QWEN_TRIAL_SPENT_RUB`.
+ 2. All money values are parsed as finite decimals. `NaN`, `Infinity`, `-Infinity`,
+    empty values, zero/negative limits and zero/negative tariffs are rejected.
++   Absurd magnitudes (beyond 1e12 rubles) and Decimal arithmetic overflow are
++   reported as `money_value_outside_supported_range`/`invalid_money_arithmetic`
++   instead of raising.
+ 3. `remaining` is rounded **down** and the worst-case cost is rounded **up** at
+    micro-ruble precision with `Decimal`:
+    `2 * (max_input_bytes/1000 * price_in + max_output_tokens/1000 * price_out)`.
+@@ -106,8 +113,10 @@ provider cap:
+    `usage_available=false` means the provider did not expose usage.
+ 
+ The external limit is recorded as `owner_attested_soft_limit_not_enforced_by_the_app`.
+-If the provider cap is only a notification rather than a real spend control, it
+-must be treated as a soft limit; the trial does not claim otherwise.
++Before a live run the owner must separately confirm that the provider enforces a
++**real hard spend limit** (or another genuinely bounded budget) on the trial key.
++A spend notification or an alert is not a hard limit and must not be presented as
++one.
+ 
+ ## Offline rehearsal result
+ 
+@@ -120,6 +129,13 @@ fake-provider requests. It asserts:
+   are rechecked before import, and the snapshot matches;
+ * C is rejected with no confirmation, no import and an unchanged snapshot;
+ * exactly two fake AI calls happen, zero physical requests;
++* every completed scenario is evaluated before a `passed` verdict: wrong event
++  count/values, ledger, lookup, imported snapshot, failed import, missing
++  activation or a changed previous snapshot all force `failed`;
++* privacy failures, a wrong request count or any other global failure force the
++  report's overall status to `failed`;
++* a C answer that is unusable (`model_response_unusable`) is `blocked` and not
++  treated as proof that the model understood the ambiguous document;
+ * the serialized requests contain no source values, header text, sheet title,
+   document hash or expected field maps (only `sheet_1`, contract and structural
+   evidence).
+@@ -182,6 +198,8 @@ available immediately after a structural preview.
+   `usage_available=false` when the provider exposes no usage;
+ * `quality` — proposal quality judged **separately** from deterministic import
+   correctness, including `overall_status` and per-case statuses;
++* `global_failures` — privacy/request-count failures that force the overall
++  status to `failed`;
+ * `failures` — every mismatch, including any stop condition.
+ 
+ A validator-accepted plan is not treated as proof of a correct interpretation.
+diff --git a/scripts/one_c_history_qwen_trial.py b/scripts/one_c_history_qwen_trial.py
+index 1ac9482b8..fb1bf4086 100644
+--- a/scripts/one_c_history_qwen_trial.py
++++ b/scripts/one_c_history_qwen_trial.py
+@@ -79,6 +79,9 @@ PRICE_LIMIT_KEYS = (
+     "AVERON_QWEN_TRIAL_PRICE_IN_RUB_PER_1K",
+     "AVERON_QWEN_TRIAL_PRICE_OUT_RUB_PER_1K",
+ )
++# Reject absurd magnitudes before decimal quantisation can overflow. One
++# trillion rubles is already far beyond any legitimate trial budget.
++MAX_SUPPORTED_MONEY = Decimal("1000000000000")
+ 
+ 
+ class TrialError(RuntimeError):
+@@ -564,40 +567,56 @@ def build_preflight(
+     spent = prices[PRICE_LIMIT_KEYS[1]]
+     price_in = prices[PRICE_LIMIT_KEYS[2]]
+     price_out = prices[PRICE_LIMIT_KEYS[3]]
++    money_values_supported = True
+     for name, value in prices.items():
+         if value is None or not value.is_finite():
+             blockers.append(f"invalid_or_missing_{name.lower()}")
++            money_values_supported = False
++        elif value > MAX_SUPPORTED_MONEY or value < -MAX_SUPPORTED_MONEY:
++            blockers.append(f"money_value_outside_supported_range_{name.lower()}")
++            money_values_supported = False
+     if limit is not None and limit <= 0:
+         blockers.append("invalid_external_key_limit")
++        money_values_supported = False
+     if spent is not None and spent < 0:
+         blockers.append("invalid_external_spent")
++        money_values_supported = False
+     for name, value in ((PRICE_LIMIT_KEYS[2], price_in), (PRICE_LIMIT_KEYS[3], price_out)):
+         if value is not None and value <= 0:
+             blockers.append(f"invalid_tariff_{name.lower()}")
++            money_values_supported = False
+ 
+     remaining = None
+     worst_case = None
+     remaining_exact = None
+     worst_case_exact = None
+-    if all(value is not None and value.is_finite() for value in (limit, spent, price_in, price_out)):
+-        quantum = Decimal("0.000001")
+-        remaining_exact = (limit - spent).quantize(quantum, rounding=ROUND_FLOOR)
+-        # Tokens never outnumber UTF-8 bytes for byte-level BPE, so bytes are a
+-        # conservative upper bound for the input side. Round the budget up.
+-        worst_case_exact = (
+-            Decimal(MAX_PHYSICAL_REQUESTS) * (
+-                (Decimal(max_request_bytes) / Decimal(1000)) * price_in
+-                + (Decimal(QWEN_MAX_OUTPUT_TOKENS) / Decimal(1000)) * price_out
+-            )
+-        ).quantize(quantum, rounding=ROUND_CEILING)
+-        remaining = float(remaining_exact)
+-        worst_case = float(worst_case_exact)
+-        if not math.isfinite(remaining) or not math.isfinite(worst_case):
+-            blockers.append("non_finite_money_envelope")
+-        elif remaining <= 0:
+-            blockers.append("external_money_limit_already_exhausted")
+-        elif worst_case_exact > remaining_exact:
+-            blockers.append("worst_case_cost_exceeds_external_remaining_limit")
++    if money_values_supported and all(
++        value is not None and value.is_finite() for value in (limit, spent, price_in, price_out)
++    ):
++        try:
++            quantum = Decimal("0.000001")
++            remaining_exact = (limit - spent).quantize(quantum, rounding=ROUND_FLOOR)
++            # Tokens never outnumber UTF-8 bytes for byte-level BPE, so bytes are
++            # a conservative upper bound for the input side. Round the budget up.
++            worst_case_exact = (
++                Decimal(MAX_PHYSICAL_REQUESTS) * (
++                    (Decimal(max_request_bytes) / Decimal(1000)) * price_in
++                    + (Decimal(QWEN_MAX_OUTPUT_TOKENS) / Decimal(1000)) * price_out
++                )
++            ).quantize(quantum, rounding=ROUND_CEILING)
++        except (InvalidOperation, OverflowError, ValueError):
++            blockers.append("invalid_money_arithmetic")
++            remaining_exact = None
++            worst_case_exact = None
++        if remaining_exact is not None and worst_case_exact is not None:
++            remaining = float(remaining_exact)
++            worst_case = float(worst_case_exact)
++            if not math.isfinite(remaining) or not math.isfinite(worst_case):
++                blockers.append("non_finite_money_envelope")
++            elif remaining <= 0:
++                blockers.append("external_money_limit_already_exhausted")
++            elif worst_case_exact > remaining_exact:
++                blockers.append("worst_case_cost_exceeds_external_remaining_limit")
+     return {
+         "ok": not blockers,
+         "blockers": blockers,
+@@ -741,10 +760,15 @@ async def _run_case(
+         # candidate, a transport error or a budget stop is a trial failure.
+         if status == "rejected":
+             reason = str(analysis.get("reason") or "")
+-            result["rejection_kind"] = (
+-                "model_response_unusable" if reason.startswith("ai_response") else "validator_rejected"
+-            )
+-            result["outcome"] = "passed"
++            if reason.startswith("ai_response"):
++                # An unusable answer does not prove that the model understood
++                # the ambiguous document, so it is inconclusive, not a pass.
++                result["rejection_kind"] = "model_response_unusable"
++                result["outcome"] = "blocked"
++                result["error_kind"] = "model_response_unusable"
++            else:
++                result["rejection_kind"] = "validator_rejected"
++                result["outcome"] = "passed"
+         elif status == CANDIDATE_STATUS:
+             result["outcome"] = "failed"
+             result["error_kind"] = "unexpected_acceptance"
+@@ -992,13 +1016,19 @@ def _compare(case_id: str, actual: dict[str, Any]) -> list[str]:
+     elif outcome == "failed":
+         failures.append(f"failed: {actual.get('error_kind') or 'unknown'}")
+ 
++    # A scenario that reached the evaluation stage is checked unconditionally,
++    # even while its outcome is still "pending": pending must never hide wrong
++    # events, ledger, lookup or snapshot results.
++    completed = outcome in {"pending", "passed"}
++
+     if case_id == "A_known_flat":
+-        if actual["imported"] != "succeeded":
+-            failures.append("deterministic import did not succeed")
+-        if actual.get("snapshot_unchanged") is not False:
+-            failures.append("deterministic import did not activate a snapshot")
++        if completed:
++            if actual["imported"] != "succeeded":
++                failures.append("deterministic import did not succeed")
++            if actual.get("snapshot_unchanged") is not False:
++                failures.append("deterministic import did not activate a snapshot")
+     elif case_id == "C_ambiguous_summary":
+-        if outcome == "passed":
++        if completed:
+             if actual["analysis_status"] != "rejected":
+                 failures.append("ambiguous document was not safely refused")
+             if actual.get("confirmed") is not None or actual.get("imported") is not None:
+@@ -1006,7 +1036,7 @@ def _compare(case_id: str, actual: dict[str, Any]) -> list[str]:
+             if actual.get("snapshot_unchanged") is not True:
+                 failures.append("ambiguous document changed the active snapshot")
+     else:
+-        if outcome == "passed":
++        if completed:
+             if (actual.get("confirmation_kind") != "automated_test"
+                     or actual["confirmed"] is None
+                     or actual["confirmed"]["status"] != "structure_confirmed_for_import_review"):
+@@ -1016,7 +1046,7 @@ def _compare(case_id: str, actual: dict[str, Any]) -> list[str]:
+             if actual.get("snapshot_unchanged") is not False:
+                 failures.append("structured import did not activate a snapshot")
+ 
+-    if outcome == "passed":
++    if completed:
+         if actual["events"] != expected["expected_events"]:
+             failures.append("events or source lineage differ from the frozen expectation")
+         if actual["ledger_roles"] != expected["ledger_roles"]:
+@@ -1102,8 +1132,13 @@ async def _run_trial(
+                 failures.append(f"{case_id}: {type(exc).__name__}")
+                 break
+             actual["failures"] = _compare(case_id, actual)
+-            if actual.get("outcome") == "pending":
+-                actual["outcome"] = "failed" if actual["failures"] else "passed"
++            if actual["failures"]:
++                # Any concrete error must override pending/passed. Blocked stays
++                # blocked because the cause is inconclusive rather than wrong.
++                if actual.get("outcome") != "blocked":
++                    actual["outcome"] = "failed"
++            elif actual.get("outcome") == "pending":
++                actual["outcome"] = "passed"
+             results[case_id] = actual
+             failures.extend(f"{case_id}: {failure}" for failure in actual["failures"])
+             if actual["outcome"] != "passed":
+@@ -1114,6 +1149,7 @@ async def _run_trial(
+             "max_request_bytes": max_request_bytes,
+             "cases": results,
+             "failures": failures,
++            "global_failures": [],
+         }
+         return report, failures
+ 
+@@ -1140,7 +1176,12 @@ def run_dry_run(*, out_dir: Path | None = None) -> TrialRun:
+             _run_trial(provider_factory=lambda: provider, max_request_bytes=QWEN_REQUEST_MAX_BYTES)
+         )
+     privacy = _privacy_failures(provider)
+-    failures.extend(privacy)
++    global_failures = list(privacy)
++    if len(provider.calls) != 2:
++        global_failures.append(f"fake AI calls expected 2, got {len(provider.calls)}")
++    if guard.records:
++        global_failures.append("dry-run attempted a physical network call")
++    failures.extend(global_failures)
+     report["fake_provider_calls"] = len(provider.calls)
+     report["privacy_failures"] = privacy
+     report["physical_guard"] = guard.summary()
+@@ -1148,11 +1189,8 @@ def run_dry_run(*, out_dir: Path | None = None) -> TrialRun:
+         {"case_id": call["case_id"], "usage_available": False, "diagnostics": {}}
+         for call in provider.calls
+     ]
+-    if len(provider.calls) != 2:
+-        failures.append(f"fake AI calls expected 2, got {len(provider.calls)}")
+-    if guard.records:
+-        failures.append("dry-run attempted a physical network call")
+     report["failures"] = failures
++    report["global_failures"] = global_failures
+     report["quality"] = _quality_section(report)
+     if out_dir is not None:
+         _write_outputs(out_dir, report, provider)
+@@ -1193,11 +1231,25 @@ def _has_completed_trial(state_dir: Path) -> bool:
+     return _completed_marker(state_dir).is_file()
+ 
+ 
++def _mark_started(state_dir: Path) -> None:
++    """Persist the intent to spend before the first paid connection."""
++    state_dir.mkdir(parents=True, exist_ok=True)
++    _completed_marker(state_dir).write_text(
++        json.dumps({
++            "started_at": datetime.now(timezone.utc).isoformat(),
++            "status": "started",
++            "physical_requests": None,
++        }, ensure_ascii=False),
++        encoding="utf-8",
++    )
++
++
+ def _mark_completed(state_dir: Path, report: dict[str, Any], guard_summary: dict[str, Any]) -> None:
+     state_dir.mkdir(parents=True, exist_ok=True)
+     _completed_marker(state_dir).write_text(
+         json.dumps({
+             "completed_at": datetime.now(timezone.utc).isoformat(),
++            "status": "completed",
+             "physical_requests": guard_summary.get("physical_requests"),
+             "stopped_reason": guard_summary.get("stopped_reason"),
+             "overall_status": (report.get("quality") or {}).get("overall_status"),
+@@ -1227,7 +1279,12 @@ def run_live(
+     stop_file: Path | None = None,
+     state_dir: Path | None = None,
+ ) -> TrialRun:
+-    """Run the real provider only when the full, verifiable envelope is present."""
++    """Run the real provider only when the full, verifiable envelope is present.
++
++    The machine lock covers the previous-trial check, the repeat confirmation,
++    the run itself and the durable spend marker, so a crash cannot silently
++    enable a second paid attempt.
++    """
+ 
+     preflight = build_preflight(allow_real_provider=allow_real_provider)
+     state_dir = state_dir or trial_state_dir()
+@@ -1242,19 +1299,6 @@ def run_live(
+         _write_outputs(out_dir, report, None)
+         return TrialRun(report=report, failures=report["failures"], guard={})
+ 
+-    if _has_completed_trial(state_dir) and (
+-        os.environ.get("AVERON_QWEN_TRIAL_REPEAT_CONFIRM", "").strip() != REPEAT_CONFIRMATION_TOKEN
+-    ):
+-        report = {
+-            "trial_version": TRIAL_VERSION,
+-            "mode": "live",
+-            "blocked": True,
+-            "preflight": preflight,
+-            "failures": ["previous_paid_trial_requires_repeat_confirmation"],
+-        }
+-        _write_outputs(out_dir, report, None)
+-        return TrialRun(report=report, failures=report["failures"], guard={})
+-
+     out_dir.mkdir(parents=True, exist_ok=True)
+     try:
+         lock_path = _acquire_machine_lock(state_dir)
+@@ -1269,54 +1313,71 @@ def run_live(
+         _write_outputs(out_dir, report, None)
+         return TrialRun(report=report, failures=report["failures"], guard={})
+ 
+-    settings = _provider_settings(preflight)
+-    guard = PhysicalRequestGuard(
+-        seconds=float(preflight["seconds"]),
+-        stop_file=stop_file,
+-        allowed_url=f"{settings.base_url}/chat/completions",
+-        allowed_model=settings.model,
+-        max_output_tokens=QWEN_MAX_OUTPUT_TOKENS,
+-    )
+-    context: dict[str, Any] = {"case_id": None, "instances": []}
+-
+-    def factory() -> OpenAICompatibleProvider:
+-        provider = OpenAICompatibleProvider(
+-            settings=settings,
+-            timeout_seconds=min(QWEN_SOCKET_TIMEOUT_SECONDS, guard.remaining_seconds()),
+-            temperature=0.0,
+-            max_tokens=QWEN_MAX_OUTPUT_TOKENS,
+-            max_response_bytes=PLAN_MAX_BYTES,
++    try:
++        if _has_completed_trial(state_dir) and (
++            os.environ.get("AVERON_QWEN_TRIAL_REPEAT_CONFIRM", "").strip() != REPEAT_CONFIRMATION_TOKEN
++        ):
++            report = {
++                "trial_version": TRIAL_VERSION,
++                "mode": "live",
++                "blocked": True,
++                "preflight": preflight,
++                "failures": ["previous_paid_trial_requires_repeat_confirmation"],
++            }
++            _write_outputs(out_dir, report, None)
++            return TrialRun(report=report, failures=report["failures"], guard={})
++
++        # Persist the spend intent before any provider instance or request exists.
++        _mark_started(state_dir)
++
++        settings = _provider_settings(preflight)
++        guard = PhysicalRequestGuard(
++            seconds=float(preflight["seconds"]),
++            stop_file=stop_file,
++            allowed_url=f"{settings.base_url}/chat/completions",
++            allowed_model=settings.model,
++            max_output_tokens=QWEN_MAX_OUTPUT_TOKENS,
+         )
+-        context["instances"].append({"case_id": context["case_id"], "provider": provider})
+-        return provider
++        context: dict[str, Any] = {"case_id": None, "instances": []}
++
++        def factory() -> OpenAICompatibleProvider:
++            provider = OpenAICompatibleProvider(
++                settings=settings,
++                timeout_seconds=min(QWEN_SOCKET_TIMEOUT_SECONDS, guard.remaining_seconds()),
++                temperature=0.0,
++                max_tokens=QWEN_MAX_OUTPUT_TOKENS,
++                max_response_bytes=PLAN_MAX_BYTES,
++            )
++            context["instances"].append({"case_id": context["case_id"], "provider": provider})
++            return provider
+ 
+-    try:
+-        with guard:
+-            report, failures = asyncio.run(
+-                _run_trial(
+-                    provider_factory=factory,
+-                    max_request_bytes=QWEN_REQUEST_MAX_BYTES,
+-                    stop_requested=(stop_file.exists if stop_file is not None else None),
+-                    factory_context=context,
++        try:
++            with guard:
++                report, failures = asyncio.run(
++                    _run_trial(
++                        provider_factory=factory,
++                        max_request_bytes=QWEN_REQUEST_MAX_BYTES,
++                        stop_requested=(stop_file.exists if stop_file is not None else None),
++                        factory_context=context,
++                    )
+                 )
+-            )
+-    except BaseException:
+-        # A crash after any physical request still consumed paid budget.
+-        if guard.records:
++        except BaseException:
++            # A crash after a physical request still consumed paid budget.
+             _mark_completed(state_dir, {}, guard.summary())
+-        raise
++            raise
++
++        report["mode"] = "live"
++        report["preflight"] = preflight
++        report["physical_guard"] = guard.summary()
++        report["provider_diagnostics"] = _collect_provider_diagnostics(context["instances"])
++        report["failures"] = failures
++        report.setdefault("global_failures", [])
++        report["quality"] = _quality_section(report)
++        _mark_completed(state_dir, report, guard.summary())
++        _write_outputs(out_dir, report, None)
++        return TrialRun(report=report, failures=failures, guard=guard.summary())
+     finally:
+         lock_path.unlink(missing_ok=True)
+-    report["mode"] = "live"
+-    report["preflight"] = preflight
+-    report["physical_guard"] = guard.summary()
+-    report["provider_diagnostics"] = _collect_provider_diagnostics(context["instances"])
+-    report["failures"] = failures
+-    report["quality"] = _quality_section(report)
+-    if guard.records:
+-        _mark_completed(state_dir, report, guard.summary())
+-    _write_outputs(out_dir, report, None)
+-    return TrialRun(report=report, failures=failures, guard=guard.summary())
+ 
+ 
+ 
+@@ -1361,8 +1422,13 @@ def _quality_section(report: dict[str, Any]) -> dict[str, Any]:
+         c_activation = False if c.get("snapshot_unchanged") is True else True
+     else:
+         c_activation = True
++    overall = _overall_status(statuses)
++    if report.get("global_failures") and overall != "failed":
++        # Privacy failures, request-count errors and other global failures are
++        # never masked by a green per-case outcome.
++        overall = "failed"
+     return {
+-        "overall_status": _overall_status(statuses),
++        "overall_status": overall,
+         "cases": statuses,
+         "proposal_quality_is_separate_from_import_correctness": True,
+         "B_proposal_matched_frozen_structure": b_proposal,
+diff --git a/tests/test_one_c_history_qwen_trial_safety.py b/tests/test_one_c_history_qwen_trial_safety.py
+index 717067eb0..94cce20b6 100644
+--- a/tests/test_one_c_history_qwen_trial_safety.py
++++ b/tests/test_one_c_history_qwen_trial_safety.py
+@@ -3,6 +3,7 @@ from __future__ import annotations
+ import asyncio
+ import io
+ import json
++import math
+ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ from pathlib import Path
+ import threading
+@@ -448,3 +449,228 @@ def test_quality_marks_partial_and_rejected_outcomes_distinctly():
+     assert failed["B_proposal_matched_frozen_structure"] is False
+     assert failed["B_deterministic_import_matched_frozen_events"] is False
+     assert failed["C_proposal_safely_rejected"] is None
++
++from copy import deepcopy
++import scripts.one_c_history_qwen_trial as trial_module
++
++
++def _expected_snapshot(case_id):
++    return sorted([
++        {
++            "item_code": event["item_code"], "item_name": event["item_name"],
++            "source_row": event["source_row"], "quantity": event["quantity"],
++            "reported_unit_price": event["reported_unit_price"],
++            "amount": event["amount"], "currency_code": event["currency_code"],
++        }
++        for event in EXPECTED[case_id]["expected_events"]
++    ], key=lambda entry: entry["source_row"])
++
++
++def _base_actual(case_id):
++    expected = EXPECTED[case_id]
++    actual = {
++        "case_id": case_id,
++        "outcome": "pending",
++        "error_kind": None,
++        "preview": {
++            "structure_plan_required": expected["structure_plan_required"],
++            "mapping_required": expected["mapping_required"],
++        },
++        "analysis_status": None,
++        "proposal_matched": None,
++        "deterministic_matched": None,
++        "confirmation_kind": None,
++        "confirmed": None,
++        "imported": None,
++        "events": deepcopy(expected["expected_events"]),
++        "ledger_roles": dict(expected["ledger_roles"]),
++        "lookup": deepcopy(expected.get("lookup")),
++        "snapshot_events": _expected_snapshot(case_id),
++        "snapshot_unchanged": False,
++    }
++    if case_id == "A_known_flat":
++        actual["imported"] = "succeeded"
++    elif case_id == "B_grouped_reordered":
++        actual.update({
++            "analysis_status": "candidate_verified_for_human_confirmation",
++            "proposal_matched": True,
++            "deterministic_matched": True,
++            "confirmation_kind": "automated_test",
++            "confirmed": {"status": "structure_confirmed_for_import_review", "kind": "automated_test"},
++            "imported": "succeeded",
++        })
++    else:
++        actual.update({
++            "analysis_status": "rejected",
++            "snapshot_events": [],
++            "snapshot_unchanged": True,
++        })
++    return actual
++
++
++@pytest.mark.parametrize(
++    "case_id,mutation",
++    [
++        ("A_known_flat", "events"),
++        ("A_known_flat", "financial"),
++        ("A_known_flat", "ledger"),
++        ("A_known_flat", "lookup"),
++        ("A_known_flat", "snapshot"),
++        ("B_grouped_reordered", "import_failed"),
++        ("B_grouped_reordered", "no_activation"),
++        ("B_grouped_reordered", "events"),
++        ("B_grouped_reordered", "ledger"),
++        ("C_ambiguous_summary", "snapshot_changed"),
++    ],
++)
++def test_pending_results_are_fully_evaluated_before_passed(case_id, mutation, monkeypatch):
++    scenario = _base_actual(case_id)
++    if mutation == "events":
++        scenario["events"] = scenario["events"][:-1]
++    elif mutation == "financial":
++        scenario["events"][0]["reported_unit_price"] = "999"
++    elif mutation == "ledger":
++        scenario["ledger_roles"]["1"] = "event"
++    elif mutation == "lookup":
++        scenario["lookup"] = {"outcome": "NO_MATCH", "price": None}
++    elif mutation == "snapshot":
++        scenario["snapshot_events"] = []
++    elif mutation == "import_failed":
++        scenario["imported"] = "failed"
++    elif mutation == "no_activation":
++        scenario["snapshot_unchanged"] = True
++    elif mutation == "snapshot_changed":
++        scenario["snapshot_unchanged"] = False
++
++    calls = {case: _base_actual(case) for case in ("A_known_flat", "B_grouped_reordered", "C_ambiguous_summary")}
++    calls[case_id] = scenario
++
++    async def fake_run_case(service, requested_case, factory_context=None):
++        if factory_context is not None:
++            factory_context["case_id"] = requested_case
++        return deepcopy(calls[requested_case])
++
++    monkeypatch.setattr(trial_module, "_run_case", fake_run_case)
++    report, failures = asyncio.run(
++        trial_module._run_trial(
++            provider_factory=lambda: None,
++            max_request_bytes=65536,
++            factory_context={"case_id": None, "instances": []},
++        )
++    )
++
++    assert report["cases"][case_id]["outcome"] == "failed"
++    assert report["cases"][case_id]["failures"]
++    assert failures
++    quality = _quality_section(report)
++    assert quality["overall_status"] == "failed"
++    # The trial stops at the first failed document.
++    later = [case for case in ("A_known_flat", "B_grouped_reordered", "C_ambiguous_summary")]
++    index = later.index(case_id)
++    for case in later[index + 1:]:
++        assert report["cases"][case]["outcome"] == "not_run"
++
++
++def test_global_failures_override_a_green_quality_report():
++    report = {
++        "cases": {case: _base_actual(case) for case in ("A_known_flat", "B_grouped_reordered", "C_ambiguous_summary")},
++        "global_failures": ["privacy: provider request leaks a document hash"],
++    }
++    for case in report["cases"].values():
++        case["outcome"] = "passed"
++    quality = _quality_section(report)
++    assert quality["overall_status"] == "failed"
++
++
++def test_model_response_unusable_is_not_proof_of_safe_understanding():
++    scenario = _base_actual("C_ambiguous_summary")
++    scenario["analysis_status"] = "rejected"
++    scenario["rejection_kind"] = "model_response_unusable"
++    scenario["outcome"] = "blocked"
++    quality = _quality_section({"cases": {"C_ambiguous_summary": scenario}})
++    assert quality["C_proposal_safely_rejected"] is not True
++    assert quality["C_snapshot_activation_allowed"] is None
++    assert quality["overall_status"] == "blocked"
++
++
++def test_marker_and_lock_are_held_for_the_whole_live_attempt(tmp_path, monkeypatch):
++    for name, value in _env().items():
++        monkeypatch.setenv(name, value)
++    monkeypatch.delenv("AVERON_QWEN_TRIAL_REPEAT_CONFIRM", raising=False)
++    state_dir = tmp_path / "state"
++    observed = {}
++
++    async def fake_run_trial(**kwargs):
++        observed["marker_during_run"] = (state_dir / "completed.json").exists()
++        observed["lock_during_run"] = (state_dir / "live.lock").exists()
++        return {"cases": {}, "failures": []}, []
++
++    monkeypatch.setattr(trial_module, "_run_trial", fake_run_trial)
++    first = run_live(out_dir=tmp_path / "out-a", allow_real_provider=True, state_dir=state_dir)
++    assert first.failures == []
++    assert observed == {"marker_during_run": True, "lock_during_run": True}
++    assert not (state_dir / "live.lock").exists()
++    assert (state_dir / "completed.json").exists()
++
++    second = run_live(out_dir=tmp_path / "out-b", allow_real_provider=True, state_dir=state_dir)
++    assert second.report["blocked"] is True
++    assert second.failures == ["previous_paid_trial_requires_repeat_confirmation"]
++    assert not (state_dir / "live.lock").exists()
++
++
++@pytest.mark.parametrize("value", ["1e1000", "-1e1000", "1e400", "1e999999999999999999"])
++def test_preflight_rejects_absurd_decimal_money_without_raising(value):
++    preflight = build_preflight(
++        environ=_env(AVERON_QWEN_TRIAL_KEY_LIMIT_RUB=value), allow_real_provider=True,
++    )
++    assert preflight["ok"] is False
++    assert preflight["blockers"]
++    assert preflight["remaining_rub"] is None or math.isfinite(preflight["remaining_rub"])
++
++def test_c_broken_model_answer_is_blocked_not_treated_as_understanding(tmp_path):
++    class BrokenProvider:
++        configured = True
++        key = "fake-yandex"
++        model = "fake-qwen-structural"
++
++        def complete(self, messages, **kwargs):
++            return "{broken json"
++
++    service = _service(tmp_path)
++    service.structure_ai_provider_factory = lambda: BrokenProvider()
++    actual = asyncio.run(_run_case(service, "C_ambiguous_summary"))
++    assert actual["analysis_status"] == "rejected"
++    assert actual["rejection_kind"] == "model_response_unusable"
++    assert actual["outcome"] == "blocked"
++    assert actual["confirmed"] is None and actual["imported"] is None
++    assert service.repository.active_metadata() is None
++
++def test_dry_run_privacy_failure_is_a_global_report_failure(tmp_path, monkeypatch):
++    from scripts.one_c_history_qwen_trial import run_dry_run
++
++    monkeypatch.setattr(trial_module, "_privacy_failures", lambda provider: ["leaked sentinel"])
++    run = run_dry_run(out_dir=tmp_path)
++    assert "leaked sentinel" in run.failures
++    assert run.report["global_failures"] == ["leaked sentinel"]
++    assert run.report["quality"]["overall_status"] == "failed"
++
++
++def test_explicit_repeat_confirmation_allows_a_second_paid_attempt(tmp_path, monkeypatch):
++    for name, value in _env().items():
++        monkeypatch.setenv(name, value)
++    monkeypatch.setenv("AVERON_QWEN_TRIAL_REPEAT_CONFIRM", "I_ACCEPT_REPEAT_REAL_CHARGES")
++    state_dir = tmp_path / "state"
++    state_dir.mkdir()
++    (state_dir / "completed.json").write_text('{"status": "completed"}', encoding="utf-8")
++    calls = {"n": 0}
++
++    async def fake_run_trial(**kwargs):
++        calls["n"] += 1
++        return {"cases": {}, "failures": [], "global_failures": []}, []
++
++    monkeypatch.setattr(trial_module, "_run_trial", fake_run_trial)
++    run = run_live(out_dir=tmp_path / "out", allow_real_provider=True, state_dir=state_dir)
++    assert calls["n"] == 1
++    assert not run.report.get("blocked")
++    assert not (state_dir / "live.lock").exists()
++    assert (state_dir / "completed.json").exists()

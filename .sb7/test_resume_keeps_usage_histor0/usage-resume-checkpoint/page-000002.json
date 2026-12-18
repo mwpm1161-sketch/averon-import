@@ -1,0 +1,64 @@
+{
+  "attempts": [
+    {
+      "actual_cost_rub": "0.0305",
+      "dispatch_intent_at": "2026-11-12T11:47:19.631770+00:00",
+      "dispatched_at": "2026-11-12T11:47:19.644812+00:00",
+      "elapsed_s": 0.045117699541151524,
+      "finish_reason": "length",
+      "finished_at": "2026-11-12T11:47:19.645815+00:00",
+      "http_status": 200,
+      "request_latency_ms": 0.0,
+      "request_started": true,
+      "reserved_cost_rub": "0.0896",
+      "reserved_input_tokens": 256,
+      "reserved_output_tokens": 128,
+      "safe_error_code": "transcription_incomplete",
+      "started_at": "2026-11-12T11:47:19.604680+00:00",
+      "state": "incomplete",
+      "usage": {
+        "cached_input_tokens": 10,
+        "input_tokens": 100,
+        "output_tokens": 40,
+        "reasoning_tokens": 5
+      }
+    }
+  ],
+  "configuration_fingerprint": "a6538b7f370d9988a725cae553279d26cc7bd9c3cd89ec044e8c423bdd3a8819",
+  "extraction": {
+    "error_code": null,
+    "extraction_fingerprint": "9c79d8e27df5365465107630ca91f059ffd2d71d9eaef829b444018198b36aae",
+    "issues": [
+      {
+        "code": "transcription_incomplete",
+        "detail": "The model response ended before a complete page transcription was available.",
+        "id": "issue:828b4ee122f4c9b63952",
+        "page_number": 2,
+        "record_ids": [],
+        "resolved": false,
+        "severity": "blocking",
+        "source_document_id": "pdf-sha256:89cf06b45cb1210849df8f2193f3336b5dbd720b6fcb79dee408ea5ad6a84536"
+      }
+    ],
+    "page_handwriting": [],
+    "page_number": 2,
+    "raw_model_payload": {
+      "handwritten_replacements": [],
+      "page": 2,
+      "tables": [],
+      "unreadable_fragments": []
+    },
+    "source_document_id": "pdf-sha256:89cf06b45cb1210849df8f2193f3336b5dbd720b6fcb79dee408ea5ad6a84536",
+    "status": "incomplete",
+    "tables": [],
+    "unreadable_fragments": []
+  },
+  "model_id": "qwen_vision",
+  "model_version": "qwen3.6-35b-a3b",
+  "page_number": 2,
+  "prompt_version": "qwen-vision-page-v1.4",
+  "provider_id": "yandex_ai_studio",
+  "schema_version": "vision-page-ccaafa70f44e0b74",
+  "state": "pending",
+  "updated_at": "2026-11-12T11:47:19.701999+00:00"
+}

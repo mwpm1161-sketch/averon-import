@@ -1,0 +1,184 @@
+{
+  "__intents__": {
+    "intent:77bc9cf4b6b1be75f112e324ceb9fa5afcff21839809ef8f56137669116f8efb": {
+      "intent": {
+        "source_row_id": "reviewed-58-1",
+        "source_text": "Конвектор NOBO NFK4N 07 Q=750 Вт",
+        "product_class": "",
+        "normalized_name": "Конвектор",
+        "manufacturer": "NOBO",
+        "brand": "NOBO",
+        "model": "NFK4N 07",
+        "article": "SRC-07",
+        "attributes": {
+          "power": 0.75
+        },
+        "required_attributes": {
+          "power": 0.75
+        },
+        "preferred_attributes": {
+          "manufacturer": "NOBO"
+        },
+        "quantity": "4",
+        "unit": "шт.",
+        "search_queries": [
+          "Электрический конвектор влагозащищенный Q=750 Вт",
+          "Электрический конвектор влагозащищенный Q=750 Вт NFK4N 07",
+          "SRC-07"
+        ],
+        "evidence": {
+          "fallback_source": {
+            "source_fields": {
+              "name": "Электрический конвектор влагозащищенный Q=750 Вт",
+              "type_mark": "NFK4N 07",
+              "code": "SRC-07",
+              "manufacturer": "NOBO",
+              "unit": "шт.",
+              "quantity": "4"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "source_owned_fields": {
+            "source_row_id": "reviewed-58-1",
+            "source_text": "Конвектор NOBO NFK4N 07 Q=750 Вт",
+            "quantity": "4",
+            "unit": "шт."
+          },
+          "attribute_origins": {
+            "power": "source_deterministic"
+          },
+          "mode": "ai_safety_merge"
+        },
+        "uncertainties": []
+      },
+      "warnings": [],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "reviewed-58-1",
+          "source_text": "Конвектор NOBO NFK4N 07 Q=750 Вт",
+          "product_class": "",
+          "normalized_name": "Электрический конвектор влагозащищенный Q=750 Вт",
+          "manufacturer": "NOBO",
+          "brand": "NOBO",
+          "model": "NFK4N 07",
+          "article": "SRC-07",
+          "attributes": {
+            "power": 0.75
+          },
+          "required_attributes": {
+            "power": 0.75
+          },
+          "preferred_attributes": {
+            "manufacturer": "NOBO"
+          },
+          "quantity": "4",
+          "unit": "шт.",
+          "search_queries": [
+            "Электрический конвектор влагозащищенный Q=750 Вт",
+            "Электрический конвектор влагозащищенный Q=750 Вт NFK4N 07",
+            "SRC-07"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Электрический конвектор влагозащищенный Q=750 Вт",
+              "type_mark": "NFK4N 07",
+              "code": "SRC-07",
+              "manufacturer": "NOBO",
+              "unit": "шт.",
+              "quantity": "4"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": {
+          "source_row_id": "reviewed-58-1",
+          "source_text": "Конвектор NOBO NFK4N 07 Q=750 Вт",
+          "product_class": "",
+          "normalized_name": "Конвектор",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "4",
+          "unit": "шт.",
+          "search_queries": [],
+          "evidence": {},
+          "uncertainties": []
+        },
+        "resolved_intent": {
+          "source_row_id": "reviewed-58-1",
+          "source_text": "Конвектор NOBO NFK4N 07 Q=750 Вт",
+          "product_class": "",
+          "normalized_name": "Конвектор",
+          "manufacturer": "NOBO",
+          "brand": "NOBO",
+          "model": "NFK4N 07",
+          "article": "SRC-07",
+          "attributes": {
+            "power": 0.75
+          },
+          "required_attributes": {
+            "power": 0.75
+          },
+          "preferred_attributes": {
+            "manufacturer": "NOBO"
+          },
+          "quantity": "4",
+          "unit": "шт.",
+          "search_queries": [
+            "Электрический конвектор влагозащищенный Q=750 Вт",
+            "Электрический конвектор влагозащищенный Q=750 Вт NFK4N 07",
+            "SRC-07"
+          ],
+          "evidence": {
+            "fallback_source": {
+              "source_fields": {
+                "name": "Электрический конвектор влагозащищенный Q=750 Вт",
+                "type_mark": "NFK4N 07",
+                "code": "SRC-07",
+                "manufacturer": "NOBO",
+                "unit": "шт.",
+                "quantity": "4"
+              },
+              "mode": "deterministic_fallback"
+            },
+            "source_owned_fields": {
+              "source_row_id": "reviewed-58-1",
+              "source_text": "Конвектор NOBO NFK4N 07 Q=750 Вт",
+              "quantity": "4",
+              "unit": "шт."
+            },
+            "attribute_origins": {
+              "power": "source_deterministic"
+            },
+            "mode": "ai_safety_merge"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [
+          {
+            "field": "normalized_name",
+            "source_value": "Электрический конвектор влагозащищенный Q=750 Вт",
+            "proposed_value": "Конвектор",
+            "resolution": "ACCEPTED_GROUNDED",
+            "reason": "source_span_confirmed",
+            "grounded": true
+          }
+        ],
+        "warnings": [],
+        "notices": [],
+        "mode": "qwen",
+        "provenance": {
+          "provider": "yandex",
+          "model": "gpt://folder/qwen/test",
+          "parser_revision": "5",
+          "latency_ms": 0.23
+        }
+      }
+    }
+  }
+}

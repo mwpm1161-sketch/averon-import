@@ -1,0 +1,54 @@
+{
+  "attempts": [
+    {
+      "actual_cost_rub": "0.0044",
+      "dispatch_intent_at": "2026-11-12T09:19:57.479786+00:00",
+      "dispatched_at": "2026-11-12T09:19:57.486809+00:00",
+      "elapsed_s": 0.12115109991282225,
+      "finish_reason": null,
+      "finished_at": "2026-11-12T09:19:57.595668+00:00",
+      "http_status": null,
+      "request_latency_ms": null,
+      "request_started": true,
+      "reserved_cost_rub": "0.005",
+      "reserved_input_tokens": 10,
+      "reserved_output_tokens": 10,
+      "safe_error_code": null,
+      "started_at": "2026-11-12T09:19:57.474769+00:00",
+      "state": "completed",
+      "usage": {
+        "cached_input_tokens": null,
+        "input_tokens": 10,
+        "output_tokens": 8,
+        "reasoning_tokens": null
+      }
+    }
+  ],
+  "configuration_fingerprint": "e3ad96cdb02a7e4c00752622568f0da7fc718173e6c6f9266b851e0e8b7cb30c",
+  "extraction": {
+    "error_code": null,
+    "extraction_fingerprint": "a36c738451ce584528b97195d42d349c23c7bd60fda7dc5ab9788307b0d0304c",
+    "issues": [],
+    "page_handwriting": [],
+    "page_number": 16,
+    "raw_model_payload": {
+      "future_vendor_field": "SYNTHETIC_ONLY_RAW_FIELD",
+      "handwritten_replacements": [],
+      "page": 16,
+      "tables": [],
+      "unreadable_fragments": []
+    },
+    "source_document_id": "pdf-sha256:4091c8a32dd1bd10b3200ca67b527b78b576aaf73fe0362db3816c87d2162174",
+    "status": "no_specification",
+    "tables": [],
+    "unreadable_fragments": []
+  },
+  "model_id": "synthetic-model",
+  "model_version": "synthetic-v1",
+  "page_number": 16,
+  "prompt_version": "prompt-v1",
+  "provider_id": "mock-vision",
+  "schema_version": "schema-v1",
+  "state": "completed",
+  "updated_at": "2026-11-12T09:19:57.595668+00:00"
+}

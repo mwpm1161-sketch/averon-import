@@ -1,0 +1,927 @@
+{
+  "attempts": [
+    {
+      "actual_cost_rub": "0.0305",
+      "dispatch_intent_at": "2026-11-12T05:57:04.522972+00:00",
+      "dispatched_at": "2026-11-12T05:57:04.526986+00:00",
+      "elapsed_s": 0.02286580018699169,
+      "finish_reason": "stop",
+      "finished_at": "2026-11-12T05:57:04.528992+00:00",
+      "http_status": 200,
+      "request_latency_ms": 0.0,
+      "request_started": true,
+      "reserved_cost_rub": "0.0896",
+      "reserved_input_tokens": 256,
+      "reserved_output_tokens": 128,
+      "safe_error_code": null,
+      "started_at": "2026-11-12T05:57:04.509928+00:00",
+      "state": "completed",
+      "usage": {
+        "cached_input_tokens": 10,
+        "input_tokens": 100,
+        "output_tokens": 40,
+        "reasoning_tokens": 5
+      }
+    }
+  ],
+  "configuration_fingerprint": "a6538b7f370d9988a725cae553279d26cc7bd9c3cd89ec044e8c423bdd3a8819",
+  "extraction": {
+    "error_code": null,
+    "extraction_fingerprint": "03d6a54b8edebe63c01b60a2d64069638708df44fca6903ecf46fd8d4debc4a4",
+    "issues": [
+      {
+        "code": "continuation_unverified",
+        "detail": "Continuation is a model candidate and has not been joined to another page.",
+        "id": "issue:9a5cc15d9cfd34c44cdd",
+        "page_number": 1,
+        "record_ids": [
+          "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0"
+        ],
+        "resolved": false,
+        "severity": "review",
+        "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de"
+      }
+    ],
+    "page_handwriting": [],
+    "page_number": 1,
+    "raw_model_payload": {
+      "handwritten_replacements": [],
+      "page": 1,
+      "tables": [
+        {
+          "bbox_candidate": null,
+          "continues_previous_page": true,
+          "headers": [
+            "Поз.",
+            "Неизвестный столбец",
+            "Наименование"
+          ],
+          "rows": [
+            {
+              "bbox_candidate": null,
+              "cells": [
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 0,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "1",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 1,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "NX-01",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 2,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "SYNTHETIC OCR CONTENT FOR TESTS ONLY 1",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                }
+              ],
+              "continuation_of": null,
+              "continues_previous_page": false,
+              "handwritten": false,
+              "handwritten_replacements": [],
+              "kind": "header",
+              "logical_row_index": 0,
+              "struck_through": false
+            },
+            {
+              "bbox_candidate": null,
+              "cells": [
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 0,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "2",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 1,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "NX-02",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 2,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "SYNTHETIC OCR CONTENT FOR TESTS ONLY 2",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                }
+              ],
+              "continuation_of": null,
+              "continues_previous_page": false,
+              "handwritten": false,
+              "handwritten_replacements": [],
+              "kind": "header",
+              "logical_row_index": 1,
+              "struck_through": false
+            },
+            {
+              "bbox_candidate": null,
+              "cells": [
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 0,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "3",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 1,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "NX-03",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 2,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "SYNTHETIC OCR CONTENT FOR TESTS ONLY 3",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                }
+              ],
+              "continuation_of": null,
+              "continues_previous_page": false,
+              "handwritten": false,
+              "handwritten_replacements": [],
+              "kind": "header",
+              "logical_row_index": 2,
+              "struck_through": false
+            }
+          ]
+        },
+        {
+          "bbox_candidate": null,
+          "continues_previous_page": false,
+          "headers": [
+            "Примечание"
+          ],
+          "rows": []
+        }
+      ],
+      "unreadable_fragments": []
+    },
+    "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de",
+    "status": "extracted",
+    "tables": [
+      {
+        "bbox_candidate": null,
+        "columns": [
+          {
+            "canonical_field_candidate": "position",
+            "id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:column:0",
+            "index": 0,
+            "page_number": 1,
+            "raw_header": "Поз.",
+            "raw_model_payload": {
+              "raw_header": "Поз."
+            },
+            "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de",
+            "table_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0"
+          },
+          {
+            "canonical_field_candidate": null,
+            "id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:column:1",
+            "index": 1,
+            "page_number": 1,
+            "raw_header": "Неизвестный столбец",
+            "raw_model_payload": {
+              "raw_header": "Неизвестный столбец"
+            },
+            "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de",
+            "table_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0"
+          },
+          {
+            "canonical_field_candidate": "name",
+            "id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:column:2",
+            "index": 2,
+            "page_number": 1,
+            "raw_header": "Наименование",
+            "raw_model_payload": {
+              "raw_header": "Наименование"
+            },
+            "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de",
+            "table_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0"
+          }
+        ],
+        "continues_previous_page": true,
+        "id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0",
+        "index": 0,
+        "page_number": 1,
+        "raw_model_payload": {
+          "bbox_candidate": null,
+          "continues_previous_page": true,
+          "headers": [
+            "Поз.",
+            "Неизвестный столбец",
+            "Наименование"
+          ],
+          "rows": [
+            {
+              "bbox_candidate": null,
+              "cells": [
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 0,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "1",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 1,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "NX-01",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 2,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "SYNTHETIC OCR CONTENT FOR TESTS ONLY 1",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                }
+              ],
+              "continuation_of": null,
+              "continues_previous_page": false,
+              "handwritten": false,
+              "handwritten_replacements": [],
+              "kind": "header",
+              "logical_row_index": 0,
+              "struck_through": false
+            },
+            {
+              "bbox_candidate": null,
+              "cells": [
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 0,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "2",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 1,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "NX-02",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 2,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "SYNTHETIC OCR CONTENT FOR TESTS ONLY 2",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                }
+              ],
+              "continuation_of": null,
+              "continues_previous_page": false,
+              "handwritten": false,
+              "handwritten_replacements": [],
+              "kind": "header",
+              "logical_row_index": 1,
+              "struck_through": false
+            },
+            {
+              "bbox_candidate": null,
+              "cells": [
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 0,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "3",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 1,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "NX-03",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 2,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "SYNTHETIC OCR CONTENT FOR TESTS ONLY 3",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                }
+              ],
+              "continuation_of": null,
+              "continues_previous_page": false,
+              "handwritten": false,
+              "handwritten_replacements": [],
+              "kind": "header",
+              "logical_row_index": 2,
+              "struck_through": false
+            }
+          ]
+        },
+        "rows": [
+          {
+            "bbox_candidate": null,
+            "canonical_value_proposals": [],
+            "continuation_of": null,
+            "continues_previous_page": false,
+            "handwritten": false,
+            "handwritten_replacements": [],
+            "id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:0",
+            "index": 0,
+            "model_kind": "header",
+            "page_number": 1,
+            "raw_cells": [
+              {
+                "alternatives": [],
+                "bbox_candidate": null,
+                "column_index": 0,
+                "column_span": 1,
+                "handwritten": false,
+                "handwritten_replacements": [],
+                "id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:0:cell:0",
+                "page_number": 1,
+                "raw_model_payload": {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 0,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "1",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                "raw_value": "1",
+                "row_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:0",
+                "row_span": 1,
+                "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de",
+                "struck_through": false,
+                "table_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0",
+                "unreadable": false
+              },
+              {
+                "alternatives": [],
+                "bbox_candidate": null,
+                "column_index": 1,
+                "column_span": 1,
+                "handwritten": false,
+                "handwritten_replacements": [],
+                "id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:0:cell:1",
+                "page_number": 1,
+                "raw_model_payload": {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 1,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "NX-01",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                "raw_value": "NX-01",
+                "row_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:0",
+                "row_span": 1,
+                "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de",
+                "struck_through": false,
+                "table_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0",
+                "unreadable": false
+              },
+              {
+                "alternatives": [],
+                "bbox_candidate": null,
+                "column_index": 2,
+                "column_span": 1,
+                "handwritten": false,
+                "handwritten_replacements": [],
+                "id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:0:cell:2",
+                "page_number": 1,
+                "raw_model_payload": {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 2,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "SYNTHETIC OCR CONTENT FOR TESTS ONLY 1",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                "raw_value": "SYNTHETIC OCR CONTENT FOR TESTS ONLY 1",
+                "row_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:0",
+                "row_span": 1,
+                "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de",
+                "struck_through": false,
+                "table_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0",
+                "unreadable": false
+              }
+            ],
+            "raw_model_payload": {
+              "bbox_candidate": null,
+              "cells": [
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 0,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "1",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 1,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "NX-01",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 2,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "SYNTHETIC OCR CONTENT FOR TESTS ONLY 1",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                }
+              ],
+              "continuation_of": null,
+              "continues_previous_page": false,
+              "handwritten": false,
+              "handwritten_replacements": [],
+              "kind": "header",
+              "logical_row_index": 0,
+              "struck_through": false
+            },
+            "role_verified": false,
+            "server_role_candidate": null,
+            "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de",
+            "struck_through": false,
+            "table_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0"
+          },
+          {
+            "bbox_candidate": null,
+            "canonical_value_proposals": [],
+            "continuation_of": null,
+            "continues_previous_page": false,
+            "handwritten": false,
+            "handwritten_replacements": [],
+            "id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:1",
+            "index": 1,
+            "model_kind": "header",
+            "page_number": 1,
+            "raw_cells": [
+              {
+                "alternatives": [],
+                "bbox_candidate": null,
+                "column_index": 0,
+                "column_span": 1,
+                "handwritten": false,
+                "handwritten_replacements": [],
+                "id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:1:cell:0",
+                "page_number": 1,
+                "raw_model_payload": {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 0,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "2",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                "raw_value": "2",
+                "row_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:1",
+                "row_span": 1,
+                "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de",
+                "struck_through": false,
+                "table_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0",
+                "unreadable": false
+              },
+              {
+                "alternatives": [],
+                "bbox_candidate": null,
+                "column_index": 1,
+                "column_span": 1,
+                "handwritten": false,
+                "handwritten_replacements": [],
+                "id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:1:cell:1",
+                "page_number": 1,
+                "raw_model_payload": {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 1,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "NX-02",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                "raw_value": "NX-02",
+                "row_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:1",
+                "row_span": 1,
+                "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de",
+                "struck_through": false,
+                "table_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0",
+                "unreadable": false
+              },
+              {
+                "alternatives": [],
+                "bbox_candidate": null,
+                "column_index": 2,
+                "column_span": 1,
+                "handwritten": false,
+                "handwritten_replacements": [],
+                "id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:1:cell:2",
+                "page_number": 1,
+                "raw_model_payload": {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 2,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "SYNTHETIC OCR CONTENT FOR TESTS ONLY 2",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                "raw_value": "SYNTHETIC OCR CONTENT FOR TESTS ONLY 2",
+                "row_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:1",
+                "row_span": 1,
+                "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de",
+                "struck_through": false,
+                "table_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0",
+                "unreadable": false
+              }
+            ],
+            "raw_model_payload": {
+              "bbox_candidate": null,
+              "cells": [
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 0,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "2",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 1,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "NX-02",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 2,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "SYNTHETIC OCR CONTENT FOR TESTS ONLY 2",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                }
+              ],
+              "continuation_of": null,
+              "continues_previous_page": false,
+              "handwritten": false,
+              "handwritten_replacements": [],
+              "kind": "header",
+              "logical_row_index": 1,
+              "struck_through": false
+            },
+            "role_verified": false,
+            "server_role_candidate": null,
+            "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de",
+            "struck_through": false,
+            "table_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0"
+          },
+          {
+            "bbox_candidate": null,
+            "canonical_value_proposals": [],
+            "continuation_of": null,
+            "continues_previous_page": false,
+            "handwritten": false,
+            "handwritten_replacements": [],
+            "id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:2",
+            "index": 2,
+            "model_kind": "header",
+            "page_number": 1,
+            "raw_cells": [
+              {
+                "alternatives": [],
+                "bbox_candidate": null,
+                "column_index": 0,
+                "column_span": 1,
+                "handwritten": false,
+                "handwritten_replacements": [],
+                "id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:2:cell:0",
+                "page_number": 1,
+                "raw_model_payload": {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 0,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "3",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                "raw_value": "3",
+                "row_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:2",
+                "row_span": 1,
+                "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de",
+                "struck_through": false,
+                "table_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0",
+                "unreadable": false
+              },
+              {
+                "alternatives": [],
+                "bbox_candidate": null,
+                "column_index": 1,
+                "column_span": 1,
+                "handwritten": false,
+                "handwritten_replacements": [],
+                "id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:2:cell:1",
+                "page_number": 1,
+                "raw_model_payload": {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 1,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "NX-03",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                "raw_value": "NX-03",
+                "row_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:2",
+                "row_span": 1,
+                "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de",
+                "struck_through": false,
+                "table_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0",
+                "unreadable": false
+              },
+              {
+                "alternatives": [],
+                "bbox_candidate": null,
+                "column_index": 2,
+                "column_span": 1,
+                "handwritten": false,
+                "handwritten_replacements": [],
+                "id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:2:cell:2",
+                "page_number": 1,
+                "raw_model_payload": {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 2,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "SYNTHETIC OCR CONTENT FOR TESTS ONLY 3",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                "raw_value": "SYNTHETIC OCR CONTENT FOR TESTS ONLY 3",
+                "row_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0:row:2",
+                "row_span": 1,
+                "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de",
+                "struck_through": false,
+                "table_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0",
+                "unreadable": false
+              }
+            ],
+            "raw_model_payload": {
+              "bbox_candidate": null,
+              "cells": [
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 0,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "3",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 1,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "NX-03",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                },
+                {
+                  "alternatives": [],
+                  "bbox_candidate": null,
+                  "column_index": 2,
+                  "column_span": 1,
+                  "handwritten": false,
+                  "handwritten_replacements": [],
+                  "raw_text": "SYNTHETIC OCR CONTENT FOR TESTS ONLY 3",
+                  "row_span": 1,
+                  "struck_through": false,
+                  "unreadable": false
+                }
+              ],
+              "continuation_of": null,
+              "continues_previous_page": false,
+              "handwritten": false,
+              "handwritten_replacements": [],
+              "kind": "header",
+              "logical_row_index": 2,
+              "struck_through": false
+            },
+            "role_verified": false,
+            "server_role_candidate": null,
+            "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de",
+            "struck_through": false,
+            "table_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:0"
+          }
+        ],
+        "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de"
+      },
+      {
+        "bbox_candidate": null,
+        "columns": [
+          {
+            "canonical_field_candidate": "note",
+            "id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:1:column:0",
+            "index": 0,
+            "page_number": 1,
+            "raw_header": "Примечание",
+            "raw_model_payload": {
+              "raw_header": "Примечание"
+            },
+            "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de",
+            "table_id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:1"
+          }
+        ],
+        "continues_previous_page": false,
+        "id": "doc:pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de:page:1:rev:03d6a54b8edebe63:table:1",
+        "index": 1,
+        "page_number": 1,
+        "raw_model_payload": {
+          "bbox_candidate": null,
+          "continues_previous_page": false,
+          "headers": [
+            "Примечание"
+          ],
+          "rows": []
+        },
+        "rows": [],
+        "source_document_id": "pdf-sha256:ae90fd604d32ea0ad52bb762c51de47fb16f4ec50a2485c631330af6ac7818de"
+      }
+    ],
+    "unreadable_fragments": []
+  },
+  "model_id": "qwen_vision",
+  "model_version": "qwen3.6-35b-a3b",
+  "page_number": 1,
+  "prompt_version": "qwen-vision-page-v1.4",
+  "provider_id": "yandex_ai_studio",
+  "schema_version": "vision-page-ccaafa70f44e0b74",
+  "state": "completed",
+  "updated_at": "2026-11-12T05:57:04.528992+00:00"
+}

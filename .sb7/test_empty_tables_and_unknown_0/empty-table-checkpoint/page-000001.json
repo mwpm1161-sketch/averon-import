@@ -1,0 +1,108 @@
+{
+  "attempts": [
+    {
+      "actual_cost_rub": "0.0305",
+      "dispatch_intent_at": "2026-11-12T11:47:17.102533+00:00",
+      "dispatched_at": "2026-11-12T11:47:17.107550+00:00",
+      "elapsed_s": 0.024467299692332745,
+      "finish_reason": "stop",
+      "finished_at": "2026-11-12T11:47:17.108553+00:00",
+      "http_status": 200,
+      "request_latency_ms": 0.0,
+      "request_started": true,
+      "reserved_cost_rub": "0.0896",
+      "reserved_input_tokens": 256,
+      "reserved_output_tokens": 128,
+      "safe_error_code": null,
+      "started_at": "2026-11-12T11:47:17.088486+00:00",
+      "state": "completed",
+      "usage": {
+        "cached_input_tokens": 10,
+        "input_tokens": 100,
+        "output_tokens": 40,
+        "reasoning_tokens": 5
+      }
+    }
+  ],
+  "configuration_fingerprint": "a6538b7f370d9988a725cae553279d26cc7bd9c3cd89ec044e8c423bdd3a8819",
+  "extraction": {
+    "error_code": null,
+    "extraction_fingerprint": "a376c7084500d704782da7d6a75f758bc2f88bf224a682e371b43186c3f58ec6",
+    "issues": [],
+    "page_handwriting": [],
+    "page_number": 1,
+    "raw_model_payload": {
+      "handwritten_replacements": [],
+      "page": 1,
+      "tables": [
+        {
+          "bbox_candidate": null,
+          "continues_previous_page": false,
+          "headers": [
+            "Произвольный столбец",
+            "Ещё поле"
+          ],
+          "rows": []
+        }
+      ],
+      "unreadable_fragments": []
+    },
+    "source_document_id": "pdf-sha256:d7e239bd7efb69463d8e97d57499d9b12ea7fab0507a9e71bc02a52833119293",
+    "status": "extracted",
+    "tables": [
+      {
+        "bbox_candidate": null,
+        "columns": [
+          {
+            "canonical_field_candidate": null,
+            "id": "doc:pdf-sha256:d7e239bd7efb69463d8e97d57499d9b12ea7fab0507a9e71bc02a52833119293:page:1:rev:a376c7084500d704:table:0:column:0",
+            "index": 0,
+            "page_number": 1,
+            "raw_header": "Произвольный столбец",
+            "raw_model_payload": {
+              "raw_header": "Произвольный столбец"
+            },
+            "source_document_id": "pdf-sha256:d7e239bd7efb69463d8e97d57499d9b12ea7fab0507a9e71bc02a52833119293",
+            "table_id": "doc:pdf-sha256:d7e239bd7efb69463d8e97d57499d9b12ea7fab0507a9e71bc02a52833119293:page:1:rev:a376c7084500d704:table:0"
+          },
+          {
+            "canonical_field_candidate": null,
+            "id": "doc:pdf-sha256:d7e239bd7efb69463d8e97d57499d9b12ea7fab0507a9e71bc02a52833119293:page:1:rev:a376c7084500d704:table:0:column:1",
+            "index": 1,
+            "page_number": 1,
+            "raw_header": "Ещё поле",
+            "raw_model_payload": {
+              "raw_header": "Ещё поле"
+            },
+            "source_document_id": "pdf-sha256:d7e239bd7efb69463d8e97d57499d9b12ea7fab0507a9e71bc02a52833119293",
+            "table_id": "doc:pdf-sha256:d7e239bd7efb69463d8e97d57499d9b12ea7fab0507a9e71bc02a52833119293:page:1:rev:a376c7084500d704:table:0"
+          }
+        ],
+        "continues_previous_page": false,
+        "id": "doc:pdf-sha256:d7e239bd7efb69463d8e97d57499d9b12ea7fab0507a9e71bc02a52833119293:page:1:rev:a376c7084500d704:table:0",
+        "index": 0,
+        "page_number": 1,
+        "raw_model_payload": {
+          "bbox_candidate": null,
+          "continues_previous_page": false,
+          "headers": [
+            "Произвольный столбец",
+            "Ещё поле"
+          ],
+          "rows": []
+        },
+        "rows": [],
+        "source_document_id": "pdf-sha256:d7e239bd7efb69463d8e97d57499d9b12ea7fab0507a9e71bc02a52833119293"
+      }
+    ],
+    "unreadable_fragments": []
+  },
+  "model_id": "qwen_vision",
+  "model_version": "qwen3.6-35b-a3b",
+  "page_number": 1,
+  "prompt_version": "qwen-vision-page-v1.4",
+  "provider_id": "yandex_ai_studio",
+  "schema_version": "vision-page-ccaafa70f44e0b74",
+  "state": "completed",
+  "updated_at": "2026-11-12T11:47:17.108553+00:00"
+}

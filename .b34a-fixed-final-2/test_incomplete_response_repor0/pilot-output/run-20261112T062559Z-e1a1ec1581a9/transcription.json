@@ -1,0 +1,33 @@
+{
+  "format": "averon-qwen-vision-controlled-transcription-v1",
+  "source_sha256": "2a0560d922c3952704f07448f872d76460bd4b5e306cd34325a9dd88cc69dcdd",
+  "page": 2,
+  "extraction": {
+    "source_document_id": "pdf-sha256:2a0560d922c3952704f07448f872d76460bd4b5e306cd34325a9dd88cc69dcdd",
+    "page_number": 2,
+    "extraction_fingerprint": "9c79d8e27df5365465107630ca91f059ffd2d71d9eaef829b444018198b36aae",
+    "status": "incomplete",
+    "tables": [],
+    "unreadable_fragments": [],
+    "page_handwriting": [],
+    "error_code": null,
+    "issues": [
+      {
+        "id": "issue:f6aa66f73683b9ced445",
+        "source_document_id": "pdf-sha256:2a0560d922c3952704f07448f872d76460bd4b5e306cd34325a9dd88cc69dcdd",
+        "code": "transcription_incomplete",
+        "severity": "blocking",
+        "page_number": 2,
+        "record_ids": [],
+        "detail": "The model response ended before a complete page transcription was available.",
+        "resolved": false
+      }
+    ],
+    "raw_model_payload": {
+      "page": 2,
+      "tables": [],
+      "unreadable_fragments": [],
+      "handwritten_replacements": []
+    }
+  }
+}

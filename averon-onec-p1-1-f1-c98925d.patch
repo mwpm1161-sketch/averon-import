@@ -1,0 +1,74 @@
+diff --git a/averon_import/services/one_c_history/repository.py b/averon_import/services/one_c_history/repository.py
+index 75154fd91cba561120aaf0c05621ad3abb4878fd..c9c48473770cd76fae3c2380cbaf86dfbecda302 100644
+--- a/averon_import/services/one_c_history/repository.py
++++ b/averon_import/services/one_c_history/repository.py
+@@ -308,7 +308,13 @@ class OneCHistoryRepository:
+                 return {"removed_sources": 0, "removed_bytes": 0, "removed_temps": 0}
+             if root.is_symlink() or not root.is_dir():
+                 raise OneCHistoryReadError("Хранилище исходных книг недоступно.")
+-            active = self.active_metadata() or {}
++            active = self.active_metadata()
++            snapshot_state_known = not os.path.lexists(self.database_path) or (
++                isinstance(active, dict)
++                and isinstance(active.get("sha256"), str)
++                and bool(_SHA256_RE.fullmatch(active["sha256"]))
++            )
++            active = active if isinstance(active, dict) else {}
+             pinned_shas = {active.get("sha256")}
+             active_source = active.get("original_source")
+             if isinstance(active_source, dict):
+@@ -331,6 +337,8 @@ class OneCHistoryRepository:
+                         match = re.fullmatch(r"([a-f0-9]{64})\.xlsx", path.name)
+                         if not match or shard.name != match.group(1)[:2]:
+                             continue
++                        if not snapshot_state_known:
++                            continue
+                         if match.group(1) in pinned_shas or modified >= cutoff:
+                             continue
+                         size = path.stat().st_size
+diff --git a/tests/test_one_c_history_import.py b/tests/test_one_c_history_import.py
+index 29c4ce3024f98cfe120a03d8b4c6eca36f66bb99..ab6f6eab87a5ec47b67bd592bccd1c0a54a2abe9 100644
+--- a/tests/test_one_c_history_import.py
++++ b/tests/test_one_c_history_import.py
+@@ -1360,6 +1360,41 @@ def test_original_source_retention_cleanup_keeps_active_source(tmp_path):
+     assert service.repository.read_original_source(second_sha) == second_payload
+ 
+ 
++def test_original_source_cleanup_preserves_archives_when_active_metadata_is_unavailable(tmp_path, monkeypatch):
++    service = _make_service(tmp_path / "store")
++    first_payload = _xlsx_bytes(tmp_path / "first.xlsx", rows=_hierarchical_rows())
++    _preview, first = asyncio.run(_import_preview(service, first_payload))
++    first_sha = first["active_import"]["original_source"]["sha256"]
++    first_path = service.repository._original_source_path(first_sha)
++    second_rows = _hierarchical_rows()
++    second_rows[1][1] = "26.00"
++    second_payload = _xlsx_bytes(tmp_path / "second.xlsx", rows=second_rows)
++    _preview, second = asyncio.run(_import_preview(service, second_payload))
++    second_sha = second["active_import"]["original_source"]["sha256"]
++    second_path = service.repository._original_source_path(second_sha)
++
++    now = time.time() + one_c_history_repository.ORIGINAL_SOURCE_RETENTION_SECONDS + 100
++    old_time = now - one_c_history_repository.ORIGINAL_SOURCE_RETENTION_SECONDS - 10
++    os.utime(first_path, (old_time, old_time))
++    os.utime(second_path, (old_time, old_time))
++
++    def unavailable_database(*_args, **_kwargs):
++        raise sqlite3.OperationalError("injected temporary database failure")
++
++    with monkeypatch.context() as patcher:
++        patcher.setattr(service.repository, "_connect", unavailable_database)
++        cleanup = service.repository.cleanup_original_sources(now=now)
++        assert cleanup["removed_sources"] == 0
++        assert first_path.exists()
++        assert second_path.exists()
++
++    cleanup = service.repository.cleanup_original_sources(now=now)
++    assert cleanup["removed_sources"] == 1
++    assert not first_path.exists()
++    assert second_path.exists()
++    assert service.repository.read_original_source(second_sha) == second_payload
++
++
+ def test_original_source_quota_rejects_new_import_without_replacing_active_snapshot(tmp_path, monkeypatch):
+     service = _make_service(tmp_path / "store")
+     first_payload = _xlsx_bytes(tmp_path / "first.xlsx", rows=_hierarchical_rows())

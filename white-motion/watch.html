@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WHITE / СВОИ</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; background:#0a0e1d; color:#e8f8fc; font:15px Arial,sans-serif; display:grid; place-items:center; }
+  main { width:min(1440px,94vw); padding:34px 0; }
+  header { display:flex; align-items:baseline; justify-content:space-between; margin-bottom:20px; }
+  h1 { font-size:24px; letter-spacing:5px; margin:0; }
+  p { color:#8be0f9; letter-spacing:2px; margin:0; }
+  video { display:block; width:100%; aspect-ratio:16 / 9; background:#0a0e1d; border:1px solid #294354; border-radius:12px; }
+  footer { display:flex; justify-content:space-between; gap:24px; margin-top:22px; color:#778c9e; }
+  a { color:#8be0f9; text-decoration:none; }
+  @media(max-width:650px) { header, footer { flex-direction:column; gap:15px; } }
+</style>
+<main>
+  <header><h1>WHITE / СВОИ</h1><p>ТВОЙ КРУГ. ТВОЙ ГОЛОС.</p></header>
+  <video controls autoplay loop playsinline poster="WHITE_poster.jpg" src="WHITE_15s_1080p.mp4"></video>
+  <footer><span>15 секунд · Full HD · 60 кадров/с · звук</span><a href="WHITE_15s_1080p.mp4" download>Скачать MP4 ↗</a></footer>
+</main>
+</html>

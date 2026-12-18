@@ -1,0 +1,327 @@
+{
+  "format": "averon-qwen-vision-semantic-review-v1",
+  "summary": {
+    "source_row_count": 2,
+    "model_kind_counts": {
+      "item": 2
+    },
+    "server_role_candidate_counts": {
+      "numbered_position": 2
+    },
+    "model_kind_candidate_row_count": 2,
+    "potential_numbered_position_count": 2,
+    "potential_continuation_count": 0,
+    "ambiguous_row_count": 0,
+    "confirmed_position_count": 0,
+    "role_conflict_count": 0,
+    "position_sequences": [
+      {
+        "page": 1,
+        "table_index": 0,
+        "source_row_count": 1,
+        "model_kind_counts": {
+          "item": 1
+        },
+        "server_role_candidate_counts": {
+          "numbered_position": 1
+        },
+        "potential_numbered_position_count": 1,
+        "ambiguous_row_count": 0,
+        "confirmed_position_count": 0,
+        "role_conflict_count": 0,
+        "observed_position_numbers": [
+          1
+        ],
+        "missing_between_observed_positions": [],
+        "duplicate_position_numbers": [],
+        "interpretation": "Structural hypotheses only; no role is physically verified."
+      },
+      {
+        "page": 2,
+        "table_index": 0,
+        "source_row_count": 1,
+        "model_kind_counts": {
+          "item": 1
+        },
+        "server_role_candidate_counts": {
+          "numbered_position": 1
+        },
+        "potential_numbered_position_count": 1,
+        "ambiguous_row_count": 0,
+        "confirmed_position_count": 0,
+        "role_conflict_count": 0,
+        "observed_position_numbers": [
+          1
+        ],
+        "missing_between_observed_positions": [],
+        "duplicate_position_numbers": [],
+        "interpretation": "Structural hypotheses only; no role is physically verified."
+      }
+    ],
+    "interpretation": "Candidate roles are server-side hypotheses only. role_verified is false for every row; this analysis never grants USABLE or sourcing admission."
+  },
+  "pages": [
+    {
+      "page": 1,
+      "unreadable_fragments": [],
+      "handwritten_replacements": [],
+      "table_summaries": [
+        {
+          "page": 1,
+          "table_index": 0,
+          "source_row_count": 1,
+          "model_kind_counts": {
+            "item": 1
+          },
+          "server_role_candidate_counts": {
+            "numbered_position": 1
+          },
+          "potential_numbered_position_count": 1,
+          "ambiguous_row_count": 0,
+          "confirmed_position_count": 0,
+          "role_conflict_count": 0,
+          "observed_position_numbers": [
+            1
+          ],
+          "missing_between_observed_positions": [],
+          "duplicate_position_numbers": [],
+          "interpretation": "Structural hypotheses only; no role is physically verified."
+        }
+      ]
+    },
+    {
+      "page": 2,
+      "unreadable_fragments": [],
+      "handwritten_replacements": [],
+      "table_summaries": [
+        {
+          "page": 2,
+          "table_index": 0,
+          "source_row_count": 1,
+          "model_kind_counts": {
+            "item": 1
+          },
+          "server_role_candidate_counts": {
+            "numbered_position": 1
+          },
+          "potential_numbered_position_count": 1,
+          "ambiguous_row_count": 0,
+          "confirmed_position_count": 0,
+          "role_conflict_count": 0,
+          "observed_position_numbers": [
+            1
+          ],
+          "missing_between_observed_positions": [],
+          "duplicate_position_numbers": [],
+          "interpretation": "Structural hypotheses only; no role is physically verified."
+        }
+      ]
+    }
+  ],
+  "rows": [
+    {
+      "page": 1,
+      "table_index": 0,
+      "row_index": 0,
+      "model_kind": "item",
+      "server_role_candidate": "numbered_position",
+      "role_conflict": false,
+      "role_verified": false,
+      "position_label": "1",
+      "position_number": 1,
+      "role_evidence": [
+        "position-column cell is a positive integer",
+        "name-column cell contains nonnumeric text"
+      ],
+      "row_flags": {
+        "struck_through": false,
+        "handwritten": false,
+        "handwritten_replacements": [],
+        "continues_previous_page": false,
+        "continuation_of": null
+      },
+      "values": {
+        "position": "1",
+        "name": "Клапан",
+        "quantity": "2"
+      },
+      "cells": [
+        {
+          "column_index": 0,
+          "column_span": 1,
+          "row_span": 1,
+          "header": "Поз.",
+          "raw_text": "1",
+          "alternatives": [],
+          "handwritten_replacements": [],
+          "unreadable": false,
+          "struck_through": false,
+          "handwritten": false,
+          "bbox_candidate": null,
+          "projection": {
+            "column_index": 0,
+            "header": null,
+            "canonical_field": "position",
+            "status": "mapped_unchanged",
+            "reasons": []
+          }
+        },
+        {
+          "column_index": 1,
+          "column_span": 1,
+          "row_span": 1,
+          "header": "Наименование",
+          "raw_text": "Клапан",
+          "alternatives": [],
+          "handwritten_replacements": [],
+          "unreadable": false,
+          "struck_through": false,
+          "handwritten": false,
+          "bbox_candidate": null,
+          "projection": {
+            "column_index": 1,
+            "header": null,
+            "canonical_field": "name",
+            "status": "mapped_unchanged",
+            "reasons": []
+          }
+        },
+        {
+          "column_index": 2,
+          "column_span": 1,
+          "row_span": 1,
+          "header": "Количество",
+          "raw_text": "2",
+          "alternatives": [],
+          "handwritten_replacements": [],
+          "unreadable": false,
+          "struck_through": false,
+          "handwritten": false,
+          "bbox_candidate": null,
+          "projection": {
+            "column_index": 2,
+            "header": null,
+            "canonical_field": "quantity",
+            "status": "mapped_unchanged",
+            "reasons": []
+          }
+        }
+      ],
+      "projection": {
+        "model_kind_used_as_projection_gate": false,
+        "server_role_candidate_used_as_projection_gate": false,
+        "diagnostic_is_admission": false,
+        "mapped_fields": [
+          "name",
+          "position",
+          "quantity"
+        ],
+        "suppressed_fields": [],
+        "raw_table_headers_preserved_in_transcription": true,
+        "unmapped_or_spanned_cell_count": 0
+      }
+    },
+    {
+      "page": 2,
+      "table_index": 0,
+      "row_index": 0,
+      "model_kind": "item",
+      "server_role_candidate": "numbered_position",
+      "role_conflict": false,
+      "role_verified": false,
+      "position_label": "1",
+      "position_number": 1,
+      "role_evidence": [
+        "position-column cell is a positive integer",
+        "name-column cell contains nonnumeric text"
+      ],
+      "row_flags": {
+        "struck_through": false,
+        "handwritten": false,
+        "handwritten_replacements": [],
+        "continues_previous_page": false,
+        "continuation_of": null
+      },
+      "values": {
+        "position": "1",
+        "name": "Клапан",
+        "quantity": "2"
+      },
+      "cells": [
+        {
+          "column_index": 0,
+          "column_span": 1,
+          "row_span": 1,
+          "header": "Поз.",
+          "raw_text": "1",
+          "alternatives": [],
+          "handwritten_replacements": [],
+          "unreadable": false,
+          "struck_through": false,
+          "handwritten": false,
+          "bbox_candidate": null,
+          "projection": {
+            "column_index": 0,
+            "header": null,
+            "canonical_field": "position",
+            "status": "mapped_unchanged",
+            "reasons": []
+          }
+        },
+        {
+          "column_index": 1,
+          "column_span": 1,
+          "row_span": 1,
+          "header": "Наименование",
+          "raw_text": "Клапан",
+          "alternatives": [],
+          "handwritten_replacements": [],
+          "unreadable": false,
+          "struck_through": false,
+          "handwritten": false,
+          "bbox_candidate": null,
+          "projection": {
+            "column_index": 1,
+            "header": null,
+            "canonical_field": "name",
+            "status": "mapped_unchanged",
+            "reasons": []
+          }
+        },
+        {
+          "column_index": 2,
+          "column_span": 1,
+          "row_span": 1,
+          "header": "Количество",
+          "raw_text": "2",
+          "alternatives": [],
+          "handwritten_replacements": [],
+          "unreadable": false,
+          "struck_through": false,
+          "handwritten": false,
+          "bbox_candidate": null,
+          "projection": {
+            "column_index": 2,
+            "header": null,
+            "canonical_field": "quantity",
+            "status": "mapped_unchanged",
+            "reasons": []
+          }
+        }
+      ],
+      "projection": {
+        "model_kind_used_as_projection_gate": false,
+        "server_role_candidate_used_as_projection_gate": false,
+        "diagnostic_is_admission": false,
+        "mapped_fields": [
+          "name",
+          "position",
+          "quantity"
+        ],
+        "suppressed_fields": [],
+        "raw_table_headers_preserved_in_transcription": true,
+        "unmapped_or_spanned_cell_count": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "revision": 11,
+  "review_ledger_revision": 0,
+  "review_projection_version": 1,
+  "rows": [
+    {
+      "id": "canonical-row",
+      "page": 1,
+      "row_type": "item",
+      "status": "recognized",
+      "selected": true,
+      "name": "Каноническая строка",
+      "position": "1",
+      "unit": "шт.",
+      "quantity": "1"
+    }
+  ],
+  "summary": {
+    "total_rows": 1
+  },
+  "page_statuses": {
+    "1": {
+      "page": 1,
+      "output_status": "USABLE",
+      "page_disposition": "SPEC",
+      "blockers": []
+    }
+  }
+}

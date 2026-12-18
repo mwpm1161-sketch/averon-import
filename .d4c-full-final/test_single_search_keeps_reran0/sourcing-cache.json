@@ -1,0 +1,141 @@
+{
+  "search:stub:catalog-1:8976f5b0c78a0fbf229f7f8e011de1c08ac2bc2e329282d98f56177525274560:20": {
+    "intent": {
+      "source_row_id": "single",
+      "source_text": "Клапан DN50 PN16",
+      "product_class": "",
+      "normalized_name": "Клапан",
+      "manufacturer": "",
+      "brand": "",
+      "model": "",
+      "article": "",
+      "attributes": {
+        "diameter": 50,
+        "pressure": 16
+      },
+      "required_attributes": {
+        "diameter": 50,
+        "pressure": 16
+      },
+      "preferred_attributes": {},
+      "quantity": "1",
+      "unit": "шт.",
+      "search_queries": [],
+      "evidence": {},
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": {
+      "offer_id": "offer-1",
+      "provider": "stub",
+      "source_item_id": "item-1",
+      "title": "Клапан DN50",
+      "article": "",
+      "manufacturer": "",
+      "brand": "",
+      "price": "10",
+      "currency": "RUB",
+      "price_unit": "шт.",
+      "availability": true,
+      "availability_text": "",
+      "url": "",
+      "attributes": {
+        "diameter": 50,
+        "pressure": 16
+      },
+      "retrieved_at": "2026-10-05T13:26:53.454055Z",
+      "data_provenance": {
+        "source": "fixture"
+      },
+      "history_retrieval_classification": null
+    },
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "offer-1",
+        "provider": "stub",
+        "source_item_id": "item-1",
+        "title": "Клапан DN50",
+        "article": "",
+        "manufacturer": "",
+        "brand": "",
+        "price": "10",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "",
+        "url": "",
+        "attributes": {
+          "diameter": 50,
+          "pressure": 16
+        },
+        "retrieved_at": "2026-10-05T13:26:53.454055Z",
+        "data_provenance": {
+          "source": "fixture"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "offer-1",
+          "provider": "stub",
+          "source_item_id": "item-1",
+          "title": "Клапан DN50",
+          "article": "",
+          "manufacturer": "",
+          "brand": "",
+          "price": "10",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "",
+          "url": "",
+          "attributes": {
+            "diameter": 50,
+            "pressure": 16
+          },
+          "retrieved_at": "2026-10-05T13:26:53.454055Z",
+          "data_provenance": {
+            "source": "fixture"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "MATCH",
+        "rank": 1,
+        "matched_attributes": [
+          "diameter",
+          "pressure"
+        ],
+        "supporting_attributes": [
+          "normalized_name"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Совпало: diameter, pressure; Поддерживается: normalized_name",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "normalized_name"
+          ],
+          "model_evidence_source": "",
+          "preferred_differences": []
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 4.4e-05,
+      "matching_s": 9.4e-05,
+      "ai_rank_s": 1e-05,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false
+  }
+}

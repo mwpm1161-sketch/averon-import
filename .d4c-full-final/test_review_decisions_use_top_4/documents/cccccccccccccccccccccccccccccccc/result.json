@@ -1,0 +1,175 @@
+{
+  "document_fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "revision": 12,
+  "review_ledger_revision": 1,
+  "rows": [
+    {
+      "id": "pilot-parent",
+      "page": 25,
+      "row_type": "item",
+      "status": "review",
+      "name": "Родитель Продолжение",
+      "unit": "",
+      "quantity": "1",
+      "mass": "",
+      "physical_row_refs": [
+        {
+          "table": {
+            "page_number": 25,
+            "table_index": 0
+          },
+          "row_index": 16
+        }
+      ],
+      "ocr_metadata": {
+        "provider": "yandex_vision",
+        "physical_row_refs": []
+      },
+      "value_candidates": {},
+      "review_reasons": [
+        "critical_value_missing"
+      ],
+      "critical_blockers": [
+        "critical_value_missing"
+      ],
+      "human_verified_relations": [
+        {
+          "relation": "human_confirmed_continuation",
+          "child_physical_refs": [
+            {
+              "table": {
+                "page_number": 25,
+                "table_index": 0
+              },
+              "row_index": 17
+            }
+          ],
+          "parent_physical_refs": [
+            {
+              "table": {
+                "page_number": 25,
+                "table_index": 0
+              },
+              "row_index": 16
+            }
+          ],
+          "fragment": "Продолжение",
+          "decision_key": "f83985803c4728233d3ae5776b2ee98f895cdfa50bf095c703b07378cd1a0c52"
+        }
+      ],
+      "human_review": {
+        "decision": "ACCEPT_CONTINUATION_RELATION",
+        "decision_key": "f83985803c4728233d3ae5776b2ee98f895cdfa50bf095c703b07378cd1a0c52",
+        "relation": "human_confirmed_continuation",
+        "evidence_fingerprint": "fa9e4cd7d762f12f46c03b3a25ed8cd82df6820baf839d2b1c7d686a654d7b3c",
+        "provenance": "human"
+      },
+      "verification_state": "HUMAN_VERIFIED"
+    },
+    {
+      "id": "pilot-child",
+      "page": 25,
+      "row_type": "skip",
+      "status": "verified",
+      "name": "",
+      "unit": "",
+      "quantity": "",
+      "mass": "",
+      "physical_row_refs": [
+        {
+          "table": {
+            "page_number": 25,
+            "table_index": 0
+          },
+          "row_index": 17
+        }
+      ],
+      "ocr_metadata": {
+        "provider": "yandex_vision",
+        "physical_row_refs": []
+      },
+      "value_candidates": {
+        "name": {
+          "value_candidate": "Продолжение"
+        }
+      },
+      "review_reasons": [],
+      "critical_blockers": [],
+      "semantic_review_preview": "Продолжение",
+      "continuation_evidence": {
+        "candidate_parent_physical_refs": [
+          {
+            "table": {
+              "page_number": 25,
+              "table_index": 0
+            },
+            "row_index": 16
+          }
+        ],
+        "candidate_value": "Продолжение"
+      },
+      "semantic_state": "HUMAN_VERIFIED",
+      "semantic_review": false,
+      "critical_fields": [],
+      "human_review": {
+        "decision": "ACCEPT_CONTINUATION_RELATION",
+        "decision_key": "f83985803c4728233d3ae5776b2ee98f895cdfa50bf095c703b07378cd1a0c52",
+        "relation": "human_confirmed_continuation",
+        "evidence_fingerprint": "fa9e4cd7d762f12f46c03b3a25ed8cd82df6820baf839d2b1c7d686a654d7b3c",
+        "provenance": "human"
+      },
+      "verification_state": "HUMAN_VERIFIED"
+    }
+  ],
+  "page_statuses": {
+    "25": {
+      "page": 25,
+      "layout_status": "AMBIGUOUS",
+      "schema_status": "UNKNOWN",
+      "output_status": "REVIEW_REQUIRED",
+      "page_disposition": "SPEC_OUTPUT",
+      "blockers": [
+        "schema_unknown",
+        "structural_layout_ambiguous",
+        "critical_value_missing"
+      ],
+      "diagnostics": {
+        "selected_mode": "geometry_first",
+        "fallback_reason": "",
+        "row_count": 1,
+        "page_disposition": {
+          "disposition": "SPEC_OUTPUT"
+        },
+        "geometry_trusted": false,
+        "semantic_review_item_count": 0,
+        "semantic_review_evidence_row_count": 0,
+        "semantic_output_critical_unresolved_count": 0,
+        "unresolved_physical_row_count": 0,
+        "logical_item_count": 1,
+        "semantic_relation_conflict_count": 0,
+        "semantic_critical_value_missing_count": 2,
+        "semantic_numeric_suspect_count": 0,
+        "semantic_secondary_conflict_count": 0,
+        "human_review_applied": true
+      }
+    }
+  },
+  "errors": [],
+  "summary": {
+    "total_rows": 2,
+    "status_counts": {
+      "review": 1,
+      "verified": 1
+    },
+    "type_counts": {
+      "item": 1,
+      "skip": 1
+    },
+    "page_errors": 0,
+    "unresolved_critical": 2,
+    "critical_rows": 1,
+    "review_rows": 1,
+    "ready_rows": 1
+  },
+  "review_projection_version": 1
+}

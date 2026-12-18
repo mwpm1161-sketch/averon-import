@@ -1,0 +1,1398 @@
+diff --git a/averon_import/services/one_c_history/repository.py b/averon_import/services/one_c_history/repository.py
+index c9c48473770cd76fae3c2380cbaf86dfbecda302..36ddbfb1b06500a7111313d05f54cc3f2c9ee2ab 100644
+--- a/averon_import/services/one_c_history/repository.py
++++ b/averon_import/services/one_c_history/repository.py
+@@ -29,10 +29,19 @@ from averon_import.services.one_c_history.read_model import (
+ )
+ from averon_import.services.one_c_history.xlsx_import import (
+     MAX_UPLOAD_BYTES,
++    MAX_EXCEL_ROWS,
++    MAX_HEADER_SCAN_ROWS,
++    MAX_ROWS,
+     PARSER_VERSION,
++    ROW_EVIDENCE_FORMAT,
++    ROW_LEDGER_VERSION,
+     SUPPORTED_PROFILE_PARSER_VERSIONS,
+     OneCImportError,
+     ParsedWorkbook,
++    ParsedSourceRow,
++    compute_row_ledger_sha256,
++    source_group_id,
++    verify_row_ledger_source,
+ )
+ 
+ 
+@@ -509,6 +518,253 @@ class OneCHistoryRepository:
+         except OneCHistoryReadError:
+             return False
+ 
++    @staticmethod
++    def _parsed_row_ledger_is_valid(parsed: ParsedWorkbook) -> bool:
++        rows = parsed.row_ledger
++        if (
++            not rows
++            or len({row.source_row for row in rows}) != len(rows)
++            or rows != sorted(rows, key=lambda row: row.source_row)
++            or len(rows) > MAX_ROWS + MAX_HEADER_SCAN_ROWS
++        ):
++            return False
++        for row in rows:
++            if (
++                type(row.source_row) is not int
++                or row.source_row < 1 or row.source_row > MAX_EXCEL_ROWS
++                or row.role not in {"header", "preamble", "group", "event", "total", "skipped", "uncertain"}
++                or row.status not in {"interpreted", "ignored", "uncertain"}
++                or not isinstance(row.classification_basis, dict)
++                or not _SHA256_RE.fullmatch(row.evidence_sha256)
++                or type(row.evidence_cell_count) is not int or row.evidence_cell_count < 1
++            ):
++                return False
++            if row.role == "event":
++                if row.group_number is None or not row.group_id or not row.event_id:
++                    return False
++            elif row.role == "group":
++                if row.group_number is None or not row.group_id or row.event_id is not None:
++                    return False
++            elif row.group_number is not None or row.group_id is not None or row.event_id is not None:
++                return False
++        event_rows = {row.event_id: row for row in rows if row.role == "event"}
++        expected_events = {
++            f"{parsed.file_sha256}:{parsed.sheet_name}:{event.source_row}": event
++            for event in parsed.events
++        }
++        if set(event_rows) != set(expected_events):
++            return False
++        for event_id, event in expected_events.items():
++            row = event_rows[event_id]
++            if (
++                row.source_row != event.source_row
++                or row.group_number != event.group_number
++                or row.group_id != source_group_id(parsed.file_sha256, parsed.sheet_name, event.group_number)
++            ):
++                return False
++        group_rows = {row.group_number: row.group_id for row in rows if row.role == "group"}
++        if parsed.layout_type == "hierarchical_grouped":
++            if len(group_rows) != parsed.group_count:
++                return False
++        else:
++            group_rows = {row.group_number: row.group_id for row in rows if row.role == "event"}
++        return (
++            len(group_rows) == parsed.group_count
++            and compute_row_ledger_sha256(
++                rows,
++                source_sha256=parsed.file_sha256,
++                sheet_name=parsed.sheet_name,
++                parser_version=PARSER_VERSION,
++                interpretation_sha256=parsed.row_ledger_interpretation_sha256,
++            ) == parsed.row_ledger_sha256
++        )
++
++    def _validate_row_ledger_snapshot(
++        self,
++        path: Path,
++        expected_metadata: dict | None = None,
++        *,
++        verify_source: bool = False,
++    ) -> None:
++        connection: sqlite3.Connection | None = None
++        try:
++            connection = self._connect(path)
++            raw_metadata = connection.execute(
++                "SELECT key,value FROM import_metadata"
++            ).fetchall()
++            metadata = {str(row["key"]): json.loads(row["value"]) for row in raw_metadata}
++            if expected_metadata is not None and any(
++                metadata.get(key) != expected_metadata.get(key)
++                for key in ("sha256", "parser_version", "semantic_import_fingerprint")
++            ):
++                raise OneCHistoryReadError("Реестр строк не совпадает с ожидаемым snapshot.")
++            descriptor = metadata.get("row_ledger")
++            if not isinstance(descriptor, dict):
++                raise OneCHistoryReadError("В snapshot отсутствует проверяемый реестр строк.")
++            source_sha = metadata.get("sha256")
++            sheet_name = metadata.get("sheet_name")
++            parser_version = metadata.get("parser_version")
++            interpretation_sha = descriptor.get("interpretation_sha256")
++            ledger_sha = descriptor.get("row_ledger_sha256")
++            event_header_row = descriptor.get("event_header_row")
++            row_count = descriptor.get("row_count")
++            group_count = descriptor.get("group_count")
++            event_count = descriptor.get("event_count")
++            if (
++                descriptor.get("version") != ROW_LEDGER_VERSION
++                or descriptor.get("evidence_format") != ROW_EVIDENCE_FORMAT
++                or descriptor.get("source_sha256") != source_sha
++                or descriptor.get("sheet_name") != sheet_name
++                or descriptor.get("parser_version") != parser_version
++                or type(parser_version) is not int
++                or not isinstance(sheet_name, str) or not sheet_name
++                or not isinstance(source_sha, str) or not _SHA256_RE.fullmatch(source_sha)
++                or not isinstance(interpretation_sha, str) or not _SHA256_RE.fullmatch(interpretation_sha)
++                or not isinstance(ledger_sha, str) or not _SHA256_RE.fullmatch(ledger_sha)
++                or type(event_header_row) is not int or not 1 <= event_header_row <= MAX_HEADER_SCAN_ROWS
++                or type(row_count) is not int or not 1 <= row_count <= MAX_ROWS + MAX_HEADER_SCAN_ROWS
++                or type(group_count) is not int or group_count < 1
++                or type(event_count) is not int or event_count < 1
++            ):
++                raise OneCHistoryReadError("Метаданные реестра строк повреждены.")
++
++            raw_rows = connection.execute(
++                "SELECT source_row,role,status,classification_basis_json,group_number,group_id,event_id,"
++                "evidence_sha256,evidence_cell_count FROM source_row_ledger ORDER BY source_row"
++            ).fetchall()
++            rows: list[ParsedSourceRow] = []
++            for raw in raw_rows:
++                basis = json.loads(raw["classification_basis_json"])
++                if not isinstance(basis, dict):
++                    raise OneCHistoryReadError("Основание классификации строки повреждено.")
++                rows.append(ParsedSourceRow(
++                    source_row=int(raw["source_row"]),
++                    role=str(raw["role"]),
++                    status=str(raw["status"]),
++                    classification_basis=basis,
++                    group_number=raw["group_number"],
++                    group_id=raw["group_id"],
++                    event_id=raw["event_id"],
++                    evidence_sha256=str(raw["evidence_sha256"]),
++                    evidence_cell_count=int(raw["evidence_cell_count"]),
++                ))
++            if len(rows) != row_count or not self._ledger_rows_are_well_formed(rows):
++                raise OneCHistoryReadError("Реестр строк неполон или повреждён.")
++            if compute_row_ledger_sha256(
++                rows,
++                source_sha256=source_sha,
++                sheet_name=sheet_name,
++                parser_version=parser_version,
++                interpretation_sha256=interpretation_sha,
++            ) != ledger_sha:
++                raise OneCHistoryReadError("Контрольная сумма реестра строк не совпадает.")
++
++            events = connection.execute(
++                "SELECT event_id,item_id,source_sheet,source_row FROM purchase_events"
++            ).fetchall()
++            if len(events) != event_count:
++                raise OneCHistoryReadError("Реестр строк не совпадает с числом событий snapshot.")
++            events_by_id = {str(row["event_id"]): row for row in events}
++            event_rows = {row.event_id: row for row in rows if row.role == "event"}
++            if set(events_by_id) != set(event_rows):
++                raise OneCHistoryReadError("Ссылки событий в реестре строк не совпадают с snapshot.")
++
++            groups = connection.execute(
++                "SELECT group_id,group_number,source_row,source_role,item_id,evidence_sha256 FROM source_groups"
++            ).fetchall()
++            if len(groups) != group_count:
++                raise OneCHistoryReadError("Реестр групп не совпадает с числом групп snapshot.")
++            groups_by_id = {str(row["group_id"]): row for row in groups}
++            if len(groups_by_id) != group_count:
++                raise OneCHistoryReadError("Реестр содержит повторные ссылки на группы.")
++            rows_by_source = {row.source_row: row for row in rows}
++            for group in groups:
++                ledger_row = rows_by_source.get(int(group["source_row"]))
++                expected_role = "group" if group["source_role"] == "group" else "event"
++                if (
++                    ledger_row is None
++                    or ledger_row.role != expected_role
++                    or ledger_row.group_number != group["group_number"]
++                    or ledger_row.group_id != group["group_id"]
++                    or ledger_row.evidence_sha256 != group["evidence_sha256"]
++                ):
++                    raise OneCHistoryReadError("Ссылка группы в реестре строк повреждена.")
++            for event_id, ledger_row in event_rows.items():
++                event = events_by_id[event_id]
++                group = groups_by_id.get(str(ledger_row.group_id))
++                if (
++                    ledger_row.source_row != event["source_row"]
++                    or event["source_sheet"] != sheet_name
++                    or group is None
++                    or group["group_number"] != ledger_row.group_number
++                    or (group["item_id"] is not None and group["item_id"] != event["item_id"])
++                ):
++                    raise OneCHistoryReadError("Ссылка события или группы в реестре строк повреждена.")
++            if any(
++                selected_row not in rows_by_source or rows_by_source[selected_row].role != "header"
++                for selected_row in descriptor.get("selected_header_rows", [])
++            ):
++                raise OneCHistoryReadError("Выбранные заголовки отсутствуют в реестре строк.")
++
++            if verify_source:
++                source_descriptor = metadata.get("original_source")
++                if not isinstance(source_descriptor, dict) or source_descriptor.get("sha256") != source_sha:
++                    raise OneCHistoryReadError("Исходный XLSX не связан с реестром строк.")
++                source_path = self._original_source_path(source_sha)
++                try:
++                    verify_row_ledger_source(
++                        source_path,
++                        sheet_name=sheet_name,
++                        event_header_row=event_header_row,
++                        row_ledger=rows,
++                    )
++                except OneCImportError as exc:
++                    raise OneCHistoryReadError(str(exc)) from exc
++        except OneCHistoryReadError:
++            raise
++        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError) as exc:
++            raise OneCHistoryReadError("Реестр строк snapshot недоступен или повреждён.") from exc
++        finally:
++            if connection is not None:
++                connection.close()
++
++    @staticmethod
++    def _ledger_rows_are_well_formed(rows: list[ParsedSourceRow]) -> bool:
++        if len({row.source_row for row in rows}) != len(rows):
++            return False
++        if rows != sorted(rows, key=lambda row: row.source_row):
++            return False
++        for row in rows:
++            if (
++                type(row.source_row) is not int or not 1 <= row.source_row <= MAX_EXCEL_ROWS
++                or row.role not in {"header", "preamble", "group", "event", "total", "skipped", "uncertain"}
++                or row.status not in {"interpreted", "ignored", "uncertain"}
++                or not isinstance(row.classification_basis, dict)
++                or not _SHA256_RE.fullmatch(row.evidence_sha256)
++                or type(row.evidence_cell_count) is not int or row.evidence_cell_count < 1
++            ):
++                return False
++            if row.role in {"group", "event"}:
++                if type(row.group_number) is not int or row.group_number < 1 or not isinstance(row.group_id, str):
++                    return False
++            elif row.group_number is not None or row.group_id is not None:
++                return False
++            if row.role == "event":
++                if not isinstance(row.event_id, str):
++                    return False
++            elif row.event_id is not None:
++                return False
++        return True
++
++    def has_valid_row_ledger(self, snapshot_metadata: dict) -> bool:
++        if not isinstance(snapshot_metadata, dict) or not isinstance(snapshot_metadata.get("row_ledger"), dict):
++            return False
++        try:
++            self._validate_row_ledger_snapshot(self.database_path, snapshot_metadata)
++            return True
++        except OneCHistoryReadError:
++            return False
++
+     @staticmethod
+     def _metadata_and_version(connection: sqlite3.Connection) -> tuple[dict[str, Any], str]:
+         try:
+@@ -1012,6 +1268,8 @@ class OneCHistoryRepository:
+         semantic_import_fingerprint: str,
+         original_source: dict[str, Any] | None = None,
+     ) -> Path:
++        if not self._parsed_row_ledger_is_valid(parsed):
++            raise OneCImportError("Реестр строк XLSX неполон или не соответствует обработанным данным.")
+         if original_source is not None and (
+             original_source.get("sha256") != parsed.file_sha256
+             or original_source.get("parser_version") != PARSER_VERSION
+@@ -1052,6 +1310,23 @@ class OneCHistoryRepository:
+             "layout_type": parsed.layout_type,
+             "header_signature": parsed.header_signature,
+             "mapping_provenance": mapping_provenance or {},
++            "row_ledger": {
++                "version": ROW_LEDGER_VERSION,
++                "evidence_format": ROW_EVIDENCE_FORMAT,
++                "source_sha256": parsed.file_sha256,
++                "sheet_name": parsed.sheet_name,
++                "parser_version": PARSER_VERSION,
++                "interpretation_sha256": parsed.row_ledger_interpretation_sha256,
++                "row_ledger_sha256": parsed.row_ledger_sha256,
++                "row_count": len(parsed.row_ledger),
++                "group_count": parsed.group_count,
++                "event_count": len(parsed.events),
++                "event_header_row": parsed.event_header_row,
++                "selected_header_rows": sorted({
++                    row for row in (parsed.group_header_row, parsed.event_header_row)
++                    if row is not None
++                }),
++            },
+         }
+         if original_source is not None:
+             metadata["original_source"] = dict(original_source)
+@@ -1117,6 +1392,26 @@ class OneCHistoryRepository:
+                     CREATE INDEX idx_one_c_event_item ON purchase_events(item_id);
+                     CREATE INDEX idx_one_c_event_date ON purchase_events(document_date);
+                     CREATE INDEX idx_one_c_event_type ON purchase_events(document_type);
++                    CREATE TABLE source_groups (
++                        group_id TEXT PRIMARY KEY,
++                        group_number INTEGER NOT NULL UNIQUE CHECK(group_number > 0),
++                        source_row INTEGER NOT NULL CHECK(source_row > 0),
++                        source_role TEXT NOT NULL CHECK(source_role IN ('group','flat_event')),
++                        item_id TEXT REFERENCES nomenclature_items(item_id),
++                        evidence_sha256 TEXT NOT NULL CHECK(length(evidence_sha256) = 64)
++                    );
++                    CREATE TABLE source_row_ledger (
++                        source_row INTEGER PRIMARY KEY CHECK(source_row > 0),
++                        role TEXT NOT NULL CHECK(role IN ('header','preamble','group','event','total','skipped','uncertain')),
++                        status TEXT NOT NULL CHECK(status IN ('interpreted','ignored','uncertain')),
++                        classification_basis_json TEXT NOT NULL,
++                        group_number INTEGER,
++                        group_id TEXT REFERENCES source_groups(group_id),
++                        event_id TEXT REFERENCES purchase_events(event_id),
++                        evidence_sha256 TEXT NOT NULL CHECK(length(evidence_sha256) = 64),
++                        evidence_cell_count INTEGER NOT NULL CHECK(evidence_cell_count > 0)
++                    );
++                    CREATE INDEX idx_one_c_row_ledger_role ON source_row_ledger(role);
+                     """
+                 )
+                 with connection:
+@@ -1188,6 +1483,39 @@ class OneCHistoryRepository:
+                             json.dumps(event.source_facts, ensure_ascii=False, separators=(",", ":")),
+                         ) for event in parsed.events],
+                     )
++                    group_sources: dict[int, ParsedSourceRow] = {}
++                    for row in parsed.row_ledger:
++                        if row.role == "group":
++                            group_sources[row.group_number] = row
++                        elif parsed.layout_type == "flat" and row.role == "event":
++                            group_sources.setdefault(row.group_number, row)
++                    item_ids_by_group: dict[int, str] = {}
++                    for event in parsed.events:
++                        item_ids_by_group.setdefault(event.group_number, event.item_key)
++                    if len(group_sources) != parsed.group_count:
++                        raise sqlite3.IntegrityError("staging source group count mismatch")
++                    connection.executemany(
++                        """INSERT INTO source_groups(
++                            group_id,group_number,source_row,source_role,item_id,evidence_sha256
++                        ) VALUES (?,?,?,?,?,?)""",
++                        [(
++                            row.group_id, group_number, row.source_row,
++                            "group" if row.role == "group" else "flat_event",
++                            item_ids_by_group.get(group_number), row.evidence_sha256,
++                        ) for group_number, row in sorted(group_sources.items())],
++                    )
++                    connection.executemany(
++                        """INSERT INTO source_row_ledger(
++                            source_row,role,status,classification_basis_json,group_number,group_id,event_id,
++                            evidence_sha256,evidence_cell_count
++                        ) VALUES (?,?,?,?,?,?,?,?,?)""",
++                        [(
++                            row.source_row, row.role, row.status,
++                            json.dumps(row.classification_basis, ensure_ascii=False, separators=(",", ":"), sort_keys=True),
++                            row.group_number, row.group_id, row.event_id,
++                            row.evidence_sha256, row.evidence_cell_count,
++                        ) for row in parsed.row_ledger],
++                    )
+                 if connection.execute("PRAGMA foreign_key_check").fetchall():
+                     raise sqlite3.IntegrityError("staging database has foreign-key violations")
+                 check = connection.execute("PRAGMA integrity_check").fetchone()[0]
+@@ -1195,6 +1523,10 @@ class OneCHistoryRepository:
+                     raise sqlite3.IntegrityError("staging database failed integrity check")
+                 if connection.execute("SELECT COUNT(*) FROM purchase_events").fetchone()[0] != len(parsed.events):
+                     raise sqlite3.IntegrityError("staging event count mismatch")
++                if connection.execute("SELECT COUNT(*) FROM source_row_ledger").fetchone()[0] != len(parsed.row_ledger):
++                    raise sqlite3.IntegrityError("staging row ledger count mismatch")
++                if connection.execute("SELECT COUNT(*) FROM source_groups").fetchone()[0] != parsed.group_count:
++                    raise sqlite3.IntegrityError("staging source group count mismatch")
+             connection.close()
+             connection = None
+             descriptor = os.open(staging, os.O_RDWR)
+@@ -1217,12 +1549,19 @@ class OneCHistoryRepository:
+         *,
+         validate_snapshot: Callable[[OneCHistoryCatalogSnapshot], object] | None = None,
+         require_original_source: bool = False,
++        require_row_ledger: bool = True,
+     ) -> list[str]:
+         with self._lock:
+-            if require_original_source:
++            staged_metadata = None
++            if require_original_source or require_row_ledger:
+                 staged_metadata = self._metadata_for_path(staging)
++            if require_original_source:
+                 if not self.has_valid_original_source(staged_metadata):
+                     raise OneCHistoryReadError("Исходный XLSX не подтверждён для активируемого snapshot.")
++            if require_row_ledger:
++                self._validate_row_ledger_snapshot(
++                    staging, staged_metadata, verify_source=require_original_source,
++                )
+             snapshot = self._read_catalog_snapshot(staging)
+             if snapshot is None:
+                 raise OneCHistoryReadError("Проверочный снимок истории не найден.")
+diff --git a/averon_import/services/one_c_history/service.py b/averon_import/services/one_c_history/service.py
+index ee80e75bdd42704eb36b925799b96dff43dfa572..fc6b0f17bc4f6fcfde69bd868adcac8004ab2c5d 100644
+--- a/averon_import/services/one_c_history/service.py
++++ b/averon_import/services/one_c_history/service.py
+@@ -776,6 +776,7 @@ class OneCHistoryImportService:
+                 and active.get("sha256") == file_sha256
+                 and active.get("semantic_import_fingerprint") == semantic_import_fingerprint
+                 and self.repository.has_valid_original_source(active)
++                and self.repository.has_valid_row_ledger(active)
+             ):
+                 self.repository.record_attempt(
+                     "already_active", file_sha256=file_sha256, warning_count=len(parsed.warnings),
+@@ -833,6 +834,7 @@ class OneCHistoryImportService:
+                         staging,
+                         validate_snapshot=OneCHistoryProvider._build_projection,
+                         require_original_source=True,
++                        require_row_ledger=True,
+                     )
+                 except OneCHistoryReadError as exc:
+                     raise OneCImportError(str(exc)) from exc
+diff --git a/averon_import/services/one_c_history/xlsx_import.py b/averon_import/services/one_c_history/xlsx_import.py
+index b170c0cd195c7faf30b92a35ae9aeab56c4e79c0..804bea8c9ef9d1a2ab323d231b032d2f8fa48329 100644
+--- a/averon_import/services/one_c_history/xlsx_import.py
++++ b/averon_import/services/one_c_history/xlsx_import.py
+@@ -23,7 +23,7 @@ from averon_import.core.unit_normalization import normalize_unit_family
+ from averon_import.services.one_c_history.models import FIELD_NAMES
+ 
+ 
+-PARSER_VERSION = 5
++PARSER_VERSION = 6
+ SUPPORTED_PROFILE_PARSER_VERSIONS = frozenset(range(1, PARSER_VERSION + 1))
+ MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+ MAX_ZIP_MEMBERS = 1500
+@@ -31,6 +31,8 @@ MAX_UNCOMPRESSED_BYTES = 120 * 1024 * 1024
+ MAX_COMPRESSION_RATIO = 100
+ MAX_ROWS = 75_000
+ MAX_COLUMNS = 100
++ROW_LEDGER_VERSION = 1
++ROW_EVIDENCE_FORMAT = "xlsx-openpyxl-cells-sha256-v1"
+ MAX_HEADER_SCAN_ROWS = 50
+ TOO_MANY_ROWS_MESSAGE = "Отчёт содержит слишком много строк. Поддерживается не более 75 000 строк данных"
+ MAX_HEADER_LENGTH = 512
+@@ -110,6 +112,32 @@ class ParsedEvent:
+     source_facts: dict[str, str | None]
+ 
+ 
++@dataclass(frozen=True)
++class ParsedSourceRow:
++    source_row: int
++    role: str
++    status: str
++    classification_basis: dict[str, object]
++    group_number: int | None
++    group_id: str | None
++    event_id: str | None
++    evidence_sha256: str
++    evidence_cell_count: int
++
++    def to_dict(self) -> dict[str, object]:
++        return {
++            "source_row": self.source_row,
++            "role": self.role,
++            "status": self.status,
++            "classification_basis": self.classification_basis,
++            "group_number": self.group_number,
++            "group_id": self.group_id,
++            "event_id": self.event_id,
++            "evidence_sha256": self.evidence_sha256,
++            "evidence_cell_count": self.evidence_cell_count,
++        }
++
++
+ @dataclass(frozen=True)
+ class _GroupContext:
+     item_code: str | None
+@@ -157,6 +185,9 @@ class ParsedWorkbook:
+     code_conflict_count: int
+     skipped_row_count: int
+     warnings: list[dict]
++    row_ledger: list[ParsedSourceRow]
++    row_ledger_interpretation_sha256: str
++    row_ledger_sha256: str
+ 
+     def summary(self) -> dict:
+         return {
+@@ -948,6 +979,151 @@ def _cell_value(value: object) -> str | None:
+     return text if text else None
+ 
+ 
++def _row_has_source_content(cells) -> bool:
++    return any(_cell_value(cell.value) is not None for cell in cells)
++
++
++def _canonical_cell_value(value: object) -> dict[str, str]:
++    if isinstance(value, datetime):
++        return {"type": "datetime", "value": value.isoformat()}
++    if isinstance(value, date):
++        return {"type": "date", "value": value.isoformat()}
++    if isinstance(value, bool):
++        return {"type": "boolean", "value": "true" if value else "false"}
++    if isinstance(value, Decimal):
++        return {"type": "decimal", "value": str(value)}
++    if isinstance(value, int):
++        return {"type": "integer", "value": str(value)}
++    if isinstance(value, float):
++        return {"type": "float", "value": value.hex()}
++    return {"type": "text", "value": str(value)}
++
++
++def _row_evidence(sheet_name: str, row_number: int, cells) -> tuple[str, int]:
++    present_cells = [
++        [cell.coordinate, cell.data_type, _canonical_cell_value(cell.value)]
++        for cell in cells if cell.value is not None
++    ]
++    body = {
++        "format": ROW_EVIDENCE_FORMAT,
++        "sheet_name": sheet_name,
++        "source_row": row_number,
++        "cells": present_cells,
++    }
++    digest = hashlib.sha256(json.dumps(
++        body, ensure_ascii=False, separators=(",", ":"), sort_keys=True,
++    ).encode("utf-8")).hexdigest()
++    return digest, len(present_cells)
++
++
++def source_group_id(file_sha256: str, sheet_name: str, group_number: int) -> str:
++    sheet_digest = hashlib.sha256(sheet_name.encode("utf-8")).hexdigest()[:16]
++    return f"{file_sha256}:{sheet_digest}:group:{group_number}"
++
++
++def compute_row_ledger_sha256(
++    rows: list[ParsedSourceRow],
++    *,
++    source_sha256: str,
++    sheet_name: str,
++    parser_version: int,
++    interpretation_sha256: str,
++) -> str:
++    body = {
++        "version": ROW_LEDGER_VERSION,
++        "evidence_format": ROW_EVIDENCE_FORMAT,
++        "source_sha256": source_sha256,
++        "sheet_name": sheet_name,
++        "parser_version": parser_version,
++        "interpretation_sha256": interpretation_sha256,
++        "rows": [row.to_dict() for row in rows],
++    }
++    return hashlib.sha256(json.dumps(
++        body, ensure_ascii=False, separators=(",", ":"), sort_keys=True,
++    ).encode("utf-8")).hexdigest()
++
++
++def compute_interpretation_sha256(configuration: dict[str, object]) -> str:
++    return hashlib.sha256(json.dumps(
++        configuration, ensure_ascii=False, separators=(",", ":"), sort_keys=True,
++    ).encode("utf-8")).hexdigest()
++
++
++def verify_row_ledger_source(
++    path: Path,
++    *,
++    sheet_name: str,
++    event_header_row: int,
++    row_ledger: list[ParsedSourceRow],
++) -> None:
++    """Verify ledger row coverage and cell digests without reinterpreting business data."""
++    expected = {row.source_row: row for row in row_ledger}
++    if len(expected) != len(row_ledger):
++        raise OneCImportError("Реестр строк содержит повторные номера исходных строк.")
++    workbook, normalized = _open_workbook(path)
++    try:
++        if sheet_name not in workbook.sheetnames:
++            raise OneCImportError("Лист для проверки реестра строк отсутствует в оригинальном XLSX.")
++        sheet = workbook[sheet_name]
++        if (sheet.max_column or 0) > MAX_COLUMNS:
++            raise OneCImportError("В листе XLSX слишком много столбцов для проверки реестра строк.")
++        _check_data_row_limit(sheet, event_header_row + 1)
++        observed: set[int] = set()
++        for row_number, cells in enumerate(
++            sheet.iter_rows(min_row=1, values_only=False), start=1,
++        ):
++            if not _row_has_source_content(cells):
++                continue
++            entry = expected.get(row_number)
++            if entry is None:
++                raise OneCImportError(
++                    f"Реестр строк не покрывает значимую строку XLSX {row_number}."
++                )
++            digest, cell_count = _row_evidence(sheet_name, row_number, cells)
++            if digest != entry.evidence_sha256 or cell_count != entry.evidence_cell_count:
++                raise OneCImportError(
++                    f"Доказательство содержимого строки XLSX {row_number} не совпадает с реестром."
++                )
++            observed.add(row_number)
++        missing = set(expected) - observed
++        if missing:
++            raise OneCImportError(
++                f"Реестр содержит отсутствующую в оригинальном XLSX строку {min(missing)}."
++            )
++    finally:
++        try:
++            workbook.close()
++        finally:
++            if normalized:
++                normalized.unlink(missing_ok=True)
++
++
++def _source_row_ledger_entry(
++    sheet_name: str,
++    row_number: int,
++    cells,
++    *,
++    role: str,
++    status: str,
++    classification_basis: dict[str, object],
++    group_number: int | None = None,
++    group_id: str | None = None,
++    event_id: str | None = None,
++) -> ParsedSourceRow:
++    evidence_sha256, evidence_cell_count = _row_evidence(sheet_name, row_number, cells)
++    return ParsedSourceRow(
++        source_row=row_number,
++        role=role,
++        status=status,
++        classification_basis=classification_basis,
++        group_number=group_number,
++        group_id=group_id,
++        event_id=event_id,
++        evidence_sha256=evidence_sha256,
++        evidence_cell_count=evidence_cell_count,
++    )
++
++
+ def _has_mapped_value(row: tuple, mapping: dict[str, int | None], fields: tuple[str, ...]) -> bool:
+     return any(
+         (index := mapping.get(field)) is not None and index < len(row) and _cell_value(row[index]) is not None
+@@ -1002,6 +1178,22 @@ def _has_event_context(
+     )
+ 
+ 
++def _present_mapped_fields(row: tuple, mapping: dict[str, int | None], fields) -> list[str]:
++    return [
++        field for field in fields
++        if (index := mapping.get(field)) is not None
++        and index < len(row) and _cell_value(row[index]) is not None
++    ]
++
++
++def _explicit_total_label(value: object) -> bool:
++    text = unicodedata.normalize("NFKC", _cell_value(value) or "").casefold()
++    text = re.sub(r"[\s:;,.]+$", "", text).strip()
++    if text in {"итог", "итого", "всего", "общий итог", "total", "grand total"}:
++        return True
++    return bool(re.fullmatch(r"(?:итого|всего)\s+(?:по|за)\s+[^\s].*", text))
++
++
+ def _has_numeric_purchase_value(
+     row: tuple,
+     event_mapping: dict[str, int | None],
+@@ -1421,6 +1613,27 @@ def parse_workbook(
+         _check_data_row_limit(sheet, first_data_row)
+         physical_row_count = max(sheet.max_row or 0, event_header_row)
+ 
++        row_ledger: list[ParsedSourceRow] = []
++        selected_header_roles: dict[int, list[str]] = {}
++        if group_header_row is not None:
++            selected_header_roles.setdefault(group_header_row, []).append("group_header")
++        selected_header_roles.setdefault(event_header_row, []).append("event_header")
++        for row_number, cells in enumerate(
++            sheet.iter_rows(min_row=1, max_row=event_header_row, values_only=False), start=1,
++        ):
++            if not _row_has_source_content(cells):
++                continue
++            roles = selected_header_roles.get(row_number)
++            row_ledger.append(_source_row_ledger_entry(
++                sheet_name, row_number, cells,
++                role="header" if roles else "preamble",
++                status="interpreted" if roles else "ignored",
++                classification_basis={
++                    "rule": "selected_header_row" if roles else "outside_selected_header_rows",
++                    "roles": roles or [],
++                },
++            ))
++
+         events: list[ParsedEvent] = []
+         current_item: _GroupContext | None = None
+         item_keys: set[str] = set()
+@@ -1451,7 +1664,25 @@ def parse_workbook(
+             if any(cell.data_type == "f" for cell in cells):
+                 raise OneCImportError("Формулы в исходном отчёте не поддерживаются. Сохраните значения без формул.")
+ 
++            total_mapping = group_mapping if layout_type == "hierarchical_grouped" else event_mapping
++            if _explicit_total_label(_mapped(row, total_mapping, "item_name")):
++                if _has_event_context(row, group_mapping, event_mapping):
++                    raise OneCImportError(
++                        f"Строка {row_number}: метка итога конфликтует с контекстом события закупки."
++                    )
++                skipped_row_count += 1
++                row_ledger.append(_source_row_ledger_entry(
++                    sheet_name, row_number, cells,
++                    role="total", status="ignored",
++                    classification_basis={
++                        "rule": "explicit_total_label_without_event_context",
++                        "label_field": "item_name",
++                    },
++                ))
++                continue
++
+             unit_conflict = False
++            row_group_id: str | None = None
+             if layout_type == "hierarchical_grouped":
+                 # In grouped reports, group and event headers have independent
+                 # meanings. In particular, the same physical column can hold
+@@ -1511,8 +1742,32 @@ def parse_workbook(
+                             optional_facts=group_optional,
+                             source_facts=group_source,
+                         )
++                        row_group_id = source_group_id(file_sha256, sheet_name, group_count)
++                        row_ledger.append(_source_row_ledger_entry(
++                            sheet_name, row_number, cells,
++                            role="group", status="interpreted",
++                            classification_basis={
++                                "rule": "group_identity_fields",
++                                "fields_present": _present_mapped_fields(row, group_mapping, FIELD_NAMES),
++                            },
++                            group_number=group_count,
++                            group_id=row_group_id,
++                        ))
+                     else:
+                         skipped_row_count += 1
++                        group_signals = _present_mapped_fields(row, group_mapping, FIELD_NAMES)
++                        event_signals = _present_mapped_fields(row, event_mapping, EVENT_FIELDS)
++                        uncertain = bool(group_signals or event_signals)
++                        row_ledger.append(_source_row_ledger_entry(
++                            sheet_name, row_number, cells,
++                            role="uncertain" if uncertain else "skipped",
++                            status="uncertain" if uncertain else "ignored",
++                            classification_basis={
++                                "rule": "no_event_evidence_or_group_identity",
++                                "group_fields_present": group_signals,
++                                "event_fields_present": event_signals,
++                            },
++                        ))
+                     continue
+ 
+                 if current_item is None or not (current_item.item_name or current_item.item_code):
+@@ -1534,6 +1789,7 @@ def parse_workbook(
+                 unit = event_unit if unit_conflict else current_item.raw_unit or event_unit
+                 group_num: int | None = current_item.group_number
+                 raw_group_label = current_item.raw_label
++                row_group_id = source_group_id(file_sha256, sheet_name, group_num)
+                 row_optional = {
+                     field: _cell_value(_mapped(row, event_mapping, field))
+                     for field in ("article", "manufacturer", "characteristic", "supplier_code", "supplier_inn", "vat_rate", "currency", "organization", "document_stable_reference", "document_line_number")
+@@ -1563,6 +1819,17 @@ def parse_workbook(
+                     item_code_value = item_code_value.split(".", 1)[0]
+                 if not event_present:
+                     skipped_row_count += 1
++                    fields_present = _present_mapped_fields(row, event_mapping, FIELD_NAMES)
++                    uncertain = bool(fields_present)
++                    row_ledger.append(_source_row_ledger_entry(
++                        sheet_name, row_number, cells,
++                        role="uncertain" if uncertain else "skipped",
++                        status="uncertain" if uncertain else "ignored",
++                        classification_basis={
++                            "rule": "no_event_evidence",
++                            "mapped_fields_present": fields_present,
++                        },
++                    ))
+                     continue
+                 name, unit = _split_name_unit(raw_name, raw_unit_cell, item_name_parse_strategy)
+                 if unit:
+@@ -1570,6 +1837,7 @@ def parse_workbook(
+                 code = item_code_value or None
+                 group_count += 1
+                 group_num = group_count
++                row_group_id = source_group_id(file_sha256, sheet_name, group_count)
+                 raw_group_label = raw_name
+                 if not code:
+                     if name:
+@@ -1674,7 +1942,8 @@ def parse_workbook(
+             if document_type:
+                 type_counts[document_type] += 1
+             item_keys.add(item_key)
+-            events.append(ParsedEvent(
++            event_id = f"{file_sha256}:{sheet_name}:{row_number}"
++            parsed_event = ParsedEvent(
+                 item_key=item_key,
+                 item_code=code,
+                 item_name=name,
+@@ -1695,6 +1964,35 @@ def parse_workbook(
+                 price_usable=effective_price is not None and not invalid_numeric_fields and not unit_conflict,
+                 optional_facts=optional,
+                 source_facts=source_facts,
++            )
++            events.append(parsed_event)
++            uncertainty_codes = []
++            if invalid_numeric_fields:
++                uncertainty_codes.append("invalid_or_ambiguous_numeric_value")
++            if unit_conflict:
++                uncertainty_codes.append("group_event_unit_conflict")
++            if not name:
++                uncertainty_codes.append("item_identity_missing")
++            row_ledger.append(_source_row_ledger_entry(
++                sheet_name, row_number, cells,
++                role="event",
++                status="uncertain" if uncertainty_codes else "interpreted",
++                classification_basis={
++                    "rule": "mapped_event_evidence",
++                    "event_fields_present": _present_mapped_fields(row, event_mapping, EVENT_FIELDS),
++                    "event_context_fields_present": _present_mapped_fields(
++                        row, event_mapping,
++                        ("document_date", "document_type", "document_reference", "counterparty", "contract"),
++                    ),
++                    "numeric_parse_status": {
++                        field: numeric_status[field]
++                        for field in numeric_fields if event_mapping.get(field) is not None
++                    },
++                    "uncertainty_codes": uncertainty_codes,
++                },
++                group_number=group_num,
++                group_id=row_group_id,
++                event_id=event_id,
+             ))
+ 
+         workbook.close()
+@@ -1740,6 +2038,70 @@ def parse_workbook(
+             warnings.append({"code": "group_event_code_conflict", "count": group_event_code_conflicts, "message": "Код из строки события отличается от кода группы; для идентичности сохранён код группы, оба исходных значения оставлены в provenance."})
+         if not events:
+             raise OneCImportError("В выбранной структуре не найдены строки событий закупки.")
++        if (
++            len({row.source_row for row in row_ledger}) != len(row_ledger)
++            or row_ledger != sorted(row_ledger, key=lambda row: row.source_row)
++            or any(
++                not re.fullmatch(r"[a-f0-9]{64}", row.evidence_sha256)
++                or row.evidence_cell_count <= 0
++                for row in row_ledger
++            )
++        ):
++            raise OneCImportError("Не удалось подтвердить полноту реестра строк XLSX.")
++        event_ledger = {row.event_id: row for row in row_ledger if row.role == "event"}
++        expected_event_ids = {f"{file_sha256}:{sheet_name}:{event.source_row}" for event in events}
++        if set(event_ledger) != expected_event_ids:
++            raise OneCImportError("Реестр строк не совпадает с обработанными событиями закупки.")
++        group_ledger = {
++            row.group_number: row.group_id
++            for row in row_ledger if row.role == "group"
++        }
++        if layout_type == "hierarchical_grouped":
++            if len(group_ledger) != group_count:
++                raise OneCImportError("Реестр строк не покрывает группы номенклатуры.")
++        else:
++            group_ledger = {
++                row.group_number: row.group_id
++                for row in row_ledger if row.role == "event"
++            }
++        if len(group_ledger) != group_count:
++            raise OneCImportError("Реестр строк не совпадает с числом групп snapshot.")
++        for event in events:
++            entry = event_ledger.get(f"{file_sha256}:{sheet_name}:{event.source_row}")
++            if (
++                entry is None
++                or entry.group_number != event.group_number
++                or entry.group_id != source_group_id(file_sha256, sheet_name, event.group_number)
++            ):
++                raise OneCImportError("Ссылка события в реестре строк повреждена.")
++        if any(
++            header_row_number not in {row.source_row for row in row_ledger if row.role == "header"}
++            for header_row_number in selected_header_roles
++        ):
++            raise OneCImportError("Реестр строк не содержит выбранные заголовки XLSX.")
++        interpretation_sha256 = compute_interpretation_sha256({
++            "parser_version": PARSER_VERSION,
++            "sheet_name": sheet_name,
++            "layout_type": layout_type,
++            "header_row": header_row,
++            "group_header_row": group_header_row,
++            "event_header_row": event_header_row,
++            "headers": headers,
++            "group_headers": group_headers,
++            "header_signature": header_signature(headers),
++            "group_header_signature": group_header_signature,
++            "event_header_signature": event_header_signature,
++            "group_field_mapping": {key: group_mapping[key] for key in sorted(group_mapping)},
++            "event_field_mapping": {key: event_mapping[key] for key in sorted(event_mapping)},
++            "item_name_parse_strategy": item_name_parse_strategy,
++        })
++        row_ledger_sha256 = compute_row_ledger_sha256(
++            row_ledger,
++            source_sha256=file_sha256,
++            sheet_name=sheet_name,
++            parser_version=PARSER_VERSION,
++            interpretation_sha256=interpretation_sha256,
++        )
+         return ParsedWorkbook(
+             filename=Path(filename).name[:255], file_sha256=file_sha256, sheet_name=sheet_name,
+             header_row=header_row, headers=headers,
+@@ -1772,6 +2134,9 @@ def parse_workbook(
+             code_conflict_count=code_conflict_count,
+             skipped_row_count=skipped_row_count,
+             warnings=warnings,
++            row_ledger=row_ledger,
++            row_ledger_interpretation_sha256=interpretation_sha256,
++            row_ledger_sha256=row_ledger_sha256,
+         )
+     except OneCImportError:
+         raise
+@@ -1790,7 +2155,8 @@ def summarize_rows(parsed: ParsedWorkbook) -> list[dict]:
+ 
+ 
+ __all__ = [
+-    "FIELD_ALIASES", "MAX_PREVIEW_ROWS", "PARSER_VERSION", "SUPPORTED_PROFILE_PARSER_VERSIONS", "ParsedWorkbook",
++    "FIELD_ALIASES", "MAX_PREVIEW_ROWS", "PARSER_VERSION", "ROW_EVIDENCE_FORMAT", "ROW_LEDGER_VERSION",
++    "SUPPORTED_PROFILE_PARSER_VERSIONS", "ParsedSourceRow", "ParsedWorkbook",
+     "OneCImportError", "detect_workbook", "header_signature", "inspect_sheet", "parse_workbook",
+-    "preflight_xlsx",
++    "preflight_xlsx", "compute_row_ledger_sha256", "source_group_id", "verify_row_ledger_source",
+ ]
+diff --git a/tests/test_manual_tender_xlsx.py b/tests/test_manual_tender_xlsx.py
+index 0e29eeef14680946cbb135dac25cc63eecc9439f..b19e968c08002fa47ed906b33204e7cbb5e24250 100644
+--- a/tests/test_manual_tender_xlsx.py
++++ b/tests/test_manual_tender_xlsx.py
+@@ -3446,7 +3446,15 @@ def _activate_d4c_history(
+ ):
+     import hashlib
+     from averon_import.core.unit_normalization import normalize_unit_family
+-    from averon_import.services.one_c_history.xlsx_import import ParsedEvent, ParsedWorkbook
++    from averon_import.services.one_c_history.xlsx_import import (
++        PARSER_VERSION,
++        ParsedEvent,
++        ParsedSourceRow,
++        ParsedWorkbook,
++        compute_interpretation_sha256,
++        compute_row_ledger_sha256,
++        source_group_id,
++    )
+ 
+     event = ParsedEvent(
+         item_key="d4c-history-item", item_code="D4C-CM17", item_name=item_name,
+@@ -3460,8 +3468,34 @@ def _activate_d4c_history(
+         source_facts={"warehouse":warehouse} if warehouse else {},
+     )
+     semantic = hashlib.sha256(b"d4c synthetic history").hexdigest()
++    source_sha = hashlib.sha256(b"d4c synthetic xlsx").hexdigest()
++    ledger_rows = [
++        ParsedSourceRow(
++            source_row=1, role="header", status="interpreted",
++            classification_basis={"fixture": "synthetic header"},
++            group_number=None, group_id=None, event_id=None,
++            evidence_sha256=hashlib.sha256(b"d4c synthetic header").hexdigest(),
++            evidence_cell_count=1,
++        ),
++        ParsedSourceRow(
++            source_row=4, role="event", status="interpreted",
++            classification_basis={"fixture": "synthetic sourcing event"},
++            group_number=1, group_id=source_group_id(source_sha, "Synthetic", 1),
++            event_id=f"{source_sha}:Synthetic:4",
++            evidence_sha256=hashlib.sha256(b"d4c synthetic event row 4").hexdigest(),
++            evidence_cell_count=1,
++        ),
++    ]
++    interpretation_sha = compute_interpretation_sha256({"fixture": "synthetic manual tender history"})
++    ledger_sha = compute_row_ledger_sha256(
++        ledger_rows,
++        source_sha256=source_sha,
++        sheet_name="Synthetic",
++        parser_version=PARSER_VERSION,
++        interpretation_sha256=interpretation_sha,
++    )
+     parsed = ParsedWorkbook(
+-        filename="synthetic-d4c.xlsx", file_sha256=hashlib.sha256(b"d4c synthetic xlsx").hexdigest(),
++        filename="synthetic-d4c.xlsx", file_sha256=source_sha,
+         sheet_name="Synthetic", header_row=1, headers=[], header_signature="a" * 64,
+         layout_type="flat", field_mapping={}, group_header_row=None, event_header_row=1,
+         group_headers=[], group_field_mapping={}, event_field_mapping={}, group_header_signature=None,
+@@ -3472,6 +3506,9 @@ def _activate_d4c_history(
+         supplier_missing_count=0, unusable_price_count=0, missing_code_count=0,
+         repeated_display_label_count=0, normalized_display_collision_count=0,
+         code_conflict_count=0, skipped_row_count=0, warnings=[],
++        row_ledger=ledger_rows,
++        row_ledger_interpretation_sha256=interpretation_sha,
++        row_ledger_sha256=ledger_sha,
+     )
+     staging = repository.build_staging_snapshot(parsed, profile_id=None, semantic_import_fingerprint=semantic)
+     repository.activate(staging)
+diff --git a/tests/test_one_c_history_import.py b/tests/test_one_c_history_import.py
+index ab6f6eab87a5ec47b67bd592bccd1c0a54a2abe9..40e6f12bc26d83331eb4259458e284fd52c02bc0 100644
+--- a/tests/test_one_c_history_import.py
++++ b/tests/test_one_c_history_import.py
+@@ -990,7 +990,7 @@ def test_manual_duplicate_header_mapping_is_saved_and_reused_only_as_parser_v5_p
+         assert imported["status"] == "succeeded"
+         profile_id = imported["profile_id"]
+         profile = service.repository.profile(profile_id)
+-        assert profile is not None and profile.parser_version == 5
++        assert profile is not None and profile.parser_version == 6
+ 
+         reused = await service.create_preview(_upload(payload), profile_id=profile_id)
+         assert reused["mapping_required"] is False
+@@ -1046,7 +1046,7 @@ def test_grouped_single_header_duplicate_event_price_needs_no_group_price_mappin
+         ))
+         assert imported["status"] == "succeeded"
+         profile = service.repository.profile(imported["profile_id"])
+-        assert profile is not None and profile.parser_version == 5
++        assert profile is not None and profile.parser_version == 6
+ 
+         reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
+         assert reused["mapping_required"] is False
+@@ -1106,7 +1106,7 @@ def test_two_level_tdsheet_duplicate_price_headers_map_only_active_role(tmp_path
+         ))
+         assert imported["status"] == "succeeded"
+         profile = service.repository.profile(imported["profile_id"])
+-        assert profile is not None and profile.parser_version == 5
++        assert profile is not None and profile.parser_version == 6
+ 
+         reused = await service.create_preview(_upload(payload), profile_id=profile.profile_id)
+         assert reused["mapping_required"] is False
+@@ -1270,6 +1270,20 @@ async def _import_preview(service: OneCHistoryImportService, payload: bytes, fil
+     return preview, await service.import_confirmed(request)
+ 
+ 
++def _read_row_ledger(repository: OneCHistoryRepository):
++    connection = repository._connect()
++    try:
++        rows = [dict(row) for row in connection.execute(
++            "SELECT * FROM source_row_ledger ORDER BY source_row"
++        )]
++        groups = [dict(row) for row in connection.execute(
++            "SELECT * FROM source_groups ORDER BY group_number"
++        )]
++    finally:
++        connection.close()
++    return rows, groups
++
++
+ def test_successful_import_retains_original_xlsx_bytes_and_hash(tmp_path):
+     service = _make_service(tmp_path / "store")
+     payload = _xlsx_bytes(tmp_path / "source.xlsx", rows=_hierarchical_rows())
+@@ -1291,6 +1305,103 @@ def test_successful_import_retains_original_xlsx_bytes_and_hash(tmp_path):
+         assert stat.S_IMODE(source_path.stat().st_mode) == 0o400
+ 
+ 
++@pytest.mark.parametrize("layout", ["grouped", "flat"])
++def test_successful_snapshot_contains_source_row_ledger(tmp_path, layout):
++    service = _make_service(tmp_path / layout)
++    if layout == "grouped":
++        payload = _xlsx_bytes(tmp_path / "grouped.xlsx", rows=_hierarchical_rows())
++    else:
++        payload = _flat_xlsx_bytes(tmp_path / "flat.xlsx", shift=2)
++
++    _preview, result = asyncio.run(_import_preview(service, payload))
++
++    assert result["status"] == "succeeded"
++    active = service.repository.active_metadata()
++    ledger = active["row_ledger"]
++    assert ledger["version"] == xlsx_import.ROW_LEDGER_VERSION
++    assert ledger["source_sha256"] == active["sha256"]
++    assert ledger["sheet_name"] == active["sheet_name"]
++    assert ledger["parser_version"] == active["parser_version"]
++    assert len(ledger["interpretation_sha256"]) == 64
++    rows, groups = _read_row_ledger(service.repository)
++    assert len(rows) == ledger["row_count"]
++    assert len(groups) == ledger["group_count"]
++    assert all(len(row["evidence_sha256"]) == 64 for row in rows)
++    assert service.repository.has_valid_row_ledger(active)
++
++
++def test_grouped_row_ledger_covers_groups_events_gaps_totals_and_uncertainty(tmp_path):
++    service = _make_service(tmp_path / "store")
++    rows = [
++        ["Клапан М-500, шт", None, None, None, None, None, None, None, None],
++        [None, "12.50", 2, "25.00", datetime(2026, 6, 23), "Поступление №1", "Поставщик А", None, None],
++        [None] * 9,
++        ["Итого", None, None, "25.00", None, None, None, None, None],
++        ["Шайба М8, шт", None, None, None, None, None, None, None, None],
++        [None, "12abc34", 1, "12.00", datetime(2026, 6, 24), "Поступление №2", "Поставщик Б", None, None],
++    ]
++    payload = _xlsx_bytes(tmp_path / "grouped.xlsx", rows=rows)
++
++    _preview, result = asyncio.run(_import_preview(service, payload))
++
++    assert result["status"] == "succeeded"
++    active = service.repository.active_metadata()
++    ledger_rows, groups = _read_row_ledger(service.repository)
++    by_row = {row["source_row"]: row for row in ledger_rows}
++    assert {row: entry["role"] for row, entry in by_row.items()} == {
++        1: "header", 2: "group", 3: "event", 5: "total", 6: "group", 7: "event",
++    }
++    assert 4 not in by_row
++    assert by_row[5]["status"] == "ignored"
++    assert by_row[7]["status"] == "uncertain"
++    assert json.loads(by_row[7]["classification_basis_json"])["uncertainty_codes"] == [
++        "invalid_or_ambiguous_numeric_value",
++    ]
++    assert by_row[3]["group_id"] == by_row[2]["group_id"]
++    assert by_row[7]["group_id"] == by_row[6]["group_id"]
++    assert [group["source_row"] for group in groups] == [2, 6]
++    assert active["row_ledger"]["row_count"] == 6
++    events = [event for item in service.repository.read_catalog_snapshot().items for event in item.events]
++    assert len(events) == 2
++    uncertain_event = next(event for event in events if event.source_row == 7)
++    assert uncertain_event.price_usable is False
++    assert uncertain_event.numeric_values_valid is False
++    assert service.repository.has_valid_row_ledger(active)
++
++
++def test_flat_row_ledger_covers_preamble_gaps_events_and_totals(tmp_path):
++    service = _make_service(tmp_path / "store")
++    workbook = Workbook()
++    sheet = workbook.active
++    sheet.title = "TDSheet"
++    sheet.append(["Отчёт о закупках"])
++    sheet.append(["Код номенклатуры", "Наименование", "Ед. изм.", "Количество", "Цена с НДС", "Сумма с НДС", "Контрагент"])
++    sheet.append(["ITEM-1", "Шайба М8", "шт", 2, 5, 10, "Поставщик A"])
++    sheet.append([None] * 7)
++    sheet.append(["ITEM-2", "Клапан М-500", "шт", 3, 7, 21, "Поставщик B"])
++    sheet.append([None, "Строка без признаков закупки", None, None, None, None, None])
++    sheet.append([None, "Итого", None, None, None, 31, None])
++    workbook_path = tmp_path / "flat.xlsx"
++    workbook.save(workbook_path)
++    payload = workbook_path.read_bytes()
++
++    _preview, result = asyncio.run(_import_preview(service, payload))
++
++    assert result["status"] == "succeeded"
++    ledger_rows, groups = _read_row_ledger(service.repository)
++    by_row = {row["source_row"]: row for row in ledger_rows}
++    assert {row: entry["role"] for row, entry in by_row.items()} == {
++        1: "preamble", 2: "header", 3: "event", 5: "event", 6: "uncertain", 7: "total",
++    }
++    assert 4 not in by_row
++    assert by_row[1]["status"] == "ignored"
++    assert by_row[6]["status"] == "uncertain"
++    assert by_row[7]["status"] == "ignored"
++    assert [group["source_row"] for group in groups] == [3, 5]
++    events = [event for item in service.repository.read_catalog_snapshot().items for event in item.events]
++    assert [event.source_row for event in events] == [3, 5]
++
++
+ def test_original_source_hash_mismatch_is_rejected_before_archive_write(tmp_path):
+     repository = _make_service(tmp_path / "store").repository
+     payload_path = tmp_path / "source.xlsx"
+@@ -1579,8 +1690,8 @@ def test_decimal_parser_preserves_numeric_cell_and_decimal_inputs():
+ 
+ 
+ def test_numeric_parser_version_keeps_existing_mapping_profiles_supported():
+-    assert xlsx_import.PARSER_VERSION == 5
+-    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset({1, 2, 3, 4, 5})
++    assert xlsx_import.PARSER_VERSION == 6
++    assert xlsx_import.SUPPORTED_PROFILE_PARSER_VERSIONS == frozenset({1, 2, 3, 4, 5, 6})
+ 
+ 
+ def test_import_preserves_negative_source_amount_and_derived_price(tmp_path):
+@@ -2112,6 +2223,8 @@ def test_activation_replace_failure_keeps_previous_snapshot(tmp_path, monkeypatc
+     first_payload = _xlsx_bytes(tmp_path / "first.xlsx", rows=_hierarchical_rows())
+     _first_preview, first = asyncio.run(_import_preview(service, first_payload))
+     old_bytes = service.repository.database_path.read_bytes()
++    old_ledger_rows, old_groups = _read_row_ledger(service.repository)
++    old_ledger_sha256 = first["active_import"]["row_ledger"]["row_ledger_sha256"]
+     second_rows = _hierarchical_rows()
+     second_rows[1][1] = "99.00"
+     second_payload = _xlsx_bytes(tmp_path / "second.xlsx", rows=second_rows)
+@@ -2133,10 +2246,47 @@ def test_activation_replace_failure_keeps_previous_snapshot(tmp_path, monkeypatc
+     assert active["original_source"]["sha256"] == first["active_import"]["sha256"]
+     assert service.repository.has_valid_original_source(active)
+     assert service.repository.read_original_source(active["sha256"]) == first_payload
++    assert _read_row_ledger(service.repository) == (old_ledger_rows, old_groups)
++    assert active["row_ledger"]["row_ledger_sha256"] == old_ledger_sha256
+     # A crash before snapshot replacement may leave a harmless unreferenced archive.
+     assert service.repository.read_original_source(second_sha) == second_payload
+ 
+ 
++def test_incomplete_staging_row_ledger_cannot_replace_active_snapshot(tmp_path, monkeypatch):
++    service = _make_service(tmp_path)
++    first_payload = _xlsx_bytes(tmp_path / "first.xlsx", rows=_hierarchical_rows())
++    _preview, first = asyncio.run(_import_preview(service, first_payload))
++    old_bytes = service.repository.database_path.read_bytes()
++    old_ledger = _read_row_ledger(service.repository)
++    second_rows = _hierarchical_rows()
++    second_rows[1][1] = "99.00"
++    second_payload = _xlsx_bytes(tmp_path / "second.xlsx", rows=second_rows)
++    original_build = service.repository.build_staging_snapshot
++
++    def remove_staging_ledger_row(*args, **kwargs):
++        staging = original_build(*args, **kwargs)
++        connection = service.repository._connect(staging)
++        try:
++            connection.execute(
++                "DELETE FROM source_row_ledger WHERE source_row=("
++                "SELECT MIN(source_row) FROM source_row_ledger WHERE role='event')"
++            )
++            connection.commit()
++        finally:
++            connection.close()
++        return staging
++
++    monkeypatch.setattr(service.repository, "build_staging_snapshot", remove_staging_ledger_row)
++    with pytest.raises(OneCImportError, match="Реестр строк"):
++        asyncio.run(_import_preview(service, second_payload))
++
++    active = service.repository.active_metadata()
++    assert service.repository.database_path.read_bytes() == old_bytes
++    assert active["sha256"] == first["active_import"]["sha256"]
++    assert _read_row_ledger(service.repository) == old_ledger
++    assert service.repository.has_valid_row_ledger(active)
++
++
+ def test_original_source_write_failure_keeps_previous_snapshot_and_archive(tmp_path, monkeypatch):
+     service = _make_service(tmp_path)
+     first_payload = _xlsx_bytes(tmp_path / "first.xlsx", rows=_hierarchical_rows())
+@@ -2470,6 +2620,8 @@ def test_same_sha_is_idempotent_and_profiles_survive_snapshot_replacement(tmp_pa
+     first_preview, first = asyncio.run(_import_preview(service, payload, save_profile=True, profile_name="Основной отчёт"))
+     profile_id = first["profile_id"]
+     assert profile_id and len(service.repository.profiles()) == 1
++    first_ledger_rows = _read_row_ledger(service.repository)
++    first_ledger_sha256 = first["active_import"]["row_ledger"]["row_ledger_sha256"]
+     second_preview = asyncio.run(service.create_preview(_upload(payload)))
+     assert second_preview["mapping_profile_id"] == profile_id
+     assert second_preview["mapping_required"] is False
+@@ -2484,16 +2636,43 @@ def test_same_sha_is_idempotent_and_profiles_survive_snapshot_replacement(tmp_pa
+     source_sha = first["active_import"]["original_source"]["sha256"]
+     assert second["active_import"]["original_source"]["sha256"] == source_sha
+     assert service.repository.read_original_source(source_sha) == payload
++    assert second["active_import"]["row_ledger"]["row_ledger_sha256"] == first_ledger_sha256
++    assert _read_row_ledger(service.repository) == first_ledger_rows
++    assert service.repository.has_valid_row_ledger(second["active_import"])
+     service.repository.database_path.unlink()
+     assert service.repository.profile(profile_id).name == "Основной отчёт"
+     assert first_preview["sha256"] == second_preview["sha256"]
+ 
+ 
++def test_reimport_rebuilds_legacy_snapshot_without_row_ledger(tmp_path):
++    service = _make_service(tmp_path)
++    payload = _xlsx_bytes(tmp_path / "source.xlsx", rows=_hierarchical_rows())
++    _preview, first = asyncio.run(_import_preview(service, payload))
++    old_sha = first["active_import"]["sha256"]
++    connection = service.repository._connect()
++    try:
++        connection.execute("DROP TABLE source_row_ledger")
++        connection.execute("DROP TABLE source_groups")
++        connection.execute("DELETE FROM import_metadata WHERE key='row_ledger'")
++        connection.commit()
++    finally:
++        connection.close()
++
++    _preview, rebuilt = asyncio.run(_import_preview(service, payload))
++
++    assert rebuilt["status"] == "succeeded"
++    assert rebuilt["idempotent"] is False
++    assert rebuilt["active_import"]["sha256"] == old_sha
++    assert rebuilt["active_import"]["row_ledger"]["row_count"] > 0
++    assert service.repository.has_valid_row_ledger(rebuilt["active_import"])
++
++
+ def test_same_sha_with_changed_event_mapping_rebuilds_snapshot(tmp_path):
+     service = _make_service(tmp_path)
+     payload = _flat_xlsx_bytes(tmp_path / "flat.xlsx")
+     _first_preview, first = asyncio.run(_import_preview(service, payload))
+     first_fingerprint = first["active_import"]["semantic_import_fingerprint"]
++    first_ledger_interpretation = first["active_import"]["row_ledger"]["interpretation_sha256"]
+ 
+     preview = asyncio.run(service.create_preview(_upload(payload)))
+     changed_mapping = dict(preview["event_field_mapping"])
+@@ -2513,6 +2692,7 @@ def test_same_sha_with_changed_event_mapping_rebuilds_snapshot(tmp_path):
+     assert second["status"] == "succeeded" and second["idempotent"] is False
+     assert second["active_import"]["sha256"] == first["active_import"]["sha256"]
+     assert second["active_import"]["semantic_import_fingerprint"] != first_fingerprint
++    assert second["active_import"]["row_ledger"]["interpretation_sha256"] != first_ledger_interpretation
+     assert second["active_import"]["mapping_provenance"]["event_field_mapping"]["counterparty"] is None
+ 
+ 
+@@ -2521,6 +2701,7 @@ def test_same_sha_with_changed_group_mapping_rebuilds_snapshot(tmp_path):
+     payload = _two_level_xlsx_bytes(tmp_path / "grouped.xlsx")
+     _first_preview, first = asyncio.run(_import_preview(service, payload))
+     first_fingerprint = first["active_import"]["semantic_import_fingerprint"]
++    first_ledger_interpretation = first["active_import"]["row_ledger"]["interpretation_sha256"]
+ 
+     preview = asyncio.run(service.create_preview(_upload(payload)))
+     changed_group_mapping = dict(preview["group_field_mapping"])
+@@ -2544,6 +2725,7 @@ def test_same_sha_with_changed_group_mapping_rebuilds_snapshot(tmp_path):
+     assert second["status"] == "succeeded" and second["idempotent"] is False
+     assert second["active_import"]["sha256"] == first["active_import"]["sha256"]
+     assert second["active_import"]["semantic_import_fingerprint"] != first_fingerprint
++    assert second["active_import"]["row_ledger"]["interpretation_sha256"] != first_ledger_interpretation
+     assert second["active_import"]["mapping_provenance"]["group_field_mapping"]["characteristic"] == 0
+ 
+ 
+diff --git a/tests/test_one_c_history_sourcing.py b/tests/test_one_c_history_sourcing.py
+index 3e69a8e266d004e501776867eef357daa7b9d67b..7c6b86630c15cd35b4db367077546048fcfe45a3 100644
+--- a/tests/test_one_c_history_sourcing.py
++++ b/tests/test_one_c_history_sourcing.py
+@@ -1,5 +1,6 @@
+ from __future__ import annotations
+ 
++from dataclasses import replace
+ from datetime import datetime, timezone
+ from decimal import Decimal
+ import hashlib
+@@ -12,7 +13,15 @@ import pytest
+ from averon_import.core.unit_normalization import normalize_sourcing_unit_family, normalize_unit_family
+ from averon_import.services.one_c_history.read_model import OneCHistoryReadError
+ from averon_import.services.one_c_history.repository import OneCHistoryRepository
+-from averon_import.services.one_c_history.xlsx_import import ParsedEvent, ParsedWorkbook
++from averon_import.services.one_c_history.xlsx_import import (
++    PARSER_VERSION,
++    ParsedEvent,
++    ParsedSourceRow,
++    ParsedWorkbook,
++    compute_interpretation_sha256,
++    compute_row_ledger_sha256,
++    source_group_id,
++)
+ from averon_import.services.sourcing.models import (
+     HistoryRetrievalClassification,
+     MatchDecision,
+@@ -85,6 +94,23 @@ def _event(
+ 
+ 
+ def _parsed(events, *, source_sha=None, fingerprint=None):
++    group_by_item: dict[str, int] = {}
++    item_by_group: dict[int, str] = {}
++    normalized_events = []
++    for event in events:
++        group_number = group_by_item.get(event.item_key)
++        if group_number is None:
++            group_number = event.group_number
++            if group_number < 1 or (
++                group_number in item_by_group and item_by_group[group_number] != event.item_key
++            ):
++                group_number = max(item_by_group, default=0) + 1
++            group_by_item[event.item_key] = group_number
++            item_by_group[group_number] = event.item_key
++        normalized_events.append(
++            event if event.group_number == group_number else replace(event, group_number=group_number)
++        )
++    events = normalized_events
+     identity = "|".join(
+         f"{event.item_key}:{event.source_row}:{event.document_date}:{event.effective_unit_price_gross}"
+         for event in events
+@@ -96,6 +122,38 @@ def _parsed(events, *, source_sha=None, fingerprint=None):
+     for event in events:
+         document_types[event.document_type] = document_types.get(event.document_type, 0) + 1
+     dates = sorted(event.document_date for event in events if event.document_date)
++    row_ledger = [ParsedSourceRow(
++        source_row=1,
++        role="header",
++        status="interpreted",
++        classification_basis={"fixture": "synthetic header"},
++        group_number=None,
++        group_id=None,
++        event_id=None,
++        evidence_sha256=hashlib.sha256(f"{sha}:header".encode()).hexdigest(),
++        evidence_cell_count=1,
++    )]
++    for event in sorted(events, key=lambda item: item.source_row):
++        event_id = f"{sha}:Synthetic:{event.source_row}"
++        row_ledger.append(ParsedSourceRow(
++            source_row=event.source_row,
++            role="event",
++            status="interpreted",
++            classification_basis={"fixture": "synthetic sourcing event"},
++            group_number=event.group_number,
++            group_id=source_group_id(sha, "Synthetic", event.group_number),
++            event_id=event_id,
++            evidence_sha256=hashlib.sha256(f"{sha}:event:{event.source_row}".encode()).hexdigest(),
++            evidence_cell_count=1,
++        ))
++    interpretation_sha = compute_interpretation_sha256({"fixture": "synthetic sourcing workbook"})
++    row_ledger_sha = compute_row_ledger_sha256(
++        row_ledger,
++        source_sha256=sha,
++        sheet_name="Synthetic",
++        parser_version=PARSER_VERSION,
++        interpretation_sha256=interpretation_sha,
++    )
+     return ParsedWorkbook(
+         filename="synthetic-history.xlsx",
+         file_sha256=sha,
+@@ -131,6 +189,9 @@ def _parsed(events, *, source_sha=None, fingerprint=None):
+         code_conflict_count=0,
+         skipped_row_count=0,
+         warnings=[],
++        row_ledger=row_ledger,
++        row_ledger_interpretation_sha256=interpretation_sha,
++        row_ledger_sha256=row_ledger_sha,
+     ), semantic
+ 
+ 

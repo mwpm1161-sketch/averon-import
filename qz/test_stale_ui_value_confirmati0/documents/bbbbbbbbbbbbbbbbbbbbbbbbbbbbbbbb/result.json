@@ -1,0 +1,78 @@
+{
+  "document_fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "rows": [
+    {
+      "id": "pilot-quantity-row",
+      "page": 1,
+      "row_type": "item",
+      "status": "review",
+      "name": "Воздуховод",
+      "unit": "м2",
+      "quantity": "87",
+      "mass": "2",
+      "selected": true,
+      "physical_row_refs": [
+        {
+          "table": {
+            "page_number": 1,
+            "table_index": 0
+          },
+          "row_index": 4
+        }
+      ],
+      "review_reasons": [
+        "numeric_suspect"
+      ],
+      "critical_blockers": [
+        "numeric_suspect"
+      ],
+      "ocr_metadata": {
+        "provider": "yandex_vision",
+        "physical_row_refs": [
+          {
+            "table": {
+              "page_number": 1,
+              "table_index": 0
+            },
+            "row_index": 4
+          }
+        ],
+        "raw_physical_cells": [
+          {
+            "row_index": 4,
+            "raw_text": "87"
+          }
+        ],
+        "normalization": {
+          "quantity": {
+            "numeric_suspect": true
+          }
+        }
+      }
+    }
+  ],
+  "page_statuses": {
+    "1": {
+      "page": 1,
+      "layout_status": "TRUSTED",
+      "schema_status": "SUPPORTED",
+      "page_disposition": "SPEC_OUTPUT",
+      "output_status": "REVIEW_REQUIRED",
+      "blockers": [
+        "numeric_suspect",
+        "structural_layout_ambiguous"
+      ],
+      "diagnostics": {
+        "selected_mode": "geometry_first",
+        "page_disposition": {
+          "disposition": "SPEC_OUTPUT"
+        }
+      }
+    }
+  },
+  "summary": {},
+  "errors": [],
+  "revision": 0,
+  "review_ledger_revision": 0,
+  "review_projection_version": 1
+}

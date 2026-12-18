@@ -1,0 +1,181 @@
+{
+  "format": "averon-qwen-vision-pilot-report-v1",
+  "mode": "live",
+  "max_output_tokens": 8192,
+  "request_timeout_s": 120.0,
+  "status": "completed",
+  "pages": [
+    {
+      "page": 1,
+      "image_width": 72,
+      "image_height": 72,
+      "image_bytes": 870,
+      "request_body_bytes": 8050,
+      "preflight_elapsed_ms": 10.039,
+      "candidate_row_count": 1,
+      "model_kind_candidate_row_count": 1,
+      "error_codes": [],
+      "duration_ms": 12.5,
+      "request_attempted": true,
+      "usage": {
+        "prompt_tokens": 100,
+        "completion_tokens": 20,
+        "total_tokens": 120,
+        "prompt_tokens_details": {
+          "cached_tokens": null
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 7
+        }
+      },
+      "finish_reason": "stop",
+      "http_status": 200,
+      "response_content_chars": null,
+      "response_content_bytes": null
+    },
+    {
+      "page": 2,
+      "image_width": 72,
+      "image_height": 72,
+      "image_bytes": 870,
+      "request_body_bytes": 8050,
+      "preflight_elapsed_ms": 11.478,
+      "candidate_row_count": 1,
+      "model_kind_candidate_row_count": 1,
+      "error_codes": [],
+      "duration_ms": 12.5,
+      "request_attempted": true,
+      "usage": {
+        "prompt_tokens": 200,
+        "completion_tokens": 40,
+        "total_tokens": 240,
+        "prompt_tokens_details": {
+          "cached_tokens": null
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": null
+        }
+      },
+      "finish_reason": "stop",
+      "http_status": 200,
+      "response_content_chars": null,
+      "response_content_bytes": null
+    }
+  ],
+  "candidate_row_count": 2,
+  "model_kind_candidate_row_count": 2,
+  "all_structured_row_count": 2,
+  "row_diagnostics": {
+    "source_row_count": 2,
+    "model_kind_counts": {
+      "item": 2
+    },
+    "server_role_candidate_counts": {
+      "numbered_position": 2
+    },
+    "model_kind_candidate_row_count": 2,
+    "potential_numbered_position_count": 2,
+    "potential_continuation_count": 0,
+    "ambiguous_row_count": 0,
+    "confirmed_position_count": 0,
+    "role_conflict_count": 0,
+    "interpretation": "Candidate roles are server-side hypotheses only. role_verified is false for every row; this analysis never grants USABLE or sourcing admission."
+  },
+  "errors": [],
+  "duration_ms": 31.0,
+  "actual_usage": {
+    "status": "reported",
+    "pages": [
+      {
+        "page": 1,
+        "request_attempted": true,
+        "usage": {
+          "prompt_tokens": 100,
+          "completion_tokens": 20,
+          "total_tokens": 120,
+          "prompt_tokens_details": {
+            "cached_tokens": null
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 7
+          }
+        }
+      },
+      {
+        "page": 2,
+        "request_attempted": true,
+        "usage": {
+          "prompt_tokens": 200,
+          "completion_tokens": 40,
+          "total_tokens": 240,
+          "prompt_tokens_details": {
+            "cached_tokens": null
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": null
+          }
+        }
+      }
+    ],
+    "metric_complete_for_attempted_requests": {
+      "prompt_tokens": true,
+      "completion_tokens": true,
+      "total_tokens": true
+    },
+    "usage_complete_for_attempted_requests": true,
+    "reported_subtotals": {
+      "prompt_tokens": 300,
+      "completion_tokens": 60,
+      "total_tokens": 360
+    },
+    "reported_request_counts": {
+      "prompt_tokens": 2,
+      "completion_tokens": 2,
+      "total_tokens": 2
+    },
+    "prompt_tokens": 300,
+    "completion_tokens": 60,
+    "total_tokens": 360
+  },
+  "cost_estimate": {
+    "status": "estimated_from_reported_usage",
+    "estimate_rub": "0.84",
+    "tariff": {
+      "currency": "RUB",
+      "input_rub_per_1k_tokens": "2",
+      "cached_input_rub_per_1k_tokens": null,
+      "output_rub_per_1k_tokens": "4"
+    }
+  },
+  "storage_security": {
+    "output_directory_dacl": "verified",
+    "created_protected_files": "verified_before_and_after_write"
+  },
+  "reference_validation": {
+    "provided": true,
+    "row_count": 2,
+    "comparison_is_correctness_claim": false
+  },
+  "page_count": 2,
+  "configuration": {
+    "model_configured": true,
+    "model_family": "qwen3.6-35b-a3b",
+    "https_endpoint_valid": true,
+    "credential_status": "available_for_this_explicit_live_run",
+    "maximum_requests": 2,
+    "requests_planned": 2,
+    "max_output_tokens": 8192,
+    "max_output_tokens_cap": 32768,
+    "request_timeout_s": 120.0,
+    "total_timeout_s": 600.0,
+    "reasoning_effort": null,
+    "image_and_request_limits_passed": true
+  },
+  "reference_comparison": {
+    "paired_locations": 2,
+    "equal_text_locations": 2,
+    "different_text_locations": 0,
+    "reference_without_candidate": 0,
+    "candidate_without_reference": 0
+  }
+}

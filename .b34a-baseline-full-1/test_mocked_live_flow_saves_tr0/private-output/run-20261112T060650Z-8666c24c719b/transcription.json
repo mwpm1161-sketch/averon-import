@@ -1,0 +1,143 @@
+{
+  "format": "averon-qwen-vision-transcription-v1",
+  "pages": [
+    {
+      "page": 1,
+      "transcription": {
+        "page": 1,
+        "tables": [
+          {
+            "headers": [
+              "Поз.",
+              "Наименование",
+              "Количество"
+            ],
+            "rows": [
+              {
+                "kind": "item",
+                "logical_row_index": null,
+                "continuation_of": null,
+                "continues_previous_page": false,
+                "struck_through": false,
+                "handwritten": false,
+                "handwritten_replacements": [],
+                "bbox_candidate": null,
+                "cells": [
+                  {
+                    "column_index": 0,
+                    "column_span": 1,
+                    "row_span": 1,
+                    "raw_text": "1",
+                    "alternatives": [],
+                    "handwritten_replacements": [],
+                    "unreadable": false,
+                    "struck_through": false,
+                    "handwritten": false,
+                    "bbox_candidate": null
+                  },
+                  {
+                    "column_index": 1,
+                    "column_span": 1,
+                    "row_span": 1,
+                    "raw_text": "Клапан",
+                    "alternatives": [],
+                    "handwritten_replacements": [],
+                    "unreadable": false,
+                    "struck_through": false,
+                    "handwritten": false,
+                    "bbox_candidate": null
+                  },
+                  {
+                    "column_index": 2,
+                    "column_span": 1,
+                    "row_span": 1,
+                    "raw_text": "2",
+                    "alternatives": [],
+                    "handwritten_replacements": [],
+                    "unreadable": false,
+                    "struck_through": false,
+                    "handwritten": false,
+                    "bbox_candidate": null
+                  }
+                ]
+              }
+            ],
+            "continues_previous_page": false,
+            "bbox_candidate": null
+          }
+        ],
+        "unreadable_fragments": [],
+        "handwritten_replacements": []
+      }
+    },
+    {
+      "page": 2,
+      "transcription": {
+        "page": 2,
+        "tables": [
+          {
+            "headers": [
+              "Поз.",
+              "Наименование",
+              "Количество"
+            ],
+            "rows": [
+              {
+                "kind": "item",
+                "logical_row_index": null,
+                "continuation_of": null,
+                "continues_previous_page": false,
+                "struck_through": false,
+                "handwritten": false,
+                "handwritten_replacements": [],
+                "bbox_candidate": null,
+                "cells": [
+                  {
+                    "column_index": 0,
+                    "column_span": 1,
+                    "row_span": 1,
+                    "raw_text": "1",
+                    "alternatives": [],
+                    "handwritten_replacements": [],
+                    "unreadable": false,
+                    "struck_through": false,
+                    "handwritten": false,
+                    "bbox_candidate": null
+                  },
+                  {
+                    "column_index": 1,
+                    "column_span": 1,
+                    "row_span": 1,
+                    "raw_text": "Клапан",
+                    "alternatives": [],
+                    "handwritten_replacements": [],
+                    "unreadable": false,
+                    "struck_through": false,
+                    "handwritten": false,
+                    "bbox_candidate": null
+                  },
+                  {
+                    "column_index": 2,
+                    "column_span": 1,
+                    "row_span": 1,
+                    "raw_text": "2",
+                    "alternatives": [],
+                    "handwritten_replacements": [],
+                    "unreadable": false,
+                    "struck_through": false,
+                    "handwritten": false,
+                    "bbox_candidate": null
+                  }
+                ]
+              }
+            ],
+            "continues_previous_page": false,
+            "bbox_candidate": null
+          }
+        ],
+        "unreadable_fragments": [],
+        "handwritten_replacements": []
+      }
+    }
+  ]
+}

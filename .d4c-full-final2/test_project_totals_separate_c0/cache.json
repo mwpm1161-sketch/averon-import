@@ -1,0 +1,1034 @@
+{
+  "__intents__": {
+    "intent:a0fe4be1e4b41e406157ca1486ef26bf111e8a1259793f43abcb8053ce35b945": {
+      "intent": {
+        "source_row_id": "confirmed",
+        "source_text": "Клапан шт.",
+        "product_class": "арматура",
+        "normalized_name": "Клапан",
+        "manufacturer": "",
+        "brand": "",
+        "model": "",
+        "article": "",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {},
+        "quantity": "2",
+        "unit": "шт.",
+        "search_queries": [
+          "Клапан",
+          "Клапан"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Клапан",
+            "unit": "шт.",
+            "quantity": "2"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": []
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "confirmed",
+          "source_text": "Клапан шт.",
+          "product_class": "арматура",
+          "normalized_name": "Клапан",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [
+            "Клапан",
+            "Клапан"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан",
+              "unit": "шт.",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "confirmed",
+          "source_text": "Клапан шт.",
+          "product_class": "арматура",
+          "normalized_name": "Клапан",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [
+            "Клапан",
+            "Клапан"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан",
+              "unit": "шт.",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    },
+    "intent:af01114bf19abe24c03aea2f9ba66d6a7b49dd967cd98dcf6523beb1cbf972b3": {
+      "intent": {
+        "source_row_id": "alternative",
+        "source_text": "Клапан Preferred шт.",
+        "product_class": "арматура",
+        "normalized_name": "Клапан",
+        "manufacturer": "Preferred",
+        "brand": "Preferred",
+        "model": "",
+        "article": "",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {
+          "manufacturer": "Preferred"
+        },
+        "quantity": "3",
+        "unit": "шт.",
+        "search_queries": [
+          "Клапан",
+          "Клапан"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Клапан",
+            "manufacturer": "Preferred",
+            "unit": "шт.",
+            "quantity": "3"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": []
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "alternative",
+          "source_text": "Клапан Preferred шт.",
+          "product_class": "арматура",
+          "normalized_name": "Клапан",
+          "manufacturer": "Preferred",
+          "brand": "Preferred",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {
+            "manufacturer": "Preferred"
+          },
+          "quantity": "3",
+          "unit": "шт.",
+          "search_queries": [
+            "Клапан",
+            "Клапан"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан",
+              "manufacturer": "Preferred",
+              "unit": "шт.",
+              "quantity": "3"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "alternative",
+          "source_text": "Клапан Preferred шт.",
+          "product_class": "арматура",
+          "normalized_name": "Клапан",
+          "manufacturer": "Preferred",
+          "brand": "Preferred",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {
+            "manufacturer": "Preferred"
+          },
+          "quantity": "3",
+          "unit": "шт.",
+          "search_queries": [
+            "Клапан",
+            "Клапан"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан",
+              "manufacturer": "Preferred",
+              "unit": "шт.",
+              "quantity": "3"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    },
+    "intent:706d4b2a0f3ec4c7d7c299d1bc2b7a08600d9a5f5abe66ab95693fa5ae4ac58e": {
+      "intent": {
+        "source_row_id": "unpriced",
+        "source_text": "Насос шт.",
+        "product_class": "насосное оборудование",
+        "normalized_name": "Насос",
+        "manufacturer": "",
+        "brand": "",
+        "model": "",
+        "article": "",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {},
+        "quantity": "1",
+        "unit": "шт.",
+        "search_queries": [
+          "Насос",
+          "Насос"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Насос",
+            "unit": "шт.",
+            "quantity": "1"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": []
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "unpriced",
+          "source_text": "Насос шт.",
+          "product_class": "насосное оборудование",
+          "normalized_name": "Насос",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "1",
+          "unit": "шт.",
+          "search_queries": [
+            "Насос",
+            "Насос"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Насос",
+              "unit": "шт.",
+              "quantity": "1"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "unpriced",
+          "source_text": "Насос шт.",
+          "product_class": "насосное оборудование",
+          "normalized_name": "Насос",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "1",
+          "unit": "шт.",
+          "search_queries": [
+            "Насос",
+            "Насос"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Насос",
+              "unit": "шт.",
+              "quantity": "1"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    },
+    "intent:d3f38831d6e7f5870877b047f71b0b71634b28981b599e7f237e5bf934db7e8c": {
+      "intent": {
+        "source_row_id": "untrusted",
+        "source_text": "Клапан шт.",
+        "product_class": "арматура",
+        "normalized_name": "Клапан",
+        "manufacturer": "",
+        "brand": "",
+        "model": "",
+        "article": "",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {},
+        "quantity": "2",
+        "unit": "шт.",
+        "search_queries": [
+          "Клапан",
+          "Клапан"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Клапан",
+            "unit": "шт.",
+            "quantity": "2"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": []
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "untrusted",
+          "source_text": "Клапан шт.",
+          "product_class": "арматура",
+          "normalized_name": "Клапан",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [
+            "Клапан",
+            "Клапан"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан",
+              "unit": "шт.",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "untrusted",
+          "source_text": "Клапан шт.",
+          "product_class": "арматура",
+          "normalized_name": "Клапан",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [
+            "Клапан",
+            "Клапан"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан",
+              "unit": "шт.",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    }
+  },
+  "search:row-offers:row-1:3bec9015144f67a9f8362346a14eee00bd7d2744b247d3bf957db69a4cc6c330:20": {
+    "intent": {
+      "source_row_id": "confirmed",
+      "source_text": "Клапан шт.",
+      "product_class": "арматура",
+      "normalized_name": "Клапан",
+      "manufacturer": "",
+      "brand": "",
+      "model": "",
+      "article": "",
+      "attributes": {},
+      "required_attributes": {},
+      "preferred_attributes": {},
+      "quantity": "2",
+      "unit": "шт.",
+      "search_queries": [
+        "Клапан",
+        "Клапан"
+      ],
+      "evidence": {
+        "source_fields": {
+          "name": "Клапан",
+          "unit": "шт.",
+          "quantity": "2"
+        },
+        "mode": "deterministic_fallback"
+      },
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": {
+      "offer_id": "confirmed",
+      "provider": "local_catalog",
+      "source_item_id": "source-1",
+      "title": "Клапан фланцевый DN50 PN16",
+      "article": "",
+      "manufacturer": "",
+      "brand": "",
+      "price": "10",
+      "currency": "RUB",
+      "price_unit": "шт.",
+      "availability": true,
+      "availability_text": "В наличии",
+      "url": "https://catalog.example/offer-1",
+      "attributes": {
+        "diameter": 50,
+        "pressure": 16
+      },
+      "retrieved_at": "2026-10-05T13:34:29.467476Z",
+      "data_provenance": {
+        "source": "fixture",
+        "source_item_id": "source-1"
+      },
+      "history_retrieval_classification": null
+    },
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "confirmed",
+        "provider": "local_catalog",
+        "source_item_id": "source-1",
+        "title": "Клапан фланцевый DN50 PN16",
+        "article": "",
+        "manufacturer": "",
+        "brand": "",
+        "price": "10",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "https://catalog.example/offer-1",
+        "attributes": {
+          "diameter": 50,
+          "pressure": 16
+        },
+        "retrieved_at": "2026-10-05T13:34:29.467476Z",
+        "data_provenance": {
+          "source": "fixture",
+          "source_item_id": "source-1"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "confirmed",
+          "provider": "local_catalog",
+          "source_item_id": "source-1",
+          "title": "Клапан фланцевый DN50 PN16",
+          "article": "",
+          "manufacturer": "",
+          "brand": "",
+          "price": "10",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "https://catalog.example/offer-1",
+          "attributes": {
+            "diameter": 50,
+            "pressure": 16
+          },
+          "retrieved_at": "2026-10-05T13:34:29.467476Z",
+          "data_provenance": {
+            "source": "fixture",
+            "source_item_id": "source-1"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "LIKELY_MATCH",
+        "rank": 1,
+        "matched_attributes": [],
+        "supporting_attributes": [
+          "normalized_name"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Поддерживается: normalized_name",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "normalized_name"
+          ],
+          "model_evidence_source": "",
+          "preferred_differences": []
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 4e-06,
+      "matching_s": 0.000139,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false
+  },
+  "search:row-offers:row-1:71aab762d94894fa9df359c00ff5e545c5a9abce06c5a876a461e9bc87ed9f6c:20": {
+    "intent": {
+      "source_row_id": "alternative",
+      "source_text": "Клапан Preferred шт.",
+      "product_class": "арматура",
+      "normalized_name": "Клапан",
+      "manufacturer": "Preferred",
+      "brand": "Preferred",
+      "model": "",
+      "article": "",
+      "attributes": {},
+      "required_attributes": {},
+      "preferred_attributes": {
+        "manufacturer": "Preferred"
+      },
+      "quantity": "3",
+      "unit": "шт.",
+      "search_queries": [
+        "Клапан",
+        "Клапан"
+      ],
+      "evidence": {
+        "source_fields": {
+          "name": "Клапан",
+          "manufacturer": "Preferred",
+          "unit": "шт.",
+          "quantity": "3"
+        },
+        "mode": "deterministic_fallback"
+      },
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": {
+      "offer_id": "alternative",
+      "provider": "local_catalog",
+      "source_item_id": "source-1",
+      "title": "Клапан фланцевый DN50 PN16",
+      "article": "",
+      "manufacturer": "Other",
+      "brand": "",
+      "price": "5",
+      "currency": "RUB",
+      "price_unit": "шт.",
+      "availability": true,
+      "availability_text": "В наличии",
+      "url": "https://catalog.example/offer-1",
+      "attributes": {
+        "diameter": 50,
+        "pressure": 16
+      },
+      "retrieved_at": "2026-10-05T13:34:29.467476Z",
+      "data_provenance": {
+        "source": "fixture",
+        "source_item_id": "source-1"
+      },
+      "history_retrieval_classification": null
+    },
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "alternative",
+        "provider": "local_catalog",
+        "source_item_id": "source-1",
+        "title": "Клапан фланцевый DN50 PN16",
+        "article": "",
+        "manufacturer": "Other",
+        "brand": "",
+        "price": "5",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "https://catalog.example/offer-1",
+        "attributes": {
+          "diameter": 50,
+          "pressure": 16
+        },
+        "retrieved_at": "2026-10-05T13:34:29.467476Z",
+        "data_provenance": {
+          "source": "fixture",
+          "source_item_id": "source-1"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "alternative",
+          "provider": "local_catalog",
+          "source_item_id": "source-1",
+          "title": "Клапан фланцевый DN50 PN16",
+          "article": "",
+          "manufacturer": "Other",
+          "brand": "",
+          "price": "5",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "https://catalog.example/offer-1",
+          "attributes": {
+            "diameter": 50,
+            "pressure": 16
+          },
+          "retrieved_at": "2026-10-05T13:34:29.467476Z",
+          "data_provenance": {
+            "source": "fixture",
+            "source_item_id": "source-1"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "ALTERNATIVE",
+        "rank": 1,
+        "matched_attributes": [],
+        "supporting_attributes": [
+          "normalized_name"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Поддерживается: normalized_name; Отличается: manufacturer",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "normalized_name"
+          ],
+          "model_evidence_source": "",
+          "preferred_differences": [
+            "manufacturer"
+          ]
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 4e-06,
+      "matching_s": 0.000108,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false
+  },
+  "search:row-offers:row-1:97cffb023920c7642bf8fa561ae78c78a8bec096140c1db2ea49145884383366:20": {
+    "intent": {
+      "source_row_id": "unpriced",
+      "source_text": "Насос шт.",
+      "product_class": "насосное оборудование",
+      "normalized_name": "Насос",
+      "manufacturer": "",
+      "brand": "",
+      "model": "",
+      "article": "",
+      "attributes": {},
+      "required_attributes": {},
+      "preferred_attributes": {},
+      "quantity": "1",
+      "unit": "шт.",
+      "search_queries": [
+        "Насос",
+        "Насос"
+      ],
+      "evidence": {
+        "source_fields": {
+          "name": "Насос",
+          "unit": "шт.",
+          "quantity": "1"
+        },
+        "mode": "deterministic_fallback"
+      },
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": {
+      "offer_id": "unpriced",
+      "provider": "local_catalog",
+      "source_item_id": "source-1",
+      "title": "Насос",
+      "article": "",
+      "manufacturer": "",
+      "brand": "",
+      "price": null,
+      "currency": "RUB",
+      "price_unit": "шт.",
+      "availability": true,
+      "availability_text": "В наличии",
+      "url": "https://catalog.example/offer-1",
+      "attributes": {
+        "diameter": 50,
+        "pressure": 16
+      },
+      "retrieved_at": "2026-10-05T13:34:29.467476Z",
+      "data_provenance": {
+        "source": "fixture",
+        "source_item_id": "source-1"
+      },
+      "history_retrieval_classification": null
+    },
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "unpriced",
+        "provider": "local_catalog",
+        "source_item_id": "source-1",
+        "title": "Насос",
+        "article": "",
+        "manufacturer": "",
+        "brand": "",
+        "price": null,
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "https://catalog.example/offer-1",
+        "attributes": {
+          "diameter": 50,
+          "pressure": 16
+        },
+        "retrieved_at": "2026-10-05T13:34:29.467476Z",
+        "data_provenance": {
+          "source": "fixture",
+          "source_item_id": "source-1"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "unpriced",
+          "provider": "local_catalog",
+          "source_item_id": "source-1",
+          "title": "Насос",
+          "article": "",
+          "manufacturer": "",
+          "brand": "",
+          "price": null,
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "https://catalog.example/offer-1",
+          "attributes": {
+            "diameter": 50,
+            "pressure": 16
+          },
+          "retrieved_at": "2026-10-05T13:34:29.467476Z",
+          "data_provenance": {
+            "source": "fixture",
+            "source_item_id": "source-1"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "LIKELY_MATCH",
+        "rank": 1,
+        "matched_attributes": [],
+        "supporting_attributes": [
+          "normalized_name"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Поддерживается: normalized_name",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "normalized_name"
+          ],
+          "model_evidence_source": "",
+          "preferred_differences": []
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 5e-06,
+      "matching_s": 0.000105,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false
+  },
+  "search:row-offers:row-1:6a8da9aff578d18c7851e17be448c1796c91f6b8c7f1aedb331ed87e3621709c:20": {
+    "intent": {
+      "source_row_id": "untrusted",
+      "source_text": "Клапан шт.",
+      "product_class": "арматура",
+      "normalized_name": "Клапан",
+      "manufacturer": "",
+      "brand": "",
+      "model": "",
+      "article": "",
+      "attributes": {},
+      "required_attributes": {},
+      "preferred_attributes": {},
+      "quantity": "2",
+      "unit": "шт.",
+      "search_queries": [
+        "Клапан",
+        "Клапан"
+      ],
+      "evidence": {
+        "source_fields": {
+          "name": "Клапан",
+          "unit": "шт.",
+          "quantity": "2"
+        },
+        "mode": "deterministic_fallback"
+      },
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": {
+      "offer_id": "untrusted",
+      "provider": "local_catalog",
+      "source_item_id": "source-1",
+      "title": "Клапан фланцевый DN50 PN16",
+      "article": "",
+      "manufacturer": "",
+      "brand": "",
+      "price": "20",
+      "currency": "RUB",
+      "price_unit": "шт.",
+      "availability": true,
+      "availability_text": "В наличии",
+      "url": "https://catalog.example/offer-1",
+      "attributes": {
+        "diameter": 50,
+        "pressure": 16
+      },
+      "retrieved_at": "2026-10-05T13:34:29.467476Z",
+      "data_provenance": {
+        "source": "fixture",
+        "source_item_id": "source-1"
+      },
+      "history_retrieval_classification": null
+    },
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "untrusted",
+        "provider": "local_catalog",
+        "source_item_id": "source-1",
+        "title": "Клапан фланцевый DN50 PN16",
+        "article": "",
+        "manufacturer": "",
+        "brand": "",
+        "price": "20",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "https://catalog.example/offer-1",
+        "attributes": {
+          "diameter": 50,
+          "pressure": 16
+        },
+        "retrieved_at": "2026-10-05T13:34:29.467476Z",
+        "data_provenance": {
+          "source": "fixture",
+          "source_item_id": "source-1"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "untrusted",
+          "provider": "local_catalog",
+          "source_item_id": "source-1",
+          "title": "Клапан фланцевый DN50 PN16",
+          "article": "",
+          "manufacturer": "",
+          "brand": "",
+          "price": "20",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "https://catalog.example/offer-1",
+          "attributes": {
+            "diameter": 50,
+            "pressure": 16
+          },
+          "retrieved_at": "2026-10-05T13:34:29.467476Z",
+          "data_provenance": {
+            "source": "fixture",
+            "source_item_id": "source-1"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "LIKELY_MATCH",
+        "rank": 1,
+        "matched_attributes": [],
+        "supporting_attributes": [
+          "normalized_name"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Поддерживается: normalized_name",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "normalized_name"
+          ],
+          "model_evidence_source": "",
+          "preferred_differences": []
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 5e-06,
+      "matching_s": 0.000115,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false
+  }
+}

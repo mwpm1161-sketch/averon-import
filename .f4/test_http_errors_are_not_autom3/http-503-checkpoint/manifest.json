@@ -1,0 +1,15 @@
+{
+  "format_version": 2,
+  "identity": {
+    "adapter_fingerprint": "a6538b7f370d9988a725cae553279d26cc7bd9c3cd89ec044e8c423bdd3a8819",
+    "page_count": 1,
+    "private_adapter_scope_fingerprint": "b775215e29fdfbc7585cdbb024c04260809f94e1da91ab5d82ce6eb0fc63ff92",
+    "processing_fingerprint": "5501cd41ba9fb2d771d3e319d113a374c14cd0e779f3f12d41ba86ea24d2485c",
+    "run_id": "qwen-synthetic-run",
+    "source_document_id": "pdf-sha256:25f259c34268344cd0e166b9b6ceda46cbc8ab1743d58508b4cf94a5234d57fc",
+    "source_mtime_ns": 1794465994691547000,
+    "source_sha256": "25f259c34268344cd0e166b9b6ceda46cbc8ab1743d58508b4cf94a5234d57fc",
+    "source_size_bytes": 808
+  },
+  "identity_fingerprint": "4b5b6e8e2e0b9fb371f19315798b54838e7e3a9567f98d39a5251c26b73b8d73"
+}

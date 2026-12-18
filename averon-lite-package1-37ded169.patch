@@ -1,0 +1,1203 @@
+diff --git a/averon_import/services/sourcing/internet_search.py b/averon_import/services/sourcing/internet_search.py
+index 172eb9c182ee157c3ca249684d0920d647436162..94007f982fb25ff8171909835132ac51d7d17f00 100644
+--- a/averon_import/services/sourcing/internet_search.py
++++ b/averon_import/services/sourcing/internet_search.py
+@@ -13,8 +13,9 @@ from uuid import uuid4
+ from pydantic import BaseModel, ConfigDict
+ 
+ from averon_import.services.jobs import INTERNET_SOURCING, Job, stable_fingerprint
++from averon_import.services.sourcing.matching import OfferMatcher
+ from averon_import.services.sourcing.models import MatchDecision, ProductIntent
+-from averon_import.services.sourcing.web_requirements import build_web_intent
++from averon_import.services.sourcing.web_requirements import WebTechnicalValidator, build_web_intent
+ from averon_import.services.sourcing.providers.contracts import (
+     ProviderAffinity,
+     ProviderFailureCategory,
+@@ -250,13 +251,14 @@ class InternetSearchLite:
+             self._save(path, run.model_copy(update={"status": "running"}))
+ 
+         def publish(card: WebCard) -> WebCard:
+-            match = service.matcher.match(intent, [card.offer()])[0]
++            validator = WebTechnicalValidator(card.observation_conflicts, card.ambiguous_attributes)
++            match = OfferMatcher(validator).match(intent, [card.offer()])[0]
+             decision = match.decision
+-            if source_conflicts and decision != MatchDecision.REJECT:
++            if (source_conflicts or card.observation_conflicts) and decision != MatchDecision.REJECT:
+                 decision = MatchDecision.REVIEW
+             card = card.model_copy(update={
+                 "match": decision,
+-                "match_details": WebMatchDetails.from_match(match, source_conflicts),
++                "match_details": WebMatchDetails.from_match(match, source_conflicts, card.observation_conflicts),
+             })
+             card = card.model_copy(update={"card_version": stable_fingerprint([
+                 run.run_id, run.revision, run.row_fingerprint, card.model_dump(mode="json"),
+diff --git a/averon_import/services/sourcing/matching.py b/averon_import/services/sourcing/matching.py
+index 398fcb901028a88fca73fad337e7e91e1aea9e6b..cdce36a42b55325d3cc189cf8eb4884cb6ccc475 100644
+--- a/averon_import/services/sourcing/matching.py
++++ b/averon_import/services/sourcing/matching.py
+@@ -24,7 +24,7 @@ class OfferMatcher:
+             evidence = self.validator.validate(intent, offer)
+             if evidence.conflicts:
+                 decision = MatchDecision.REJECT
+-            elif evidence.missing:
++            elif evidence.missing or evidence.ambiguous:
+                 decision = MatchDecision.REVIEW
+             elif evidence.preferred_differences:
+                 decision = MatchDecision.ALTERNATIVE
+@@ -49,6 +49,7 @@ class OfferMatcher:
+                     "supporting_matches": list(evidence.supporting_matches),
+                     "model_evidence_source": evidence.model_evidence_source,
+                     "preferred_differences": list(evidence.preferred_differences),
++                    **({"ambiguous_attributes": list(evidence.ambiguous)} if evidence.ambiguous else {}),
+                 },
+             )
+             provisional.append((
+diff --git a/averon_import/services/sourcing/validation.py b/averon_import/services/sourcing/validation.py
+index 692e47468b24d0315645e45fe11b7c685c75165f..a6f0c55fee6d0d19ce816d1602e28631d588065c 100644
+--- a/averon_import/services/sourcing/validation.py
++++ b/averon_import/services/sourcing/validation.py
+@@ -67,6 +67,7 @@ class ValidationResult:
+     missing: tuple[str, ...] = ()
+     preferred_differences: tuple[str, ...] = ()
+     model_evidence_source: str = ""
++    ambiguous: tuple[str, ...] = ()
+ 
+ 
+ def _norm(value: object) -> str:
+@@ -443,6 +444,8 @@ def explanation_for(result: ValidationResult) -> str:
+         parts.append("Отличается: " + ", ".join(result.preferred_differences))
+     if result.missing:
+         parts.append("Не подтверждено: " + ", ".join(result.missing))
++    if result.ambiguous:
++        parts.append("Неоднозначно: " + ", ".join(result.ambiguous))
+     if result.conflicts:
+         parts.append("Не подходит: " + ", ".join(result.conflicts))
+     return "; ".join(parts) or "Недостаточно структурированных данных для сравнения"
+diff --git a/averon_import/services/sourcing/web_content.py b/averon_import/services/sourcing/web_content.py
+index 7c85a24f67806d15d3dbbad27b1812af502bf10c..e2567ce6397bf38272b98383f942fabcb2880503 100644
+--- a/averon_import/services/sourcing/web_content.py
++++ b/averon_import/services/sourcing/web_content.py
+@@ -6,7 +6,7 @@ import re
+ from datetime import datetime, timezone
+ from decimal import Decimal
+ from typing import Literal
+-from urllib.parse import urlsplit
++from urllib.parse import urljoin, urlsplit
+ from xml.etree import ElementTree
+ 
+ from lxml.etree import ParserError
+@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict
+ from averon_import.core.unit_normalization import normalize_unit_family
+ from averon_import.services.jobs import stable_fingerprint
+ from averon_import.services.sourcing.models import MatchDecision, MatchResult, Offer
+-from averon_import.services.sourcing.web_requirements import web_offer_attributes
++from averon_import.services.sourcing.web_requirements import collect_web_attributes, compare_web_values
+ 
+ 
+ WEB_PROVIDER = "internet"
+@@ -91,16 +91,22 @@ class WebMatchDetails(BaseModel):
+     conflicting_attributes: tuple[str, ...] = ()
+     missing_attributes: tuple[str, ...] = ()
+     source_conflicts: tuple[str, ...] = ()
++    observation_conflicts: tuple[str, ...] = ()
++    ambiguous_attributes: tuple[str, ...] = ()
+     explanation: str = ""
+ 
+     @classmethod
+-    def from_match(cls, match: MatchResult, source_conflicts: tuple[str, ...]) -> WebMatchDetails:
++    def from_match(
++        cls, match: MatchResult, source_conflicts: tuple[str, ...], observation_conflicts: tuple[str, ...],
++    ) -> WebMatchDetails:
+         return cls(
+             matched_attributes=tuple(match.matched_attributes),
+             supporting_attributes=tuple(match.supporting_attributes),
+             conflicting_attributes=tuple(match.conflicting_attributes),
+             missing_attributes=tuple(match.missing_attributes),
+             source_conflicts=source_conflicts,
++            observation_conflicts=observation_conflicts,
++            ambiguous_attributes=tuple(match.deterministic_evidence.get("ambiguous_attributes", ())),
+             explanation=match.explanation,
+         )
+ 
+@@ -108,6 +114,7 @@ class WebMatchDetails(BaseModel):
+ class WebTerms(BaseModel):
+     model_config = ConfigDict(frozen=True, extra="forbid")
+ 
++    kind: Literal["exact", "minimum", "conditional", "unconfirmed"] = "unconfirmed"
+     amount: Decimal | None = None
+     currency: str | None = None
+     currency_verified: bool = False
+@@ -133,14 +140,21 @@ class WebCard(BaseModel):
+     terms: WebTerms = WebTerms()
+     attributes: dict[str, str]
+     evidence: dict[str, WebEvidence]
++    observation_conflicts: tuple[str, ...] = ()
++    ambiguous_attributes: tuple[str, ...] = ()
+     match: MatchDecision = MatchDecision.REVIEW
+     match_details: WebMatchDetails | None = None
+ 
+     def offer(self) -> Offer:
+         """Identity projection only. Commercial selection must never use it."""
+-        attributes = web_offer_attributes(self.attributes)
++        facts = list(self.attributes.items())
+         if self.model:
+-            attributes["model"] = self.model
++            facts.append(("model", self.model))
++        if self.article:
++            facts.append(("article", self.article))
++        attributes, _, _ = collect_web_attributes(facts)
++        for key in (*self.observation_conflicts, *self.ambiguous_attributes):
++            attributes.pop(key, None)
+         return Offer(
+             offer_id=self.card_id,
+             provider=WEB_PROVIDER,
+@@ -171,27 +185,47 @@ def _microdata(node) -> dict:
+     item: dict = {"@type": _item_type(node)}
+     if node.get("itemid"):
+         item["@id"] = node.get("itemid")
++    if node.get("itemref"):
++        item["_unresolved"] = True
++
++    def add(name: str, value: object) -> None:
++        item.setdefault(name, []).append(value)
+ 
+     def collect(parent) -> None:
+         for child in parent:
++            names = child.get("itemprop", "").split()
+             # Even a recovered or nested table row is a separate record.
+             if _excluded_html(child) or child.tag == "tr":
++                if "itemOffered" in names or item["@type"] in ("Offer", "AggregateOffer") and any(
++                    "itemOffered" in descendant.get("itemprop", "").split()
++                    for descendant in child.iterdescendants()
++                ):
++                    add("itemOffered", None)
+                 continue
+-            name = child.get("itemprop", "")
+             if "itemscope" in child.attrib:
+-                if name and _item_type(child) not in {"Product", "ProductGroup"}:
+-                    item.setdefault(name, []).append(_microdata(child))
++                for name in names:
++                    if name == "itemOffered" or _item_type(child) not in {"Product", "ProductGroup"}:
++                        add(name, _microdata(child))
+                 continue
+-            if name:
+-                value = child.get("content") or child.get("value")
+-                if not value and not any(
+-                    _excluded_html(descendant) or "itemscope" in descendant.attrib or descendant.tag == "tr"
+-                    for descendant in child.iterdescendants()
+-                ):
+-                    value = child.text_content().strip()
+-                item.setdefault(name, []).append(value)
+-            else:
++            if not names:
+                 collect(child)
++                continue
++
++            content = child.get("content") or child.get("value")
++            scoped = not any(
++                _excluded_html(descendant) or "itemscope" in descendant.attrib or descendant.tag == "tr"
++                for descendant in child.iterdescendants()
++            )
++            visible = child.text_content().strip() if scoped else ""
++            for name in names:
++                if name == "itemOffered":
++                    reference = child.get("href") or child.get("src") or content
++                    add(name, {"@id": reference} if reference else None)
++                else:
++                    add(name, content or visible)
++                    if name == "price" and (not scoped or visible and visible != content and content):
++                        add("_visible_price", visible if scoped else None)
++            collect(child)
+ 
+     collect(node)
+     return {
+@@ -215,7 +249,20 @@ def _scalar(value: object, limit: int = 300) -> str:
+ # Currencies recognized in this slice. Other labels remain visible as observations.
+ _CURRENCIES = frozenset("AED AMD AUD AZN BYN CAD CHF CNY EUR GBP GEL HKD INR JPY KRW KGS KZT RUB TRY UAH USD UZS".split())
+ _IDENTITY_KEYS = ("sku", "@id", "model", "mpn", "variant", "gtin", "brand", "manufacturer")
+-_CONDITIONAL_PRICE_FIELDS = {"minPrice", "maxPrice", "eligibleQuantity", "eligibleTransactionVolume", "validForMemberTier"}
++_CONDITIONAL_PRICE_FIELDS = (
++    "maxPrice", "eligibleQuantity", "eligibleTransactionVolume",
++    "validForMemberTier", "priceType", "validFrom", "validThrough",
++)
++_MINIMUM = re.compile(r"^(?:от|from|starting at|не менее|≥|>=)\s*(\d+(?:[.,]\d+)?)(?![\d.,])(?:\s.*)?$", re.I)
++_PRICE_NUMBER = r"\d{1,12}(?:[.,]\d{1,4})?"
++_PRICE_LABEL = re.compile(
++    rf"(?:цена\s*:\s*|price\s*:\s*)?({_PRICE_NUMBER})\s*(₽|руб\.?|[A-Z]{{3}})?\Z",
++    re.IGNORECASE,
++)
++_CONDITION_TEXT = re.compile(
++    rf"({_PRICE_NUMBER})\s*(?:₽|руб\.?|[A-Z]{{3}})?\s+(?:при\b|только\b|for\b|when\b).+",
++    re.IGNORECASE,
++)
+ _VAT_VALUES = {"true": "included", "1": "included", "false": "excluded", "0": "excluded"}
+ 
+ 
+@@ -245,20 +292,45 @@ def _commercial(offer: dict, base: str) -> tuple[WebTerms, WebPrice | None, dict
+                 if value:
+                     key = field if field not in evidence else f"{field} [{index}.{position}]"
+                     suffix = f"[{position}]" if isinstance(raw, list) else ""
+-                    evidence[key] = WebEvidence(locator=f"{locator}.{field}{suffix}", value=value)
++                    label = "visibleText" if field == "_visible_price" else field
++                    evidence[key] = WebEvidence(locator=f"{locator}.{label}{suffix}", value=value)
+         return values
+ 
+-    amounts = {_amount(value) for value in observations("price")}
++    numeric = observations("price") + observations("_visible_price")
++    floors = observations("minPrice") + observations("lowPrice")
++    amounts = {_amount(value) for value in floors}
++    visible_currencies = []
++    minimum = bool(floors or offer.get("@type") == "AggregateOffer")
++    conditional_text = False
++    for value in numeric:
++        lower = _MINIMUM.fullmatch(value)
++        restricted = _CONDITION_TEXT.fullmatch(value)
++        label = _PRICE_LABEL.fullmatch(value)
++        parsed = lower or restricted or label
++        amounts.add(_amount(parsed.group(1) if parsed else value))
++        minimum = minimum or lower is not None
++        conditional_text = conditional_text or restricted is not None
++        if label and label.group(2):
++            symbol = label.group(2)
++            visible_currencies.append("RUB" if symbol.casefold() in {"₽", "руб", "руб."} else symbol.upper())
++
++    for field in _CONDITIONAL_PRICE_FIELDS:
++        observations(field)
++    conditional = conditional_text or any(
++        any(field in item for field in _CONDITIONAL_PRICE_FIELDS) or item.get("_unresolved")
++        for _, item in sources
++    )
+     currencies = observations("priceCurrency")
+     units = observations("unitText")
+     vats = {_VAT_VALUES[value.casefold()] for value in observations("valueAddedTaxIncluded")
+             if value.casefold() in _VAT_VALUES}
+ 
+-    currency_codes = {value.upper() for value in currencies}
++    currency_codes = {value.upper() for value in currencies + visible_currencies}
+     unit_families = {normalize_unit_family(value) for value in units}
+     currency = currencies[0] if currencies and len(currency_codes) == 1 else None
+     unit = units[0] if units and (len(set(units)) == 1 or len(unit_families) == 1 and None not in unit_families) else None
+     terms = WebTerms(
++        kind="conditional" if conditional else "minimum" if minimum else "unconfirmed",
+         amount=next(iter(amounts)) if len(amounts) == 1 else None,
+         currency=currency,
+         currency_verified=bool(currency and currency.upper() in _CURRENCIES),
+@@ -266,25 +338,38 @@ def _commercial(offer: dict, base: str) -> tuple[WebTerms, WebPrice | None, dict
+         unit_verified=bool(unit and normalize_unit_family(unit)),
+         vat="conflict" if len(vats) > 1 else next(iter(vats), "unknown"),
+     )
+-    conditional = any(_CONDITIONAL_PRICE_FIELDS.intersection(item) for _, item in sources)
+     price = None
+     if (terms.amount is not None and terms.currency_verified and terms.unit_verified
+-            and terms.vat != "conflict" and not conditional and len(specs) <= 1):
++            and terms.vat != "conflict" and not conditional and not minimum and len(specs) <= 1):
+         assert currency and unit
+         price = WebPrice(amount=terms.amount, currency=currency.upper(), unit=unit)
++        terms = terms.model_copy(update={"kind": "exact"})
+     return terms, price, evidence
+ 
+ 
+-def _identity(item: dict) -> dict[str, str]:
+-    identity = {}
++def _reference_id(url: str, value: str) -> str:
++    if not value:
++        return ""
++    try:
++        return urljoin(url, value)
++    except ValueError:
++        return ""
++
++
++def _identity_claims(item: dict):
+     for key in _IDENTITY_KEYS:
+-        value = item.get(key)
+-        if isinstance(value, dict):
+-            value = value.get("@id") or value.get("name")
+-        text = _scalar(value, 2048)
+-        if text:
+-            identity[key] = text
+-    return identity
++        raw = item.get(key)
++        for index, value in enumerate(raw if isinstance(raw, list) else [raw]):
++            if isinstance(value, dict):
++                value = value.get("@id") or value.get("name")
++            text = _scalar(value, 2048)
++            if text:
++                yield key, f"[{index}]" if isinstance(raw, list) else "", text
++
++
++def _identity(item: dict) -> dict[str, str]:
++    values, _, _ = collect_web_attributes((key, value) for key, _, value in _identity_claims(item))
++    return values
+ 
+ 
+ def _property_claims(item: dict):
+@@ -297,38 +382,65 @@ def _property_claims(item: dict):
+ 
+ 
+ def _bound_offer(
+-    offer: dict, identity: dict[str, str], title: str, attributes: dict[str, str],
++    offer: dict, identity: dict[str, str], title: str, attributes: dict[str, str], url: str,
+ ) -> bool:
+-    if offer.get("@type") != "Offer":
++    if offer.get("@type") not in ("Offer", "AggregateOffer") or offer.get("_unresolved"):
+         return False
++
++    def matches(markers: dict[str, str]) -> bool:
++        for key, value in markers.items():
++            present = identity.get(key)
++            if present is None:
++                return False
++            if key == "@id":
++                reference = _reference_id(url, value)
++                if not reference or _reference_id(url, present) != reference:
++                    return False
++            elif compare_web_values(present, value, key) != "match":
++                return False
++        return True
++
+     markers = {key: value for key, value in _identity(offer).items() if key != "@id"}
++    if any(key in offer and key not in markers for key in _IDENTITY_KEYS if key != "@id"):
++        return False
+     if "itemOffered" in offer:
+         item = offer["itemOffered"]
+-        if not isinstance(item, dict):
++        if isinstance(item, str):
++            item = {"@id": item}
++        if not isinstance(item, dict) or item.get("_unresolved") or item.get("@type") not in (None, "", "Product"):
+             return False
+         reference = _identity(item)
+-        if not reference or any(identity.get(key) != value for key, value in reference.items()):
++        if not reference or any(key in item and key not in reference for key in _IDENTITY_KEYS):
++            return False
++        if not matches(reference):
+             return False
+         ref_title = _scalar(item.get("name"))
+-        if ref_title and ref_title.casefold() != title.casefold():
++        if "name" in item and (not ref_title or compare_web_values(ref_title, title, "name") != "match"):
+             return False
+-        present = web_offer_attributes(attributes)
++        present, _, _ = collect_web_attributes(attributes.items())
+         for _, name, value in _property_claims(item):
+-            ref = web_offer_attributes({name: value})
+-            if any(present.get(key) != wanted for key, wanted in ref.items()):
++            ref, _, _ = collect_web_attributes([(name, value)])
++            if any(key not in present or compare_web_values(present[key], wanted, key) != "match"
++                   for key, wanted in ref.items()):
+                 return False
+-    return all(identity.get(key) == value for key, value in markers.items())
++    return matches(markers)
+ 
+ 
+-def _product_cards(product: dict, locator: str, url: str, observed: datetime) -> list[WebCard]:
++def _product_cards(
++    product: dict, locator: str, url: str, observed: datetime,
++    known_offers: dict[str, tuple[dict, str]],
++) -> list[WebCard]:
+     if product.get("@type") != "Product" or product.get("hasVariant"):
+         return []
+     title = _scalar(product.get("name"))
+     if not title:
+         return []
+-    identity = _identity(product)
++    observations = list(_identity_claims(product))
++    identity, _, _ = collect_web_attributes((key, value) for key, _, value in observations)
+     evidence = {"name": WebEvidence(locator=f"{locator}.name", value=title)}
+-    evidence.update({key: WebEvidence(locator=f"{locator}.{key}", value=value) for key, value in identity.items()})
++    for key, position, value in observations:
++        label = f"{key} {position}" if key in evidence else key
++        evidence[label] = WebEvidence(locator=f"{locator}.{key}{position}", value=value)
+     property_values: dict[str, set[str]] = {}
+     for index, name, value in _property_claims(product):
+         values = property_values.setdefault(name, set())
+@@ -338,15 +450,36 @@ def _product_cards(product: dict, locator: str, url: str, observed: datetime) ->
+         label = f"attribute:{name}" if len(values) == 1 else f"attribute:{name} [{index}]"
+         evidence[label] = WebEvidence(locator=f"{locator}.additionalProperty[{index}]", value=value)
+     attributes = {key: next(iter(values)) for key, values in property_values.items() if len(values) == 1}
+-    variant = stable_fingerprint([identity, title, {key: sorted(values) for key, values in property_values.items()}])
++    facts = [(name, value) for name, values in property_values.items() for value in sorted(values)]
++    facts.extend((key, value) for key, _, value in observations)
++    facts.extend(("article", value) for key, _, value in observations if key == "sku")
++    article = identity.get("sku", "")
++    _, observation_conflicts, ambiguities = collect_web_attributes(facts)
++    product_key = {**identity}
++    if "@id" in product_key:
++        reference = _reference_id(url, product_key.pop("@id"))
++        if reference:
++            product_key["@id"] = reference
++    established = "@id" in product_key or "gtin" in product_key or {"sku", "model"} <= product_key.keys()
++    variant = stable_fingerprint([
++        product_key, title,
++        {} if established else {key: sorted(values) for key, values in property_values.items()},
++    ])
+ 
+     result = []
+-    offers = [
+-        (index, offer) for index, offer in enumerate(_objects(product.get("offers"))[:MAX_PAGES])
+-        if _bound_offer(offer, identity, title, attributes)
+-    ]
+-    for index, offer in offers or [(0, {})]:
+-        base = f"{locator}.offers[{index}]"
++    offers = []
++    for index, entry in enumerate(_objects(product.get("offers"))[:MAX_PAGES]):
++        offer, base = entry, f"{locator}.offers[{index}]"
++        if set(offer) == {"@id"} and isinstance(offer["@id"], str):
++            offer, base = known_offers.get(_reference_id(url, offer["@id"]), (offer, base))
++        if _bound_offer(offer, identity, title, attributes, url):
++            offers.append((offer, base))
++        else:
++            field = "itemOffered" if "itemOffered" in offer else "@id" if set(entry) == {"@id"} else "@type"
++            evidence[f"offer_binding [{index}]"] = WebEvidence(
++                locator=f"{base}.{field}", value="Связь предложения с изделием не подтверждена",
++            )
++    for offer, base in offers or [({}, locator)]:
+         raw_seller = offer.get("seller")
+         seller = _scalar(raw_seller.get("name")) if isinstance(raw_seller, dict) else ""
+         seller_id = _scalar(raw_seller.get("@id"), 2048) if isinstance(raw_seller, dict) else ""
+@@ -357,12 +490,31 @@ def _product_cards(product: dict, locator: str, url: str, observed: datetime) ->
+             item_evidence["seller"] = WebEvidence(locator=f"{base}.seller.name", value=seller)
+         if seller_id:
+             item_evidence["seller_id"] = WebEvidence(locator=f"{base}.seller.@id", value=seller_id)
++        item_offered = offer.get("itemOffered")
++        if isinstance(item_offered, dict):
++            markers = _identity(item_offered)
++            if "sku" in markers and not {"@id", "gtin", "model"}.intersection(markers):
++                item_evidence["offer_item_sku"] = WebEvidence(
++                    locator=f"{base}.itemOffered.sku", value=markers["sku"],
++                )
++        offer_id = _scalar(offer.get("@id"), 2048)
++        offer_url = _scalar(offer.get("url"), 2048)
++        if offer_id:
++            item_evidence["offer_id"] = WebEvidence(locator=f"{base}.@id", value=offer_id)
++        if (not seller or not product_key or product.get("_unresolved") or observation_conflicts
++                or ambiguities or "@id" in offer and not _reference_id(url, offer_id)):
++            if terms.kind == "exact":
++                terms = terms.model_copy(update={"kind": "unconfirmed"})
++            price = None
+         result.append(WebCard(
+-            card_id=stable_fingerprint([url, variant, seller_id, seller]),
++            card_id=stable_fingerprint([
++                url, variant, _reference_id(url, seller_id), seller,
++                _reference_id(url, offer_id), _reference_id(url, offer_url),
++            ]),
+             variant_id=variant,
+             title=title,
+             seller=seller,
+-            article=identity.get("sku", ""),
++            article=article,
+             model=identity.get("model", ""),
+             manufacturer=identity.get("manufacturer", ""),
+             url=url,
+@@ -370,14 +522,14 @@ def _product_cards(product: dict, locator: str, url: str, observed: datetime) ->
+             attributes=attributes,
+             evidence=item_evidence,
+             terms=terms,
+-            price=price if seller and identity else None,
++            price=price,
++            observation_conflicts=tuple(sorted(observation_conflicts)),
++            ambiguous_attributes=tuple(sorted(ambiguities)),
+         ))
+     return result
+ 
+ 
+ def _reconcile(first: WebCard, second: WebCard) -> WebCard:
+-    if first.price == second.price and first.terms == second.terms:
+-        return first
+     left, right = first.terms, second.terms
+     evidence = dict(first.evidence)
+     for key, proof in second.evidence.items():
+@@ -386,9 +538,14 @@ def _reconcile(first: WebCard, second: WebCard) -> WebCard:
+             evidence[key] = proof
+         elif old.value != proof.value:
+             evidence[f"{key} ({proof.locator})"] = proof
++    attributes = {**second.attributes, **first.attributes}
++    update = {"attributes": attributes, "evidence": evidence}
++    if left == right:
++        return first.model_copy(update=update)
+     vats = {left.vat, right.vat} - {"unknown"}
+     vat = "conflict" if len(vats) > 1 else next(iter(vats), "unknown")
+     terms = WebTerms(
++        kind=left.kind if left.kind == right.kind and left.kind in {"minimum", "conditional"} else "unconfirmed",
+         amount=left.amount if left.amount == right.amount else None,
+         currency=left.currency if left.currency == right.currency else None,
+         currency_verified=left.currency == right.currency and left.currency_verified and right.currency_verified,
+@@ -396,7 +553,41 @@ def _reconcile(first: WebCard, second: WebCard) -> WebCard:
+         unit_verified=left.unit == right.unit and left.unit_verified and right.unit_verified,
+         vat=vat,
+     )
+-    return first.model_copy(update={"price": None, "terms": terms, "evidence": evidence})
++    return first.model_copy(update={**update, "price": None, "terms": terms})
++
++
++def _merge_group(group: list[WebCard]) -> list[WebCard]:
++    if len(group) == 1:
++        return group
++    known: dict[str, object] = {}
++    compatible = True
++    for card in group:
++        facts = card.offer().attributes
++        if card.observation_conflicts or card.ambiguous_attributes or any(
++            key in known and compare_web_values(known[key], value, key) != "match"
++            for key, value in facts.items()
++        ):
++            compatible = False
++            break
++        known.update(facts)
++
++    variants: dict[str, WebCard] = {}
++    for card in group:
++        if not compatible:
++            # There is no unique compatible variant for enrichment in this
++            # group. Keep each distinct set of observations with its own offer.
++            observations = sorted({
++                (name.split(" [", 1)[0], item.value)
++                for name, item in card.evidence.items()
++                if name.startswith("attribute:") or name.split(" [", 1)[0] in _IDENTITY_KEYS
++            })
++            card = card.model_copy(update={
++                "variant_id": stable_fingerprint([card.variant_id, observations]),
++                "card_id": stable_fingerprint([card.card_id, observations]),
++            })
++        prior = variants.get(card.card_id)
++        variants[card.card_id] = card if prior is None else _reconcile(prior, card)
++    return list(variants.values())
+ 
+ 
+ def _json_claims(pairs: list[tuple[str, object]]) -> dict[str, object]:
+@@ -412,6 +603,19 @@ def _json_claims(pairs: list[tuple[str, object]]) -> dict[str, object]:
+     return record
+ 
+ 
++def _json_items(payload: object, locator: str, depth: int = 0):
++    if depth >= 32:
++        return
++    if isinstance(payload, list):
++        for index, item in enumerate(payload):
++            yield from _json_items(item, f"{locator}[{index}]", depth + 1)
++    elif isinstance(payload, dict):
++        if "@graph" in payload:
++            yield from _json_items(payload["@graph"], f"{locator}.@graph", depth + 1)
++        else:
++            yield payload, locator
++
++
+ def page_cards(payload: bytes, url: str) -> list[WebCard]:
+     if len(payload) > MAX_BODY or not source_url(url):
+         raise InvalidWebContent("Invalid HTML source")
+@@ -421,7 +625,7 @@ def page_cards(payload: bytes, url: str) -> list[WebCard]:
+     except ParserError:
+         return []
+     observed = datetime.now(timezone.utc)
+-    cards: dict[str, WebCard] = {}
++    groups: dict[str, list[WebCard]] = {}
+     for index, node in enumerate(page.iter()):
+         if any(_excluded_html(parent) for parent in node.iterancestors()):
+             continue
+@@ -430,15 +634,53 @@ def page_cards(payload: bytes, url: str) -> list[WebCard]:
+                 raw = json.loads(node.text or "", parse_float=Decimal, object_pairs_hook=_json_claims)
+             except (ValueError, RecursionError):
+                 continue
+-            products = _objects(raw.get("@graph")) if isinstance(raw, dict) and "@graph" in raw else _objects(raw)
+-            source = f"JSON-LD[{index}]"
++            products = list(_json_items(raw, f"JSON-LD[{index}]"))
+         elif not _excluded_html(node) and "itemscope" in node.attrib and _item_type(node) == "Product":
+-            products = [_microdata(node)]
+-            source = f"HTML[{index}]"
++            products = [(_microdata(node), f"HTML[{index}]")]
+         else:
+             continue
+-        for offset, product in enumerate(products):
+-            for card in _product_cards(product, f"{source}[{offset}]", url, observed):
+-                earlier = cards.get(card.card_id)
+-                cards[card.card_id] = card if earlier is None else _reconcile(earlier, card)
+-    return list(cards.values())[:MAX_PAGES]
++        known_offers = {}
++        duplicate_ids = set()
++        for item, locator in products:
++            if item.get("@type") in ("Offer", "AggregateOffer") and isinstance(item.get("@id"), str):
++                key = _reference_id(url, item["@id"])
++                if not key:
++                    continue
++                if key in known_offers and known_offers[key][0] != item:
++                    duplicate_ids.add(key)
++                known_offers.setdefault(key, (item, locator))
++        for key in duplicate_ids:
++            known_offers.pop(key)
++        for product, locator in products:
++            for card in _product_cards(product, locator, url, observed, known_offers):
++                groups.setdefault(card.card_id, []).append(card)
++    merged = [card for group in groups.values() for card in _merge_group(group)]
++    offer_products: dict[str, set[str]] = {}
++    sku_products: dict[str, set[str]] = {}
++    for card in merged:
++        reference = card.evidence.get("offer_id")
++        if reference:
++            offer_products.setdefault(_reference_id(url, reference.value), set()).add(card.variant_id)
++        if card.article:
++            sku_products.setdefault(card.article, set()).add(card.variant_id)
++    cards = []
++    for card in merged[:MAX_PAGES]:
++        reference = card.evidence.get("offer_id")
++        sku_reference = card.evidence.get("offer_item_sku")
++        if sku_reference and len(sku_products.get(sku_reference.value, ())) > 1:
++            ambiguous = sku_reference
++        elif reference and len(offer_products[_reference_id(url, reference.value)]) > 1:
++            ambiguous = reference
++        else:
++            ambiguous = None
++        if ambiguous:
++            kind = "unconfirmed" if card.terms.kind == "exact" else card.terms.kind
++            card = card.model_copy(update={
++                "price": None,
++                "terms": card.terms.model_copy(update={"kind": kind}),
++                "evidence": {**card.evidence, "offer_binding": WebEvidence(
++                    locator=ambiguous.locator, value="Предложение может относиться к нескольким изделиям",
++                )},
++            })
++        cards.append(card)
++    return cards
+diff --git a/averon_import/services/sourcing/web_requirements.py b/averon_import/services/sourcing/web_requirements.py
+index ab52382ef38e4a0e0e0650b8709223d5f47854ff..87abe361e007201d007148ab1f30d93593d3e4c7 100644
+--- a/averon_import/services/sourcing/web_requirements.py
++++ b/averon_import/services/sourcing/web_requirements.py
+@@ -1,17 +1,37 @@
+-"""Deterministic technical input for the web matcher."""
++"""Conservative technical proof for web observations and saved requirements."""
+ from __future__ import annotations
+ 
+ import re
++import unicodedata
+ from collections.abc import Iterable
+-from typing import Any
++from decimal import Decimal, DecimalException
++from typing import Any, Literal
+ 
+-from averon_import.services.sourcing.models import ProductIntent
++from averon_import.services.sourcing.models import Offer, ProductIntent
+ from averon_import.services.sourcing.product_understanding import (
+     build_fallback_intent,
+     extract_generic_attributes,
+     normalize_attribute_key,
+ )
+-from averon_import.services.sourcing.validation import _same_value
++from averon_import.services.sourcing.validation import (
++    _UNIT_ALIASES, _dimensions, _quantity, DeterministicValidator, ValidationResult,
++)
++
++
++_NUMBER = r"[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:[eE][+-]?\d+)?"
++_UNIT = r"(?:[^\W\d_]|[%°])[\w°%/.²³·]*"
++_MEASURE = re.compile(
++    rf"(?P<op><=|>=|[<>])?\s*(?P<first>{_NUMBER})"
++    rf"(?:\s*(?P<join>±|…|–|-|\.\.)\s*(?P<second>{_NUMBER}))?"
++    rf"\s*(?P<unit>{_UNIT})?\Z"
++)
++_UNSAFE_INFERENCE = re.compile(
++    r"[<>≤≥±…∓]|(?<![\w])[+\-−]\s*\d|(?<![\w])\d+(?:[.,]\d+)?\s*(?:[-–—]|\.\.|/|\+/-)\s*\d|"
++    r"\b(?:до|от|около|не менее|не более)\s+[+-]?\d", re.IGNORECASE,
++)
++_SIGN_NORMALIZATION = str.maketrans({"−": "-", "‐": "-", "‑": "-", "≤": "<=", "≥": ">="})
++_IDENTIFIER_KEYS = frozenset({"@id", "article", "sku", "model", "mpn", "variant", "gtin", "name", "brand", "manufacturer"})
++Comparison = Literal["match", "different", "ambiguous"]
+ 
+ 
+ def web_attribute_key(key: str) -> str:
+@@ -21,9 +41,77 @@ def web_attribute_key(key: str) -> str:
+     return normalize_attribute_key(label) or label
+ 
+ 
+-def _collect(entries: Iterable[tuple[str, Any]]) -> tuple[dict[str, Any], set[str]]:
++def _text(value: object) -> str:
++    return " ".join(unicodedata.normalize("NFC", str(value)).translate(_SIGN_NORMALIZATION).split())
++
++
++def _measurement(value: object, key: str):
++    if isinstance(value, dict):
++        if "value" not in value or "unit" not in value:
++            return None
++        value = f"{value['value']} {value['unit']}"
++    if not isinstance(value, (str, int, float, Decimal)) or isinstance(value, bool):
++        return None
++    text = _text(value).replace("+/-", "±")
++    parsed = _MEASURE.fullmatch(text)
++    if not parsed:
++        if key in {"diameter", "pressure"} and re.fullmatch(rf"(?:dn|ду|ø|⌀|pn|ру)\s*{_NUMBER}\s*(?:mm|мм)?", text, re.I):
++            measured = _quantity(text, key)
++            if measured is not None:
++                return "", measured[0], (measured[1],)
++        return None
++    operator, first, join, second, unit = parsed.group("op", "first", "join", "second", "unit")
++    if operator and join:
++        return None
++    parts = (first, second) if second is not None else (first,)
++    if key in _UNIT_ALIASES:
++        measured = [_quantity(f"{part} {unit or ''}".strip(), key) for part in parts]
++        if any(item is None for item in measured):
++            return None
++        dimension = measured[0][0]
++        numbers = tuple(item[1] for item in measured)
++    else:
++        dimension = unit or ""
++        numbers = tuple(Decimal(part.replace(",", ".")) for part in parts)
++    if join and join != "±" and numbers[0] > numbers[1]:
++        return None
++    return operator or ("±" if join == "±" else "range" if join else ""), dimension, numbers
++
++
++def compare_web_values(left: object, right: object, key: str) -> Comparison:
++    # Preserve case and punctuation in identifiers and arbitrary observations.
++    if left == right or isinstance(left, str) and isinstance(right, str) and _text(left) == _text(right):
++        return "match"
++    if key in _IDENTIFIER_KEYS:
++        return "different"
++    if key == "dimensions":
++        a, b = _dimensions(left), _dimensions(right)
++        if a is None or b is None:
++            return "ambiguous"
++        return "match" if a == b else "different"
++    try:
++        a, b = _measurement(left, key), _measurement(right, key)
++    except DecimalException:
++        return "ambiguous"
++    if a is not None and b is not None:
++        if a == b:
++            return "match"
++        if a[1] != b[1] or a[0] != b[0]:
++            return "ambiguous"
++        if not a[0] or a[0] == "range" and (a[2][-1] < b[2][0] or b[2][-1] < a[2][0]):
++            return "different"
++        return "ambiguous"
++    if a is not None or b is not None or key in _UNIT_ALIASES or isinstance(left, dict) or isinstance(right, dict):
++        return "ambiguous"
++    return "different"
++
++
++def collect_web_attributes(
++    entries: Iterable[tuple[str, Any]],
++) -> tuple[dict[str, Any], set[str], set[str]]:
+     values: dict[str, Any] = {}
+     conflicts: set[str] = set()
++    ambiguities: set[str] = set()
+     for name, value in entries:
+         key = web_attribute_key(name)
+         if isinstance(value, bool):
+@@ -32,39 +120,96 @@ def _collect(entries: Iterable[tuple[str, Any]]) -> tuple[dict[str, Any], set[st
+             isinstance(value, str) and value.strip().casefold() in {"", "-", "—", "не указано", "unknown"}
+         ):
+             continue
+-        if key in values and values[key] != value and not _same_value(values[key], value, key):
+-            conflicts.add(key)
++        if key in values:
++            comparison = compare_web_values(values[key], value, key)
++            if comparison == "different":
++                conflicts.add(key)
++            elif comparison == "ambiguous":
++                ambiguities.add(key)
+         values.setdefault(key, value)
+-    return {key: value for key, value in values.items() if key not in conflicts}, conflicts
+-
+-
+-def web_offer_attributes(attributes: dict[str, str]) -> dict[str, Any]:
+-    values, _ = _collect(attributes.items())
+-    return values
++    excluded = conflicts | ambiguities
++    return {key: value for key, value in values.items() if key not in excluded}, conflicts, ambiguities - conflicts
+ 
+ 
+ def build_web_intent(row: dict[str, Any]) -> tuple[ProductIntent, tuple[str, ...]]:
+     intent = build_fallback_intent(row)
+     entries = []
++    uncertain = set()
+     for field in ("name", "source_text", "note", "type_mark", "model"):
+         text = row.get(field)
+         if not isinstance(text, str):
+             continue
+-        if field in {"source_text", "note"}:
+-            for clause in re.split(r"[\n;]", text):
+-                label, sep, value = clause.partition(":")
+-                if sep and re.fullmatch(r"[^\W\d_][\w /().-]{0,80}", label.strip()):
+-                    entries.append((label.strip(), value.strip()))
+-                entries.extend(extract_generic_attributes(clause).items())
+-        else:
+-            entries.extend(extract_generic_attributes(text).items())
++        for clause in re.split(r"[\n;]", text):
++            label, sep, value = clause.partition(":")
++            if field in {"source_text", "note"} and sep and re.fullmatch(r"[^\W\d_][\w /().-]{0,80}", label.strip()):
++                key = web_attribute_key(label)
++                entries.append((key, value.strip()))
++            else:
++                key = ""
++            inferred = extract_generic_attributes(clause)
++            if _UNSAFE_INFERENCE.search(clause):
++                # Full structured values take precedence. A heuristic scalar
++                # must not silently replace a free-text range or inequality.
++                uncertain.update(inferred.keys() - {key})
++            else:
++                entries.extend(inferred.items())
+ 
+     for field in ("attributes", "characteristics", "required_attributes"):
+         mapping = row.get(field)
+         if isinstance(mapping, dict):
+             entries.extend(mapping.items())
+-    attributes, conflicts = _collect(entries)
++    entries.extend((key, row.get(field)) for key, field in (
++        ("model", "type_mark"), ("model", "model"), ("article", "code"), ("article", "article"),
++    ))
++    attributes, conflicts, ambiguities = collect_web_attributes(entries)
++    uncertain.update(ambiguities)
+     return intent.model_copy(update={
+         "attributes": attributes,
+         "required_attributes": attributes,
++        "model": "" if "model" in conflicts else intent.model,
++        "article": "" if "article" in conflicts else intent.article,
++        "evidence": {**intent.evidence, "ambiguous_web_requirements": sorted(uncertain)},
+     }), tuple(sorted(conflicts))
++
++
++class WebTechnicalValidator(DeterministicValidator):
++    def __init__(self, conflicting=(), ambiguous=()):
++        self.conflicting = set(conflicting)
++        self.ambiguous = tuple(ambiguous)
++
++    def validate(self, intent: ProductIntent, offer: Offer) -> ValidationResult:
++        matched, conflicts, missing = [], [], []
++        ambiguous = list(self.ambiguous) + list(intent.evidence.get("ambiguous_web_requirements", ()))
++        required = {**intent.required_attributes}
++        if intent.article:
++            required["article"] = intent.article
++        if intent.model:
++            required["model"] = intent.model
++        facts = offer.attributes
++        for key, expected in required.items():
++            if key in self.conflicting or key in ambiguous:
++                continue
++            actual = facts.get(key)
++            if actual is None:
++                missing.append(key)
++                continue
++            comparison = compare_web_values(expected, actual, key)
++            {"match": matched, "different": conflicts, "ambiguous": ambiguous}[comparison].append(key)
++
++        preferred = []
++        if intent.manufacturer:
++            if not offer.manufacturer:
++                missing.append("manufacturer")
++            elif compare_web_values(intent.manufacturer, offer.manufacturer, "manufacturer") == "match":
++                matched.append("manufacturer")
++            else:
++                preferred.append("manufacturer")
++        supporting = ()
++        if not required and intent.normalized_name and _text(intent.normalized_name) == _text(offer.title):
++            supporting = ("normalized_name",)
++        return ValidationResult(
++            matched=tuple(matched), conflicts=tuple(conflicts), missing=tuple(missing),
++            supporting_matches=supporting, preferred_differences=tuple(preferred),
++            ambiguous=tuple(dict.fromkeys(ambiguous)),
++            model_evidence_source="explicit_model" if facts.get("model") else "",
++        )
+diff --git a/averon_import/static/app.js b/averon_import/static/app.js
+index fc95b6dab6fd16b66eec8cb1b35d061e39722e42..60fe9c25e8d3f9a7f2c02b0590b0c3ef04e4209f 100644
+--- a/averon_import/static/app.js
++++ b/averon_import/static/app.js
+@@ -6369,10 +6369,11 @@ function renderInternetRun(payload, choose) {
+   const cards = run.cards.map((card, index) => {
+     const url = safeOfferUrl(card.url);
+     const selected = run.selection?.card_version === card.card_version && run.selection?.card_id === card.card_id;
++    const terms = card.terms || {};
+     const price = card.card_version && card.price
+       ? `${escapeHtml(card.price.amount)} ${escapeHtml(card.price.currency)} <small>/ ${escapeHtml(card.price.unit)}</small>`
+-      : "Цена не подтверждена";
+-    const terms = card.terms || {};
++      : terms.kind === "minimum" ? "Минимальная цена"
++        : terms.kind === "conditional" ? "Цена с условиями" : "Цена не подтверждена";
+     const vatLabels = {
+       included: "НДС включён", excluded: "Цена без НДС",
+       conflict: "Противоречивые сведения о НДС", unknown: "НДС не указан",
+@@ -6386,6 +6387,9 @@ function renderInternetRun(payload, choose) {
+     }
+     const match = card.match_details;
+     const matchNotes = [match?.explanation];
++    if (match?.observation_conflicts?.length) {
++      matchNotes.push("Противоречивые сведения источника: " + match.observation_conflicts.join(", "));
++    }
+     if (match?.source_conflicts?.length) {
+       matchNotes.push(`Противоречие в исходных требованиях: ${match.source_conflicts.join(", ")}`);
+     }
+diff --git a/tests/test_internet_search_invariants.py b/tests/test_internet_search_invariants.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..1f0add0431d08af10de640a77a55a2249fb83793
+--- /dev/null
++++ b/tests/test_internet_search_invariants.py
+@@ -0,0 +1,272 @@
++from __future__ import annotations
++
++import pytest
++
++from averon_import.services.sourcing.web_content import page_cards
++from test_internet_search_lite import COMPENSATOR, scenario
++from test_internet_search_review import json_page, offer, product, run_with
++
++
++def property_value(name, value):
++    return {"name": name, "value": value}
++
++
++def microdata(*, relation="", price_text="50", modifiers=""):
++    return f"""
++    <section itemscope itemtype="https://schema.org/Product" itemid="#unit">
++      <meta itemprop="name" content="Испытательный модуль">
++      <meta itemprop="sku" content="Z-17"><meta itemprop="model" content="M1">
++      <section itemscope itemprop="offers" itemtype="https://schema.org/Offer" itemid="#offer">
++        <span itemscope itemprop="seller" itemtype="https://schema.org/Organization" itemid="#seller">
++          <meta itemprop="name" content="Поставщик"></span>
++        {relation}<span itemprop="price" content="50">{price_text}</span>
++        <meta itemprop="priceCurrency" content="RUB"><meta itemprop="unitText" content="шт.">
++        {modifiers}
++      </section>
++    </section>
++    """.encode()
++
++
++def test_web_polarity_is_not_removed(scenario):
++    scenario.row["required_attributes"] = {"Контакт": "N+"}
++    scenario.save_result()
++    _, card = run_with(scenario, product(additionalProperty=[property_value("Контакт", "N-")]))
++    assert card["match"] == "REJECT"
++
++
++def test_web_conflicting_models_remain_observations(scenario):
++    scenario.row["type_mark"] = "XR-1"
++    scenario.save_result()
++    _, card = run_with(scenario, product(
++        model="XR-1", additionalProperty=[property_value("model", "XR-2")],
++    ))
++    assert card["match"] == "REVIEW"
++    assert {"XR-1", "XR-2"} <= {proof["value"] for proof in card["evidence"].values()}
++
++
++def test_microdata_nested_item_offered_contradicts_product():
++    payload = microdata(relation="""
++      <span itemprop="itemOffered" itemscope itemtype="https://schema.org/Product">
++        <meta itemprop="sku" content="Z-17"><meta itemprop="model" content="M2">
++      </span>""")
++    card, = [card for card in page_cards(payload, COMPENSATOR) if card.model == "M1"]
++    assert card.price is None
++    assert card.evidence["offer_binding [0]"].locator.endswith(".itemOffered")
++
++
++def test_visible_minimum_cannot_become_exact_price():
++    card, = page_cards(microdata(price_text="от 50"), COMPENSATOR)
++    assert card.price is None
++
++
++def test_compatible_observation_enriches_one_identified_offer():
++    identified = product(**{"@id": "#product"}, offers=offer(**{"@id": "#offer"}))
++    richer = {**identified, "additionalProperty": [property_value("Изоляция", "Керамика")]}
++    card, = page_cards(json_page(identified, richer), COMPENSATOR)
++    assert card.attributes["Изоляция"] == "Керамика" and card.price is not None
++
++
++@pytest.mark.parametrize(("key", "required", "observed", "expected"), [
++    ("Контакт", "N−", "N-", "MATCH"),
++    ("Контакт", "N+", "N-", "REJECT"),
++    ("mpn", "007", "7", "REJECT"),
++    ("Режим", "A/B", "AB", "REJECT"),
++    ("Коэффициент", "1,23", "12,3", "REJECT"),
++    ("Напряжение", "−1,25 В", "-1.25 V", "MATCH"),
++    ("Напряжение", "−1,25 В", "1.25 V", "REJECT"),
++    ("power", "1.5 кВт", "1500 W", "MATCH"),
++    ("Длина", "10–20 mm", "10..20 mm", "MATCH"),
++    ("Длина", "10–20 mm", "30–40 mm", "REJECT"),
++    ("Длина", "10–20 mm", "15–25 mm", "REVIEW"),
++    ("Длина", "10 ± 0,1 mm", "10 +/- 0.1 mm", "MATCH"),
++    ("Длина", "≥ 10 mm", ">=10 mm", "MATCH"),
++    ("Длина", "≥ 10 mm", ">10 mm", "REVIEW"),
++    ("Длина", "10 mm", "10 cm", "REVIEW"),
++    ("Контакт", "N+", "не указано", "REVIEW"),
++])
++def test_web_technical_comparison_classes(scenario, key, required, observed, expected):
++    scenario.row["required_attributes"] = {key: required}
++    scenario.save_result()
++    _, card = run_with(scenario, product(additionalProperty=[property_value(key, observed)]))
++    assert card["match"] == expected
++    assert {proof["value"] for proof in card["evidence"].values()} >= {observed}
++    if expected == "REVIEW" and observed != "не указано":
++        assert card["match_details"]["ambiguous_attributes"]
++        assert not card["match_details"]["conflicting_attributes"]
++
++
++def test_free_text_inequality_is_not_inferred_as_exact_scalar(scenario):
++    scenario.row["note"] = "Требование ≥ 220 В"
++    scenario.save_result()
++    _, card = run_with(scenario, product(additionalProperty=[property_value("Напряжение", "220 В")]))
++    assert card["match"] == "REVIEW"
++    assert card["match_details"]["ambiguous_attributes"] == ["voltage"]
++
++
++@pytest.mark.parametrize(("reference", "expected"), [
++    ('<span itemprop="itemOffered" itemscope itemtype="https://schema.org/Product">'
++     '<meta itemprop="model" content="M1"></span>', True),
++    ('<link itemprop="itemOffered" href="#unit">', True),
++    ('<link itemprop="itemOffered" href="https://supplier.example/compensator#unit">', True),
++    ('<link itemprop="itemOffered" href="#other">', False),
++    ('<link itemprop="itemOffered" href="http://[">', False),
++    ('<span itemprop="description"><link itemprop="itemOffered" href="#unit"></span>', True),
++    ('<span itemprop="description"><link itemprop="itemOffered" href="#other"></span>', False),
++    ('<span hidden><link itemprop="itemOffered" href="#other"></span>', False),
++    ('<span itemprop="itemOffered" itemscope itemtype="https://schema.org/Product" itemref="unread">'
++     '<meta itemprop="model" content="M1"></span>', False),
++    ('<span itemprop="itemOffered" itemscope itemtype="https://schema.org/Product"></span>', False),
++    ('<span itemprop="itemOffered" hidden><meta itemprop="model" content="M2"></span>', False),
++])
++def test_microdata_price_requires_proven_relation(reference, expected):
++    card, = [card for card in page_cards(microdata(relation=reference), COMPENSATOR) if card.model == "M1"]
++    assert (card.price is not None) == expected
++    if expected:
++        assert card.terms.kind == "exact" and card.price.amount == 50
++
++
++@pytest.mark.parametrize(("reference", "expected"), [
++    ("#unit", True),
++    ("#other", False),
++    ({"sku": "FQ-17", "model": "M2"}, False),
++    ({"sku": "FQ-17"}, True),
++])
++def test_jsonld_local_offer_reference_preserves_product_binding(reference, expected):
++    item = product(**{"@id": "#unit"}, offers={"@id": "#offer"})
++    quote = offer(**{"@id": "#offer"}, itemOffered=reference)
++    card, = page_cards(json_page({"@graph": [item, quote]}), COMPENSATOR)
++    assert (card.price is not None) == expected
++    if expected:
++        assert "offers" not in card.evidence["price"].locator
++
++
++@pytest.mark.parametrize(("label", "kind", "confirmed"), [
++    ("50", "exact", True),
++    ("50,00", "exact", True),
++    ("50 ₽", "exact", True),
++    ("От 50 ₽", "minimum", False),
++    ("from 50", "minimum", False),
++    ("50 при покупке упаковки", "conditional", False),
++    ("51", "unconfirmed", False),
++    ("цена уточняется", "unconfirmed", False),
++])
++def test_microdata_preserves_visible_price_qualifiers(label, kind, confirmed):
++    card, = page_cards(microdata(price_text=label), COMPENSATOR)
++    assert card.terms.kind == kind
++    assert (card.price is not None) == confirmed
++    if label != "50":
++        assert label in {fact.value for fact in card.evidence.values()}
++
++
++@pytest.mark.parametrize(("quote", "kind"), [
++    (offer(price="от 100"), "minimum"),
++    (offer(priceSpecification={"minPrice": "100"}), "minimum"),
++    (offer(priceSpecification={"eligibleQuantity": 10}), "conditional"),
++    ({**offer(lowPrice="100"), "@type": "AggregateOffer"}, "minimum"),
++])
++def test_jsonld_price_qualifiers_restrict_confirmation(quote, kind):
++    card, = page_cards(json_page(product(offers=quote)), COMPENSATOR)
++    assert card.terms.kind == kind and card.price is None
++
++
++def test_ambiguous_enrichment_does_not_transfer_an_offer_between_variants():
++    item = product(**{"@id": "#product"})
++    entries = [
++        {**item, "offers": offer(price="10"), "additionalProperty": [property_value("Контакт", "N+")]},
++        {**item, "offers": offer(price="15")},
++        {**item, "offers": offer(price="20"), "additionalProperty": [property_value("Контакт", "N-")]},
++    ]
++    cards = page_cards(json_page(*entries), COMPENSATOR)
++    assert len({card.variant_id for card in cards}) == 3
++    assert {card.attributes.get("Контакт"): card.price.amount for card in cards} == {"N+": 10, None: 15, "N-": 20}
++
++
++def test_different_offer_identifiers_are_kept_separate():
++    item = product(**{"@id": "#product"}, offers=[offer(**{"@id": "#first"}), offer(**{"@id": "#second"})])
++    first, second = page_cards(json_page(item), COMPENSATOR)
++    assert first.variant_id == second.variant_id and first.card_id != second.card_id
++
++
++def test_enrichment_preserves_saved_choice_and_changes_content_version(scenario):
++    item = product(**{"@id": "#product"}, offers=offer(**{"@id": "#offer"}))
++    earlier, old_card = run_with(scenario, item)
++    saved = scenario.selection(earlier, old_card).json()["run"]["selection"]
++    later, new_card = run_with(scenario, item, {**item, "additionalProperty": [property_value("Изоляция", "Керамика")]})
++    assert new_card["card_id"] == old_card["card_id"]
++    assert new_card["card_version"] != old_card["card_version"]
++    assert scenario.selection(later, old_card).status_code == 409
++    assert scenario.request("GET", earlier).json()["run"]["selection"] == saved
++    scenario.restart()
++    assert scenario.request("GET", earlier).json()["run"]["selection"] == saved
++
++
++def test_conflicting_commercial_observations_cannot_be_restored_by_third_duplicate():
++    cards = page_cards(json_page(*[
++        product(**{"@id": "#product"}, offers=offer(
++            **{"@id": "#offer"}, price=value, priceCurrency=currency, unitText=unit,
++        ))
++        for value, currency, unit in [("50", "RUB", "шт."), ("60", "USD", "кг"), ("70", "EUR", "м")]
++    ]), COMPENSATOR)
++    card, = cards
++    assert card.price is None and card.terms.kind == "unconfirmed"
++
++
++def test_visible_currency_cannot_confirm_conflicting_structured_currency():
++    payload = microdata(price_text="50 ₽").replace(b'content="RUB"', b'content="USD"')
++    card, = page_cards(payload, COMPENSATOR)
++    assert card.price is None and not card.terms.currency_verified
++
++
++def test_same_offer_id_cannot_be_attributed_to_two_products():
++    quote = offer(**{"@id": "#shared"})
++    cards = page_cards(json_page(
++        product(model="M1", offers=quote),
++        product(model="M2", offers=quote),
++    ), COMPENSATOR)
++    assert len(cards) == 2 and all(card.price is None for card in cards)
++
++
++def test_item_offered_sku_alone_does_not_identify_variant_when_page_shares_sku():
++    ambiguous = offer(itemOffered={"sku": "FQ-17"})
++    cards = page_cards(json_page(product(offers=ambiguous), product(model="M2", offers=offer())), COMPENSATOR)
++    first, second = cards
++    assert first.model == "M1" and first.price is None
++    assert first.evidence["offer_binding"].locator.endswith(".itemOffered.sku")
++    assert second.model == "M2" and second.price is not None
++
++
++def test_shared_offer_identity_is_ambiguous_after_splitting_variants():
++    quote = offer(**{"@id": "#shared"})
++    item = product(**{"@id": "#product"}, offers=quote)
++    cards = page_cards(json_page(
++        {**item, "additionalProperty": [property_value("Контакт", "N+")]},
++        {**item, "additionalProperty": [property_value("Контакт", "N-")]},
++    ), COMPENSATOR)
++    assert len(cards) == 2 and all(card.price is None for card in cards)
++
++
++@pytest.mark.parametrize("as_jsonld", [False, True])
++def test_repeated_direct_model_fields_preserve_conflict(as_jsonld):
++    if as_jsonld:
++        payload = json_page(product(model=["M1", "M2"], offers=offer()))
++    else:
++        payload = microdata().replace(b'<meta itemprop="model" content="M1">',
++                                      b'<meta itemprop="model" content="M1"><meta itemprop="model" content="M2">')
++    card, = page_cards(payload, COMPENSATOR)
++    assert card.price is None and "model" in card.observation_conflicts
++    assert {proof.value for proof in card.evidence.values() if ".model" in proof.locator} == {"M1", "M2"}
++
++
++def test_amount_with_visible_currency_still_needs_structured_currency():
++    payload = microdata(price_text="50 ₽").replace(b'itemprop="priceCurrency"', b'itemprop="unknown"')
++    card, = page_cards(payload, COMPENSATOR)
++    assert card.price is None and not card.terms.currency_verified
++
++
++def test_visible_price_with_unrelated_nested_item_cannot_confirm_amount():
++    card, = [card for card in page_cards(microdata(price_text="""
++        50<span itemscope itemtype="https://schema.org/Product">
++          <meta itemprop="name" content="Другой товар">от 100
++        </span>
++    """), COMPENSATOR) if card.model == "M1"]
++    assert card.price is None and card.terms.kind == "unconfirmed"

@@ -1,0 +1,123 @@
+{
+  "search:v2:demo_store_http:legacy-fixture:581b54ab6f5b983da9b126416f719cbdb330c6583830dbb635b8d4750419a311:20": {
+    "intent": {
+      "source_row_id": "runtime-row",
+      "source_text": "Valve K-100",
+      "product_class": "",
+      "normalized_name": "Valve K-100",
+      "manufacturer": "",
+      "brand": "",
+      "model": "K-100",
+      "article": "",
+      "attributes": {},
+      "required_attributes": {},
+      "preferred_attributes": {},
+      "quantity": "",
+      "unit": "",
+      "search_queries": [
+        "Valve K-100"
+      ],
+      "evidence": {},
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": {
+      "offer_id": "demo_store_http-legacy",
+      "provider": "demo_store_http",
+      "source_item_id": "demo_store_http-legacy",
+      "title": "Valve K-100",
+      "article": "K-100",
+      "manufacturer": "Acme",
+      "brand": "",
+      "price": "10",
+      "currency": "RUB",
+      "price_unit": "шт.",
+      "availability": null,
+      "availability_text": "",
+      "url": "",
+      "attributes": {},
+      "retrieved_at": "2026-11-12T09:27:43.393177Z",
+      "data_provenance": {},
+      "history_retrieval_classification": null
+    },
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "demo_store_http-legacy",
+        "provider": "demo_store_http",
+        "source_item_id": "demo_store_http-legacy",
+        "title": "Valve K-100",
+        "article": "K-100",
+        "manufacturer": "Acme",
+        "brand": "",
+        "price": "10",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": null,
+        "availability_text": "",
+        "url": "",
+        "attributes": {},
+        "retrieved_at": "2026-11-12T09:27:43.393177Z",
+        "data_provenance": {},
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "demo_store_http-legacy",
+          "provider": "demo_store_http",
+          "source_item_id": "demo_store_http-legacy",
+          "title": "Valve K-100",
+          "article": "K-100",
+          "manufacturer": "Acme",
+          "brand": "",
+          "price": "10",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": null,
+          "availability_text": "",
+          "url": "",
+          "attributes": {},
+          "retrieved_at": "2026-11-12T09:27:43.393177Z",
+          "data_provenance": {},
+          "history_retrieval_classification": null
+        },
+        "decision": "LIKELY_MATCH",
+        "rank": 1,
+        "matched_attributes": [],
+        "supporting_attributes": [
+          "model"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Поддерживается по title: model",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "model"
+          ],
+          "model_evidence_source": "title",
+          "preferred_differences": []
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 4.2e-05,
+      "matching_s": 0.000123,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false,
+    "provider_outcomes": [],
+    "commercial_evidence": [],
+    "commercial_selection_state": null,
+    "commercial_selection_reasons": []
+  }
+}

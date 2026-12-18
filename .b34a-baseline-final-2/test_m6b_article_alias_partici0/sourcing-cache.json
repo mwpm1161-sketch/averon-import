@@ -1,0 +1,298 @@
+{
+  "__intents__": {
+    "intent:v2:c9a4aeb0647783e4e9ec4a691dd1851cf5ee2f03c61903bdc26e26d75cc3d95d": {
+      "intent": {
+        "source_row_id": "same-row",
+        "source_text": "Клапан",
+        "product_class": "арматура",
+        "normalized_name": "Клапан",
+        "manufacturer": "",
+        "brand": "",
+        "model": "",
+        "article": "A-1",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {},
+        "quantity": "1",
+        "unit": "шт.",
+        "search_queries": [
+          "Клапан",
+          "A-1"
+        ],
+        "evidence": {
+          "fallback_source": {
+            "source_fields": {
+              "name": "Клапан",
+              "unit": "шт.",
+              "quantity": "1"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "source_owned_fields": {
+            "source_row_id": "same-row",
+            "source_text": "Клапан",
+            "quantity": "1",
+            "unit": "шт."
+          },
+          "attribute_origins": {},
+          "mode": "ai_safety_merge"
+        },
+        "uncertainties": []
+      },
+      "warnings": [],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "same-row",
+          "source_text": "Клапан",
+          "product_class": "арматура",
+          "normalized_name": "Клапан",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "A-1",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "1",
+          "unit": "шт.",
+          "search_queries": [
+            "Клапан",
+            "Клапан",
+            "A-1"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан",
+              "unit": "шт.",
+              "quantity": "1"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": {
+          "source_row_id": "same-row",
+          "source_text": "Клапан",
+          "product_class": "",
+          "normalized_name": "Клапан",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "AI-PROPOSED-ARTICLE",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "1",
+          "unit": "шт.",
+          "search_queries": [],
+          "evidence": {},
+          "uncertainties": []
+        },
+        "resolved_intent": {
+          "source_row_id": "same-row",
+          "source_text": "Клапан",
+          "product_class": "арматура",
+          "normalized_name": "Клапан",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "A-1",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "1",
+          "unit": "шт.",
+          "search_queries": [
+            "Клапан",
+            "A-1"
+          ],
+          "evidence": {
+            "fallback_source": {
+              "source_fields": {
+                "name": "Клапан",
+                "unit": "шт.",
+                "quantity": "1"
+              },
+              "mode": "deterministic_fallback"
+            },
+            "source_owned_fields": {
+              "source_row_id": "same-row",
+              "source_text": "Клапан",
+              "quantity": "1",
+              "unit": "шт."
+            },
+            "attribute_origins": {},
+            "mode": "ai_safety_merge"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [
+          {
+            "field": "article",
+            "source_value": "A-1",
+            "proposed_value": "AI-PROPOSED-ARTICLE",
+            "resolution": "SOURCE_LOCKED",
+            "reason": "explicit_source_value_is_authoritative",
+            "grounded": false
+          }
+        ],
+        "warnings": [],
+        "notices": [],
+        "mode": "qwen",
+        "provenance": {
+          "provider": "yandex",
+          "model": "gpt://folder/qwen/test",
+          "parser_revision": "5",
+          "latency_ms": 0.22
+        }
+      }
+    },
+    "intent:v2:b7f857b1592c6111db01f27f7e8356b3c0b85bc72ffbcd2bbdfb7861ccc83d46": {
+      "intent": {
+        "source_row_id": "same-row",
+        "source_text": "Клапан",
+        "product_class": "арматура",
+        "normalized_name": "Клапан",
+        "manufacturer": "",
+        "brand": "",
+        "model": "",
+        "article": "B-2",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {},
+        "quantity": "1",
+        "unit": "шт.",
+        "search_queries": [
+          "Клапан",
+          "B-2"
+        ],
+        "evidence": {
+          "fallback_source": {
+            "source_fields": {
+              "name": "Клапан",
+              "unit": "шт.",
+              "quantity": "1"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "source_owned_fields": {
+            "source_row_id": "same-row",
+            "source_text": "Клапан",
+            "quantity": "1",
+            "unit": "шт."
+          },
+          "attribute_origins": {},
+          "mode": "ai_safety_merge"
+        },
+        "uncertainties": []
+      },
+      "warnings": [],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "same-row",
+          "source_text": "Клапан",
+          "product_class": "арматура",
+          "normalized_name": "Клапан",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "B-2",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "1",
+          "unit": "шт.",
+          "search_queries": [
+            "Клапан",
+            "Клапан",
+            "B-2"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан",
+              "unit": "шт.",
+              "quantity": "1"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": {
+          "source_row_id": "same-row",
+          "source_text": "Клапан",
+          "product_class": "",
+          "normalized_name": "Клапан",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "AI-PROPOSED-ARTICLE",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "1",
+          "unit": "шт.",
+          "search_queries": [],
+          "evidence": {},
+          "uncertainties": []
+        },
+        "resolved_intent": {
+          "source_row_id": "same-row",
+          "source_text": "Клапан",
+          "product_class": "арматура",
+          "normalized_name": "Клапан",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "B-2",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "1",
+          "unit": "шт.",
+          "search_queries": [
+            "Клапан",
+            "B-2"
+          ],
+          "evidence": {
+            "fallback_source": {
+              "source_fields": {
+                "name": "Клапан",
+                "unit": "шт.",
+                "quantity": "1"
+              },
+              "mode": "deterministic_fallback"
+            },
+            "source_owned_fields": {
+              "source_row_id": "same-row",
+              "source_text": "Клапан",
+              "quantity": "1",
+              "unit": "шт."
+            },
+            "attribute_origins": {},
+            "mode": "ai_safety_merge"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [
+          {
+            "field": "article",
+            "source_value": "B-2",
+            "proposed_value": "AI-PROPOSED-ARTICLE",
+            "resolution": "SOURCE_LOCKED",
+            "reason": "explicit_source_value_is_authoritative",
+            "grounded": false
+          }
+        ],
+        "warnings": [],
+        "notices": [],
+        "mode": "qwen",
+        "provenance": {
+          "provider": "yandex",
+          "model": "gpt://folder/qwen/test",
+          "parser_revision": "5",
+          "latency_ms": 0.206
+        }
+      }
+    }
+  }
+}

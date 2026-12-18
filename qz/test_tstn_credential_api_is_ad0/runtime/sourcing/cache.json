@@ -1,0 +1,115 @@
+{
+  "__intents__": {
+    "intent:v2:a5dc97345e1817e5bbfbcb6a519ceec01f52bb347690d6a225dbfeff68581d63": {
+      "intent": {
+        "source_row_id": "pdf-row-1",
+        "source_text": "Синтетическая позиция шт",
+        "product_class": "",
+        "normalized_name": "Синтетическая позиция",
+        "manufacturer": "",
+        "brand": "",
+        "model": "",
+        "article": "",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {},
+        "quantity": "1",
+        "unit": "шт",
+        "search_queries": [
+          "Синтетическая позиция",
+          "Синтетическая позиция"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Синтетическая позиция",
+            "unit": "шт",
+            "quantity": "1"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": []
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "pdf-row-1",
+          "source_text": "Синтетическая позиция шт",
+          "product_class": "",
+          "normalized_name": "Синтетическая позиция",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "1",
+          "unit": "шт",
+          "search_queries": [
+            "Синтетическая позиция",
+            "Синтетическая позиция"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Синтетическая позиция",
+              "unit": "шт",
+              "quantity": "1"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "pdf-row-1",
+          "source_text": "Синтетическая позиция шт",
+          "product_class": "",
+          "normalized_name": "Синтетическая позиция",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "1",
+          "unit": "шт",
+          "search_queries": [
+            "Синтетическая позиция",
+            "Синтетическая позиция"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Синтетическая позиция",
+              "unit": "шт",
+              "quantity": "1"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    }
+  }
+}

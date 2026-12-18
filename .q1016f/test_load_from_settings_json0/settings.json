@@ -1,0 +1,1 @@
+{"processing_mode": "cloud", "local": {"model": "llama3:8b"}, "yandex": {"folder_id": "b1gfolder", "llm_model": "qwen3.6-35b", "chunk_pages": 12}}

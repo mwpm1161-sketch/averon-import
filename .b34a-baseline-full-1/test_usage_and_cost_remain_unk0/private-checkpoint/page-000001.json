@@ -1,0 +1,49 @@
+{
+  "attempts": [
+    {
+      "actual_cost_rub": null,
+      "dispatch_intent_at": "2026-11-12T05:55:44.737233+00:00",
+      "dispatched_at": "2026-11-12T05:55:44.741247+00:00",
+      "elapsed_s": 0.022414700128138065,
+      "finish_reason": null,
+      "finished_at": "2026-11-12T05:55:44.756296+00:00",
+      "http_status": null,
+      "request_latency_ms": null,
+      "request_started": true,
+      "reserved_cost_rub": "0.005",
+      "reserved_input_tokens": 10,
+      "reserved_output_tokens": 10,
+      "safe_error_code": null,
+      "started_at": "2026-11-12T05:55:44.734223+00:00",
+      "state": "completed",
+      "usage": null
+    }
+  ],
+  "configuration_fingerprint": "e3ad96cdb02a7e4c00752622568f0da7fc718173e6c6f9266b851e0e8b7cb30c",
+  "extraction": {
+    "error_code": null,
+    "extraction_fingerprint": "3e3be9b96ae1530a4fbc67533289ddcfe586df33f2fd1400c87d88686efe2480",
+    "issues": [],
+    "page_handwriting": [],
+    "page_number": 1,
+    "raw_model_payload": {
+      "future_vendor_field": "SYNTHETIC_ONLY_RAW_FIELD",
+      "handwritten_replacements": [],
+      "page": 1,
+      "tables": [],
+      "unreadable_fragments": []
+    },
+    "source_document_id": "pdf-sha256:805b29d6985eee8ca06a70e12de3a2dd241e1817fcf4dbe18caa9e6c9b5955e9",
+    "status": "no_specification",
+    "tables": [],
+    "unreadable_fragments": []
+  },
+  "model_id": "synthetic-model",
+  "model_version": "synthetic-v1",
+  "page_number": 1,
+  "prompt_version": "prompt-v1",
+  "provider_id": "mock-vision",
+  "schema_version": "schema-v1",
+  "state": "completed",
+  "updated_at": "2026-11-12T05:55:44.756296+00:00"
+}

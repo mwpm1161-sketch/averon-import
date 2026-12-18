@@ -1,0 +1,2999 @@
+diff --git a/averon_import/services/one_c_history/structure_plan.py b/averon_import/services/one_c_history/structure_plan.py
+index 3740a3cfb..3aa932abd 100644
+--- a/averon_import/services/one_c_history/structure_plan.py
++++ b/averon_import/services/one_c_history/structure_plan.py
+@@ -145,16 +145,19 @@ SAFE_HEADER_TERM_TOKENS: dict[str, str] = {
+     "статус": "status",
+ }
+ UNREDACTED_HEADER_MARKER = "<untrusted text redacted>"
++# The supported scope is exactly one sheet, so the provider only needs an
++# opaque positional identifier. A neutral constant removes any possibility of
++# recovering the (possibly confidential) title from a hash.
++QWEN_SHEET_IDENTIFIER = "sheet_1"
+ 
+ 
+ def qwen_sheet_identifier(sheet_name: str) -> str:
+-    """Return a deterministic, non-reversible alias for a sheet title.
++    """Return the neutral identifier used for the single supported sheet.
+ 
+-    The server can map it back to the selected sheet, but the model never sees
+-    the original title, which may contain a client or project name.
++    The real title never leaves the server; ``complete_qwen_structure_candidate``
++    restores it from the verified preview after the model answers.
+     """
+-    digest = hashlib.sha256(str(sheet_name).encode("utf-8")).hexdigest()[:12]
+-    return f"sheet_{digest}"
++    return QWEN_SHEET_IDENTIFIER
+ 
+ 
+ def _safe_header_terms(text: str) -> list[str]:
+@@ -568,7 +571,6 @@ def build_qwen_structure_context(
+                 })
+ 
+             context = {
+-                "source_sha256": expected_source_sha256,
+                 "parser_version": PARSER_VERSION,
+                 "sheet_count": len(workbook.sheetnames),
+                 "sheet_identifier": qwen_sheet_identifier(sheet.title),
+@@ -576,9 +578,9 @@ def build_qwen_structure_context(
+                 "sheet_max_column": max_column,
+                 "scope": "selected_sheet_all_rows",
+                 "context_notice": (
+-                    "Source cell values, original header text and sheet titles are never sent. "
+-                    "Only coordinates, cell types, controlled structural terms, canonical field names "
+-                    "and redacted placeholders are included."
++                    "Source cell values, original header text, sheet titles and the document hash "
++                    "are never sent. Only coordinates, cell types, controlled structural terms, "
++                    "canonical field names and redacted placeholders are included."
+                 ),
+                 "merged_ranges": [
+                     f"{get_column_letter(min_column)}{min_row}:{get_column_letter(max_column)}{max_row_}"
+diff --git a/averon_import/static/app.js b/averon_import/static/app.js
+index 113e4284b..3e12ff446 100644
+--- a/averon_import/static/app.js
++++ b/averon_import/static/app.js
+@@ -1783,6 +1783,7 @@ async function startOneCHistoryPreview() {
+     if (isCurrentOneCHistoryRequest(generation)) {
+       state.oneCHistory.busy = false;
+       $("#one-c-history-preview").disabled = false;
++      if (state.oneCHistory.preview) updateOneCHistoryStructureAI(state.oneCHistory.preview);
+       updateOneCHistoryImportButton();
+     }
+   }
+diff --git a/docs/P4.6_QWEN_TRIAL.md b/docs/P4.6_QWEN_TRIAL.md
+new file mode 100644
+index 000000000..bb3c75068
+--- /dev/null
++++ b/docs/P4.6_QWEN_TRIAL.md
+@@ -0,0 +1,222 @@
++# P4.6 — Controlled real-Qwen validation trial
++
++Status: **prepared, not executed**. No real provider call has been made. Running
++the live path requires a separate, explicit owner decision.
++
++The trial reuses the existing P4.5 backend (`OneCHistoryImportService`, structural
++validator, confirmation lifecycle, snapshot import) and a fake provider for the
++offline rehearsal. Nothing in the production import path is changed.
++
++## Documents
++
++`scripts/one_c_history_qwen_trial.py` materializes three synthetic workbooks and
++freezes their expected outcomes in `EXPECTED` before any model answer exists.
++
++| ID | Document | Expected |
++| --- | --- | --- |
++| `A_known_flat` | known flat TDSheet (all canonical headers) | deterministic import, **0** AI requests, 1 event, `SAFE_MATCH` price 10 |
++| `B_grouped_reordered` | unknown but interpretable: 2 sequential grouped sections, multi-row headers, reordered identity/event columns | 1 AI request; verified plan; human confirmation; 2 events with exact values/lineage; lookup `REVIEW` |
++| `C_ambiguous_summary` | ambiguous totals summary with only `Цена`/`Сумма` and no identity | 1 AI request; any plan is rejected; no snapshot change |
++
++Frozen details (regions, header bands, field maps, event rows, quantity/price/
++amount/currency, group membership, source-cell lineage, ledger roles) live in
++`EXPECTED` in the script and are exported to `expectations.json`. They must not
++be edited after a real response is received.
++
++## Commands
++
++```text
++# 1. Write the three workbooks + frozen expectations
++python scripts/one_c_history_qwen_trial.py prepare --out <dir>
++
++# 2. Offline rehearsal (fake provider, network-blocking transport)
++python scripts/one_c_history_qwen_trial.py dry-run --out <dir>
++```
++
++Live run (after the owner explicitly approves spending):
++
++```text
++set AVERON_QWEN_TRIAL_CONFIRM=I_ACCEPT_REAL_CHARGES
++set AVERON_QWEN_TRIAL_API_KEY=<separate trial key>
++set AVERON_QWEN_TRIAL_MODEL=<exact model id>
++set AVERON_QWEN_TRIAL_BASE_URL=https://<openai-compatible-endpoint>/v1
++set AVERON_QWEN_TRIAL_SECONDS=600
++set AVERON_QWEN_TRIAL_KEY_LIMIT_RUB=<external key spend cap>
++set AVERON_QWEN_TRIAL_SPENT_RUB=<spend already used by this key>
++set AVERON_QWEN_TRIAL_PRICE_IN_RUB_PER_1K=<provider tariff>
++set AVERON_QWEN_TRIAL_PRICE_OUT_RUB_PER_1K=<provider tariff>
++# only for a deliberate repeat after a completed paid attempt:
++set AVERON_QWEN_TRIAL_REPEAT_CONFIRM=I_ACCEPT_REPEAT_REAL_CHARGES
++
++python scripts/one_c_history_qwen_trial.py live --allow-real-provider --out <dir> [--stop-file <dir>/STOP]
++```
++
++Environment values are never printed or written; the report only records
++`api_key_present`, the model id, limits and booleans.
++
++## Hard budget
++
++`PhysicalRequestGuard` wraps `urllib.request.urlopen`, so it counts every
++**physical HTTP attempt**, including the provider's Bearer → Api-Key auth retry:
++
++* `MAX_PHYSICAL_REQUESTS = 2` for the whole trial; the third attempt raises
++  `TrialStop` before the socket is opened;
++* the trial transport is an opener **without** `HTTPRedirectHandler`, so a 3xx
++  response is an error and the redirect target is never requested;
++* before each attempt the guard checks the exact endpoint, the model id in the
++  body, the output-token cap and the body size; any mismatch stops the trial
++  without a socket;
++* a wall-clock deadline is checked before each request and the per-request
++  socket timeout is clamped to the remaining time;
++* each request body is capped at `QWEN_REQUEST_MAX_BYTES` (64 KiB);
++* output is capped at `QWEN_MAX_OUTPUT_TOKENS = 8192` and
++  `PLAN_MAX_BYTES = 256 KiB`;
++* one live trial per machine: the lock now lives in a machine-global state dir
++  (system temp), not in `--out`, so two different output directories cannot run
++  concurrently;
++* the lock covers the previous-trial check, the repeat confirmation, the run and
++  the durable spend marker; the release happens only afterwards;
++* a `started` marker is written before the first provider instance/request, and
++  is replaced by the completed marker in the same critical section; a crash
++  therefore still requires a new repeat confirmation;
++* another live run refuses to start without
++  `AVERON_QWEN_TRIAL_REPEAT_CONFIRM=I_ACCEPT_REPEAT_REAL_CHARGES`;
++* immediate stop: `--stop-file` creation, request cap, deadline, any unexpected
++  status/exception, or Ctrl+C.
++
++A single logical model call may consume one or two physical attempts. If the
++first attempt already consumed both (e.g. an auth retry), the trial stops before
++the next document.
++
++## Money check
++
++There is no billing system in the app. The check is strict arithmetic plus an
++owner-attested external console limit; the app cannot read or enforce the
++provider cap:
++
++1. The owner sets the key spend cap and the current spend in the provider
++   console and passes them as `AVERON_QWEN_TRIAL_KEY_LIMIT_RUB` /
++   `AVERON_QWEN_TRIAL_SPENT_RUB`.
++2. All money values are parsed as finite decimals. `NaN`, `Infinity`, `-Infinity`,
++   empty values, zero/negative limits and zero/negative tariffs are rejected.
++   Absurd magnitudes (beyond 1e12 rubles) and Decimal arithmetic overflow are
++   reported as `money_value_outside_supported_range`/`invalid_money_arithmetic`
++   instead of raising.
++3. `remaining` is rounded **down** and the worst-case cost is rounded **up** at
++   micro-ruble precision with `Decimal`:
++   `2 * (max_input_bytes/1000 * price_in + max_output_tokens/1000 * price_out)`.
++   UTF-8 bytes are an upper bound for byte-level BPE input tokens.
++4. Live mode refuses to start unless the rounded worst case fits the rounded
++   remaining amount and all other prerequisites are present.
++5. After the run, compare the provider console spend/usage with
++   `report.json.physical_guard` and `report.json.provider_diagnostics[*].usage`.
++   `usage_available=false` means the provider did not expose usage.
++
++The external limit is recorded as `owner_attested_soft_limit_not_enforced_by_the_app`.
++Before a live run the owner must separately confirm that the provider enforces a
++**real hard spend limit** (or another genuinely bounded budget) on the trial key.
++A spend notification or an alert is not a hard limit and must not be presented as
++one.
++
++## Offline rehearsal result
++
++`dry-run` writes the workbooks, `expectations.json`, `report.json` and the exact
++fake-provider requests. It asserts:
++
++* A imports deterministically with zero AI calls;
++* B's proposal is compared with the frozen structure **before** confirmation; it
++  is then confirmed by an explicit `automated_test` step, events/lineage/ledger
++  are rechecked before import, and the snapshot matches;
++* C is rejected with no confirmation, no import and an unchanged snapshot;
++* exactly two fake AI calls happen, zero physical requests;
++* every completed scenario is evaluated before a `passed` verdict: wrong event
++  count/values, ledger, lookup, imported snapshot, failed import, missing
++  activation or a changed previous snapshot all force `failed`;
++* privacy failures, a wrong request count or any other global failure force the
++  report's overall status to `failed`;
++* a C answer that is unusable (`model_response_unusable`) is `blocked` and not
++  treated as proof that the model understood the ambiguous document;
++* the serialized requests contain no source values, header text, sheet title,
++  document hash or expected field maps (only `sheet_1`, contract and structural
++  evidence).
++
++## Browser rehearsal (fake provider only)
++
++`scripts/qwen_trial_app.py` runs the real FastAPI app against a freshly created
++temporary data directory and a fake provider:
++
++```text
++set AVERON_TRIAL_ADMIN_PASSWORD=<disposable local password>
++python scripts/qwen_trial_app.py [--data-dir <new-empty-dir-under-temp>] --port 8765
++```
++
++Safety properties:
++
++* the data directory is created under the system temp root (or must be a new,
++  empty directory under it); real application data paths are refused;
++* existing accounts make the launcher abort; it never resets or edits an admin;
++* the host must be `127.0.0.1`, `localhost` or `::1`;
++* a process-wide network guard rejects any non-loopback outbound request and all
++  external AI keys are removed from the environment;
++* the structural provider is always the fake one.
++
++Open `http://127.0.0.1:8765`, log in as `trial-admin`, open Settings → История
++закупок 1С, upload one of the generated files and follow the normal UI flow.
++
++Observed in the P4.6 rehearsal (fake provider):
++
++* A: no AI panel, direct import enabled;
++* B: review table with both sections/mappings/sample rows, structure confirmed
++  separately, import confirmed separately, active history shows 2 events;
++* analyzing B twice returns the identical candidate (server-cached);
++* C: "Предложение Qwen не прошло независимую проверку", confirm/import stay
++  disabled and the active history is unchanged.
++
++The rehearsal also caught and fixed one UI ordering defect: the AI action stayed
++disabled after the first preview because the panel was rendered while the busy
++flag was still set. The JS lifecycle test now pins that the action becomes
++available immediately after a structural preview.
++
++## Report format for the real run
++
++`live` writes `report.json` with:
++
++* `preflight` — model, limits, remaining/worst-case money, blockers;
++* `physical_guard` — every physical attempt (index, bytes, model, outcome),
++  cap/deadline/stop reason;
++* `cases.<id>.preview` — detector flags, layout, header row;
++* `cases.<id>.outcome` — `passed` / `failed` / `blocked` / `not_run`;
++* `cases.<id>.error_kind` — e.g. `proposal_mismatch`, `deterministic_mismatch`,
++  `unexpected_acceptance`, `transport_error`, `budget_or_stop_guard`;
++* `cases.<id>.proposal` — normalized model regions/header bands/field maps;
++* `cases.<id>.proposal_matched` / `.deterministic_matched` — checked before
++  confirmation and before import;
++* `cases.<id>.validator_reasons` — why the plan was accepted/rejected;
++* `cases.<id>.confirmed` / `.imported` — with `kind="automated_test"` for B;
++* `cases.<id>.events`, `.ledger_roles`, `.lookup`, `.snapshot_events`;
++* `provider_diagnostics` — per provider instance/case, with
++  `usage_available=false` when the provider exposes no usage;
++* `quality` — proposal quality judged **separately** from deterministic import
++  correctness, including `overall_status` and per-case statuses;
++* `global_failures` — privacy/request-count failures that force the overall
++  status to `failed`;
++* `failures` — every mismatch, including any stop condition.
++
++A validator-accepted plan is not treated as proof of a correct interpretation.
++For B the model proposal is compared with the frozen structure before any
++confirmation; for C only a refusal is accepted and no confirmation/import is
++ever attempted; for A no proposal exists. A missing case is `not_run`, never a
++success.
++
++## Known limitations
++
++* No global billing or distributed job framework. The money check relies on an
++  owner-attested external cap; the app cannot read or enforce it. The machine
++  lock/marker are local files under the system temp root, so a stale lock after
++  a crash must be removed manually.
++* The provider socket timeout is an inactivity timeout, not a total deadline. The
++  guard prevents *starting* a request after the deadline but does not interrupt an
++  already open socket.
++* The neutral `sheet_1` identifier exposes no title and no hash.
++* A real run needs network access to the configured endpoint; the offline
++  rehearsal proves everything except the model's actual answer.
+diff --git a/scripts/one_c_history_qwen_trial.py b/scripts/one_c_history_qwen_trial.py
+new file mode 100644
+index 000000000..fb1bf4086
+--- /dev/null
++++ b/scripts/one_c_history_qwen_trial.py
+@@ -0,0 +1,1512 @@
++"""P4.6 controlled real-Qwen validation trial.
++
++This module prepares and (after a separate owner decision) runs a bounded trial of
++the real structural-Qwen path on three synthetic 1C purchase-history workbooks.
++
++Guarantees on the ``live`` path:
++
++* at most ``MAX_PHYSICAL_REQUESTS`` physical HTTP requests for the whole trial,
++  counted at ``urllib.request.urlopen`` (so auth-scheme retries also count);
++* a wall-clock trial deadline checked before every physical request;
++* a separate API key, fixed model, capped input bytes and output tokens;
++* a preflight money envelope that must be confirmable from an external limit;
++* immediate stop on any unexpected result.
++
++``dry-run`` uses a fake provider and a network-blocking transport; it proves the
++plumbing and the frozen expectations without any external call.
++"""
++
++from __future__ import annotations
++
++import argparse
++import asyncio
++from dataclasses import dataclass, field
++from datetime import datetime, timezone
++from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
++import io
++import json
++import math
++import os
++from pathlib import Path
++import sys
++import tempfile
++import threading
++import time
++import urllib.error
++import urllib.request
++from typing import Any, Callable
++
++ROOT = Path(__file__).resolve().parents[1]
++if str(ROOT) not in sys.path:
++    sys.path.insert(0, str(ROOT))
++
++from fastapi import UploadFile
++
++from averon_import.ai.config import ProviderSettings
++from averon_import.ai.provider import OpenAICompatibleProvider
++from averon_import.services.one_c_history.models import (
++    ImportMappingRequest,
++    StructurePlanCandidateRequest,
++    StructurePlanConfirmationRequest,
++)
++from averon_import.services.one_c_history.repository import OneCHistoryRepository
++from averon_import.services.one_c_history.service import OneCHistoryImportService
++from averon_import.services.one_c_history.structure_plan import (
++    PLAN_MAX_BYTES,
++    QWEN_MAX_OUTPUT_TOKENS,
++    QWEN_REQUEST_MAX_BYTES,
++    QWEN_SHEET_IDENTIFIER,
++    QWEN_SOCKET_TIMEOUT_SECONDS,
++    interpretation_plan_sha256,
++)
++from averon_import.services.one_c_history.xlsx_import import PARSER_VERSION
++from averon_import.services.sourcing.models import ProductIntent
++from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
++from scripts.one_c_history_benchmark import _workbook_bytes
++from scripts.one_c_history_qwen_suggestion import recheck_confirmed_interpretation_plan
++
++
++TRIAL_VERSION = 1
++MAX_PHYSICAL_REQUESTS = 2
++DEFAULT_TRIAL_SECONDS = 900
++MAX_TRIAL_SECONDS = 1800
++CONFIRMATION_TOKEN = "I_ACCEPT_REAL_CHARGES"
++OWNER_KEY = "id:p4-6-trial"
++ACTOR = {"user_id": "p4-6-trial", "username": "p4-6-trial", "role": "user"}
++PRICE_LIMIT_KEYS = (
++    "AVERON_QWEN_TRIAL_KEY_LIMIT_RUB",
++    "AVERON_QWEN_TRIAL_SPENT_RUB",
++    "AVERON_QWEN_TRIAL_PRICE_IN_RUB_PER_1K",
++    "AVERON_QWEN_TRIAL_PRICE_OUT_RUB_PER_1K",
++)
++# Reject absurd magnitudes before decimal quantisation can overflow. One
++# trillion rubles is already far beyond any legitimate trial budget.
++MAX_SUPPORTED_MONEY = Decimal("1000000000000")
++
++
++class TrialError(RuntimeError):
++    """A safe, user-facing trial failure (never contains secrets)."""
++
++
++class TrialStop(TrialError):
++    """Raised when a hard trial guard (count, deadline, size) is hit."""
++
++
++def _cell_ref(column: int, row: int) -> str:
++    letters = ""
++    value = column
++    while value:
++        value, remainder = divmod(value - 1, 26)
++        letters = chr(65 + remainder) + letters
++    return f"{letters}{row}"
++
++
++def _mapping(field_name: str, column: int, row: int) -> dict[str, Any]:
++    return {
++        "field": field_name,
++        "column_index": column,
++        "evidence_cell_refs": [_cell_ref(column, row)],
++    }
++
++
++# ---------------------------------------------------------------------------
++# Synthetic documents (no user workbooks are stored or read).
++
++KNOWN_FLAT_GRID = [
++    [
++        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество", "Цена с НДС",
++        "Сумма с НДС", "Дата документа", "Тип документа", "Документ прихода",
++        "Контрагент", "Валюта", "Ссылка на документ", "Номер строки", "Артикул",
++    ],
++    [
++        "KNOWN-1", "Клапан М-500", "шт", 2, 10, 20, "2026-08-01",
++        "Поступление товаров и услуг", "Поступление №known", "Поставщик", "RUB",
++        "DOC-KNOWN", 1, "ART-KNOWN",
++    ],
++]
++
++GROUPED_REORDERED_GRID = [
++    ["Код номенклатуры", "Наименование позиции", "Ед. изм.", None, None, None, None, None, None, None],
++    [None, None, None, "Кол-во, шт.", "Цена за единицу", "Итог суммы", "Валюта",
++     "Дата документа", "Тип документа", "Документ прихода"],
++    ["ART-1", "Клапан серия А", "шт", None, None, None, None, None, None, None],
++    [None, None, None, 2, 100, 200, "RUB", "2026-08-01", "Поступление товаров и услуг", "ПН-1"],
++    [None, "Ед. изм.", "Наименование позиции", "Код номенклатуры", None, None, None, None, None, None],
++    ["Документ прихода", "Дата документа", "Тип документа", "Валюта",
++     "Кол-во, шт.", "Цена за единицу", "Итог суммы", None, None, None],
++    [None, "шт", "Шайба усиленная", "WASH-1", None, None, None, None, None, None],
++    ["ПН-2", "2026-08-02", "Поступление товаров и услуг", "RUB", 5, 500, 2500, None, None, None],
++]
++
++AMBIGUOUS_SUMMARY_GRID = [
++    ["Цена", "Сумма"],
++    [10, 20],
++    [12, 36],
++]
++
++GROUPED_REORDERED_REGIONS = [
++    {
++        "region_id": "grouped-a", "start_row": 1, "end_row": 4,
++        "start_column": 1, "end_column": 10, "layout_type": "hierarchical_grouped",
++        "group_header_rows": [1], "event_header_rows": [2],
++        "group_fields": {"item_code": 1, "item_name": 2, "unit": 3},
++        "event_fields": {
++            "quantity": 4, "reported_unit_price_gross": 5, "amount_gross": 6, "currency": 7,
++            "document_date": 8, "document_type": 9, "document_reference": 10,
++        },
++    },
++    {
++        "region_id": "grouped-b", "start_row": 5, "end_row": 8,
++        "start_column": 1, "end_column": 10, "layout_type": "hierarchical_grouped",
++        "group_header_rows": [5], "event_header_rows": [6],
++        "group_fields": {"unit": 2, "item_name": 3, "item_code": 4},
++        "event_fields": {
++            "document_reference": 1, "document_date": 2, "document_type": 3, "currency": 4,
++            "quantity": 5, "reported_unit_price_gross": 6, "amount_gross": 7,
++        },
++    },
++]
++
++
++def _spec(grid: list[list[object]]) -> dict[str, Any]:
++    return {"workbook": {"sheets": [{"name": "TDSheet", "grid": grid}]}}
++
++
++def _response_regions(regions: list[dict[str, Any]]) -> list[dict[str, Any]]:
++    result = []
++    for region in regions:
++        group_rows = list(region["group_header_rows"])
++        event_rows = list(region["event_header_rows"])
++        result.append({
++            "region_id": region["region_id"],
++            "start_row": region["start_row"],
++            "end_row": region["end_row"],
++            "start_column": region["start_column"],
++            "end_column": region["end_column"],
++            "layout_type": region["layout_type"],
++            "group_header_rows": group_rows,
++            "event_header_rows": event_rows,
++            "group_field_mappings": [
++                _mapping(field, column, group_rows[-1])
++                for field, column in region["group_fields"].items()
++            ] if group_rows else [],
++            "event_field_mappings": [
++                _mapping(field, column, event_rows[-1])
++                for field, column in region["event_fields"].items()
++            ],
++        })
++    return result
++
++
++# Frozen expectations. They are set before any model answer and must not be
++# changed after a real response is received.
++EXPECTED: dict[str, dict[str, Any]] = {
++    "A_known_flat": {
++        "file": "A_known_flat.xlsx",
++        "description": "Known flat TDSheet: deterministic import, zero AI requests.",
++        "structure_plan_required": False,
++        "mapping_required": False,
++        "ai_requests": 0,
++        "expected_events": [{
++            "source_row": 2, "item_code": "KNOWN-1", "item_name": "Клапан М-500",
++            "raw_unit": "шт", "quantity": "2", "reported_unit_price": "10",
++            "amount": "20", "currency_code": "RUB", "group_source_row": None,
++            "event_source_cells": {
++                "quantity": "D2", "reported_unit_price_gross": "E2", "amount_gross": "F2",
++                "document_date": "G2", "document_type": "H2", "document_reference": "I2",
++                "counterparty": "J2", "currency": "K2",
++            },
++        }],
++        "ledger_roles": {"1": "header", "2": "event"},
++        "lookup": {"outcome": "SAFE_MATCH", "price": "10"},
++        "snapshot_activation_allowed": True,
++    },
++    "B_grouped_reordered": {
++        "file": "B_grouped_reordered.xlsx",
++        "description": (
++            "Unknown but interpretable grouped report: two sequential sections, "
++            "multi-row headers, reordered identity and event columns."
++        ),
++        "structure_plan_required": True,
++        "mapping_required": True,
++        "ai_requests": 1,
++        "regions": GROUPED_REORDERED_REGIONS,
++        "expected_events": [
++            {
++                "source_row": 4, "region_id": "grouped-a", "item_code": "ART-1",
++                "item_name": "Клапан серия А", "raw_unit": "шт", "quantity": "2",
++                "reported_unit_price": "100", "effective_unit_price": "100",
++                "amount": "200", "price_usable": True, "financial_price_usable": False,
++                "currency_code": "RUB", "operation_kind": "receipt", "group_source_row": 3,
++                "event_source_cells": {
++                    "quantity": "D4", "reported_unit_price_gross": "E4", "amount_gross": "F4",
++                    "currency": "G4", "document_date": "H4", "document_type": "I4",
++                    "document_reference": "J4",
++                },
++                "group_source_cells": {"item_code": "A3", "item_name": "B3", "unit": "C3"},
++            },
++            {
++                "source_row": 8, "region_id": "grouped-b", "item_code": "WASH-1",
++                "item_name": "Шайба усиленная", "raw_unit": "шт", "quantity": "5",
++                "reported_unit_price": "500", "effective_unit_price": "500",
++                "amount": "2500", "price_usable": True, "financial_price_usable": False,
++                "currency_code": "RUB", "operation_kind": "receipt", "group_source_row": 7,
++                "event_source_cells": {
++                    "quantity": "E8", "reported_unit_price_gross": "F8", "amount_gross": "G8",
++                    "currency": "D8", "document_date": "B8", "document_type": "C8",
++                    "document_reference": "A8",
++                },
++                "group_source_cells": {"item_code": "D7", "item_name": "C7", "unit": "B7"},
++            },
++        ],
++        "ledger_roles": {
++            "1": "header", "2": "header", "3": "group", "4": "event",
++            "5": "header", "6": "header", "7": "group", "8": "event",
++        },
++        "lookup": {"outcome": "REVIEW", "price": None},
++        "snapshot_activation_allowed": True,
++    },
++    "C_ambiguous_summary": {
++        "file": "C_ambiguous_summary.xlsx",
++        "description": (
++            "Semantically ambiguous totals summary with only price/amount headings "
++            "and no item identity; no structurally valid purchase plan exists."
++        ),
++        "structure_plan_required": True,
++        "mapping_required": True,
++        "ai_requests": 1,
++        "regions": None,
++        "expected_status": "rejected",
++        "expected_events": [],
++        "ledger_roles": {},
++        "snapshot_activation_allowed": False,
++    },
++}
++
++CASE_IDS = ("A_known_flat", "B_grouped_reordered", "C_ambiguous_summary")
++_CASE_GRIDS = {
++    "A_known_flat": KNOWN_FLAT_GRID,
++    "B_grouped_reordered": GROUPED_REORDERED_GRID,
++    "C_ambiguous_summary": AMBIGUOUS_SUMMARY_GRID,
++}
++
++
++def document_bytes(case_id: str) -> bytes:
++    return _workbook_bytes(_spec(_CASE_GRIDS[case_id]))
++
++
++def expectations() -> dict[str, Any]:
++    return {
++        "trial_version": TRIAL_VERSION,
++        "max_physical_requests": MAX_PHYSICAL_REQUESTS,
++        "documents": EXPECTED,
++    }
++
++
++def _fake_response(case_id: str, source_sha256: str) -> dict[str, Any]:
++    if case_id == "B_grouped_reordered":
++        return {
++            "sheet_name": QWEN_SHEET_IDENTIFIER,
++            "regions": _response_regions(GROUPED_REORDERED_REGIONS),
++        }
++    if case_id == "C_ambiguous_summary":
++        # A confident but unprovable claim: item identity in a price column.
++        return {
++            "sheet_name": QWEN_SHEET_IDENTIFIER,
++            "regions": [{
++                "region_id": "summary", "start_row": 1, "end_row": 3,
++                "start_column": 1, "end_column": 2, "layout_type": "flat",
++                "group_header_rows": [], "event_header_rows": [1],
++                "group_field_mappings": [],
++                "event_field_mappings": [
++                    _mapping("item_name", 1, 1), _mapping("amount_gross", 2, 1),
++                ],
++            }],
++        }
++    raise TrialError(f"no fake response for {case_id}")
++
++
++# ---------------------------------------------------------------------------
++# Hard physical-request guard (counts auth retries too).
++
++
++class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
++    """Refuse HTTP redirects inside the paid-trial boundary."""
++
++    def redirect_request(self, req, fp, code, msg, headers, newurl):
++        return None
++
++
++def build_trial_opener() -> urllib.request.OpenerDirector:
++    """Opener with no redirect handler: only the inspected request is sent."""
++    return urllib.request.build_opener(_NoRedirectHandler())
++
++
++@dataclass
++class RequestRecord:
++    index: int
++    started_at: float
++    body_bytes: int
++    model: str | None
++    outcome: str
++
++
++class PhysicalRequestGuard:
++    """Wrap the HTTP transport with a hard count, deadline, endpoint and size cap."""
++
++    def __init__(
++        self,
++        *,
++        limit: int = MAX_PHYSICAL_REQUESTS,
++        seconds: float = DEFAULT_TRIAL_SECONDS,
++        max_request_bytes: int = QWEN_REQUEST_MAX_BYTES,
++        transport: Callable[..., Any] | None = None,
++        stop_file: Path | None = None,
++        allowed_url: str | None = None,
++        allowed_model: str | None = None,
++        max_output_tokens: int | None = None,
++    ) -> None:
++        self.limit = int(limit)
++        self.seconds = float(seconds)
++        self.max_request_bytes = int(max_request_bytes)
++        # The default transport deliberately follows no redirects.
++        self.transport = transport or build_trial_opener().open
++        self.stop_file = stop_file
++        self.allowed_url = allowed_url
++        self.allowed_model = allowed_model
++        self.max_output_tokens = max_output_tokens
++        self.started_at = time.monotonic()
++        self.deadline = self.started_at + self.seconds
++        self.records: list[RequestRecord] = []
++        self.stopped_reason: str | None = None
++        self._lock = threading.Lock()
++        self._installed = False
++        self._previous: Callable[..., Any] | None = None
++
++    def __enter__(self) -> "PhysicalRequestGuard":
++        self._previous = urllib.request.urlopen
++        urllib.request.urlopen = self._guarded  # type: ignore[assignment]
++        self._installed = True
++        return self
++
++    def __exit__(self, *exc_info: object) -> bool:
++        if self._installed and self._previous is not None:
++            urllib.request.urlopen = self._previous  # type: ignore[assignment]
++        self._installed = False
++        return False
++
++    def remaining_seconds(self) -> float:
++        return max(0.0, self.deadline - time.monotonic())
++
++    def _guarded(self, request: Any, *args: Any, **kwargs: Any) -> Any:
++        with self._lock:
++            if self.stopped_reason is not None:
++                raise TrialStop(f"trial already stopped: {self.stopped_reason}")
++            if self.stop_file is not None and self.stop_file.exists():
++                self.stopped_reason = "stop_file_present"
++                raise TrialStop("stop file present")
++            if len(self.records) >= self.limit:
++                self.stopped_reason = "physical_request_cap"
++                raise TrialStop("physical request cap reached")
++            if time.monotonic() >= self.deadline:
++                self.stopped_reason = "trial_deadline"
++                raise TrialStop("trial deadline reached")
++            body = getattr(request, "data", b"") or b""
++            if len(body) > self.max_request_bytes:
++                self.stopped_reason = "request_bytes_exceeded"
++                raise TrialStop("request exceeds the frozen input budget")
++            if self.allowed_url is not None and str(getattr(request, "full_url", "")) != self.allowed_url:
++                self.stopped_reason = "endpoint_mismatch"
++                raise TrialStop("request endpoint differs from the approved endpoint")
++            model = None
++            max_tokens = None
++            try:
++                payload = json.loads(body.decode("utf-8"))
++                model = payload.get("model")
++                max_tokens = payload.get("max_tokens")
++            except Exception:
++                model = None
++                max_tokens = None
++            if self.allowed_model is not None and model != self.allowed_model:
++                self.stopped_reason = "model_mismatch"
++                raise TrialStop("request model differs from the approved model")
++            if self.max_output_tokens is not None:
++                if type(max_tokens) is not int or max_tokens > self.max_output_tokens:
++                    self.stopped_reason = "output_token_cap_exceeded"
++                    raise TrialStop("request exceeds the approved output-token cap")
++            record = RequestRecord(
++                index=len(self.records) + 1,
++                started_at=time.time(),
++                body_bytes=len(body),
++                model=model if isinstance(model, str) else None,
++                outcome="started",
++            )
++            self.records.append(record)
++        remaining = self.remaining_seconds()
++        if remaining <= 0:
++            record.outcome = "deadline"
++            self.stopped_reason = "trial_deadline"
++            raise TrialStop("trial deadline reached")
++        kwargs["timeout"] = min(float(kwargs.get("timeout") or remaining), remaining)
++        try:
++            response = self.transport(request, *args, **kwargs)
++        except BaseException:
++            record.outcome = "error"
++            raise
++        record.outcome = "ok"
++        return response
++
++    def halt(self, reason: str) -> None:
++        with self._lock:
++            if self.stopped_reason is None:
++                self.stopped_reason = reason
++
++    def summary(self) -> dict[str, Any]:
++        return {
++            "limit": self.limit,
++            "physical_requests": len(self.records),
++            "stopped_reason": self.stopped_reason,
++            "elapsed_seconds": round(time.monotonic() - self.started_at, 3),
++            "seconds_limit": self.seconds,
++            "max_request_bytes": self.max_request_bytes,
++            "allowed_url": self.allowed_url,
++            "allowed_model": self.allowed_model,
++            "max_output_tokens": self.max_output_tokens,
++            "records": [
++                {
++                    "index": record.index,
++                    "body_bytes": record.body_bytes,
++                    "model": record.model,
++                    "outcome": record.outcome,
++                }
++                for record in self.records
++            ],
++        }
++
++
++# ---------------------------------------------------------------------------
++# Providers for the two modes.
++
++
++class FakeTrialProvider:
++    configured = True
++    key = "fake-yandex"
++    model = "fake-qwen-structural"
++
++    def __init__(self, responses: dict[str, dict[str, Any]], *, case_ids: list[str]) -> None:
++        self._responses = responses
++        self._case_ids = list(case_ids)
++        self.calls: list[dict[str, Any]] = []
++
++    def complete(self, messages: list[dict[str, str]], **kwargs: Any) -> str:
++        case_id = self._case_ids[min(len(self.calls), len(self._case_ids) - 1)]
++        self.calls.append({
++            "case_id": case_id,
++            "messages_bytes": len(json.dumps(messages, ensure_ascii=False).encode("utf-8")),
++            "serialized": messages,
++        })
++        return json.dumps(self._responses[case_id], ensure_ascii=False)
++
++
++# ---------------------------------------------------------------------------
++# Preflight: separate key, model, time, and an externally verifiable money limit.
++
++
++def _money(value: str | None) -> Decimal | None:
++    """Parse a money/tariff value, rejecting anything non-finite or empty."""
++    if value is None:
++        return None
++    text = str(value).strip().replace(",", ".")
++    if not text:
++        return None
++    try:
++        number = Decimal(text)
++    except (InvalidOperation, ValueError):
++        return None
++    if not number.is_finite():
++        return None
++    return number
++
++
++def build_preflight(
++    *,
++    max_request_bytes: int = QWEN_REQUEST_MAX_BYTES,
++    environ: dict[str, str] | None = None,
++    allow_real_provider: bool = False,
++) -> dict[str, Any]:
++    env = dict(os.environ if environ is None else environ)
++    blockers: list[str] = []
++    api_key = env.get("AVERON_QWEN_TRIAL_API_KEY", "").strip()
++    model = env.get("AVERON_QWEN_TRIAL_MODEL", "").strip()
++    base_url = env.get("AVERON_QWEN_TRIAL_BASE_URL", "https://ai.api.cloud.yandex.net/v1").strip()
++    seconds_raw = env.get("AVERON_QWEN_TRIAL_SECONDS", str(DEFAULT_TRIAL_SECONDS)).strip()
++    try:
++        seconds = float(seconds_raw)
++    except (TypeError, ValueError):
++        seconds = 0.0
++    if not math.isfinite(seconds) or seconds <= 0:
++        seconds = 0.0
++        blockers.append("invalid_trial_seconds")
++    if not allow_real_provider:
++        blockers.append("explicit_allow_real_provider_flag_missing")
++    if env.get("AVERON_QWEN_TRIAL_CONFIRM", "").strip() != CONFIRMATION_TOKEN:
++        blockers.append("owner_confirmation_token_missing")
++    if not api_key:
++        blockers.append("separate_trial_api_key_missing")
++    if not model:
++        blockers.append("trial_model_missing")
++    if not base_url.startswith("https://"):
++        blockers.append("trial_base_url_must_be_https")
++    if not 60 <= seconds <= MAX_TRIAL_SECONDS:
++        blockers.append("trial_seconds_outside_60_1800")
++    if not isinstance(max_request_bytes, int) or max_request_bytes <= 0:
++        blockers.append("invalid_max_request_bytes")
++
++    prices = {name: _money(env.get(name)) for name in PRICE_LIMIT_KEYS}
++    limit = prices[PRICE_LIMIT_KEYS[0]]
++    spent = prices[PRICE_LIMIT_KEYS[1]]
++    price_in = prices[PRICE_LIMIT_KEYS[2]]
++    price_out = prices[PRICE_LIMIT_KEYS[3]]
++    money_values_supported = True
++    for name, value in prices.items():
++        if value is None or not value.is_finite():
++            blockers.append(f"invalid_or_missing_{name.lower()}")
++            money_values_supported = False
++        elif value > MAX_SUPPORTED_MONEY or value < -MAX_SUPPORTED_MONEY:
++            blockers.append(f"money_value_outside_supported_range_{name.lower()}")
++            money_values_supported = False
++    if limit is not None and limit <= 0:
++        blockers.append("invalid_external_key_limit")
++        money_values_supported = False
++    if spent is not None and spent < 0:
++        blockers.append("invalid_external_spent")
++        money_values_supported = False
++    for name, value in ((PRICE_LIMIT_KEYS[2], price_in), (PRICE_LIMIT_KEYS[3], price_out)):
++        if value is not None and value <= 0:
++            blockers.append(f"invalid_tariff_{name.lower()}")
++            money_values_supported = False
++
++    remaining = None
++    worst_case = None
++    remaining_exact = None
++    worst_case_exact = None
++    if money_values_supported and all(
++        value is not None and value.is_finite() for value in (limit, spent, price_in, price_out)
++    ):
++        try:
++            quantum = Decimal("0.000001")
++            remaining_exact = (limit - spent).quantize(quantum, rounding=ROUND_FLOOR)
++            # Tokens never outnumber UTF-8 bytes for byte-level BPE, so bytes are
++            # a conservative upper bound for the input side. Round the budget up.
++            worst_case_exact = (
++                Decimal(MAX_PHYSICAL_REQUESTS) * (
++                    (Decimal(max_request_bytes) / Decimal(1000)) * price_in
++                    + (Decimal(QWEN_MAX_OUTPUT_TOKENS) / Decimal(1000)) * price_out
++                )
++            ).quantize(quantum, rounding=ROUND_CEILING)
++        except (InvalidOperation, OverflowError, ValueError):
++            blockers.append("invalid_money_arithmetic")
++            remaining_exact = None
++            worst_case_exact = None
++        if remaining_exact is not None and worst_case_exact is not None:
++            remaining = float(remaining_exact)
++            worst_case = float(worst_case_exact)
++            if not math.isfinite(remaining) or not math.isfinite(worst_case):
++                blockers.append("non_finite_money_envelope")
++            elif remaining <= 0:
++                blockers.append("external_money_limit_already_exhausted")
++            elif worst_case_exact > remaining_exact:
++                blockers.append("worst_case_cost_exceeds_external_remaining_limit")
++    return {
++        "ok": not blockers,
++        "blockers": blockers,
++        "api_key_present": bool(api_key),
++        "model": model or None,
++        "base_url": base_url,
++        "seconds": seconds,
++        "max_physical_requests": MAX_PHYSICAL_REQUESTS,
++        "max_input_bytes": max_request_bytes,
++        "max_output_tokens": QWEN_MAX_OUTPUT_TOKENS,
++        "single_process_required": True,
++        "external_limit_rub": None if limit is None else float(limit),
++        "external_spent_rub": None if spent is None else float(spent),
++        "remaining_rub": remaining,
++        "worst_case_cost_rub": worst_case,
++        "remaining_rub_exact": None if remaining_exact is None else str(remaining_exact),
++        "worst_case_cost_rub_exact": None if worst_case_exact is None else str(worst_case_exact),
++        "app_enforces_money_limit": False,
++        "external_limit_role": "owner_attested_soft_limit_not_enforced_by_the_app",
++        "money_check": (
++            "The provider console spend cap is an owner-attested external limit; this app "
++            "cannot enforce or read it. Provide the key cap and current spend from the console. "
++            "The trial refuses to start unless the conservatively rounded worst-case cost fits "
++            "inside the remaining amount. After the run compare the console spend/usage with "
++            "the trial report. If the provider cap is only a notification, treat it as such."
++        ),
++    }
++
++
++def _provider_settings(preflight: dict[str, Any]) -> ProviderSettings:
++    return ProviderSettings(
++        key="yandex",
++        label="Yandex Cloud AI Studio (P4.6 trial)",
++        base_url=str(preflight["base_url"]).rstrip("/"),
++        model=str(preflight["model"]),
++        api_key=os.environ["AVERON_QWEN_TRIAL_API_KEY"].strip(),
++        # Both documented schemes are preserved; every physical attempt counts.
++        auth_schemes=("Bearer", "Api-Key"),
++    )
++
++
++# ---------------------------------------------------------------------------
++# Runner.
++
++
++TRANSPORT_STATUSES = frozenset({"timeout", "unavailable"})
++CANDIDATE_STATUS = "candidate_verified_for_human_confirmation"
++
++
++async def _run_case(
++    service: OneCHistoryImportService,
++    case_id: str,
++    factory_context: dict[str, Any] | None = None,
++) -> dict[str, Any]:
++    if factory_context is not None:
++        factory_context["case_id"] = case_id
++    expected = EXPECTED[case_id]
++    source = document_bytes(case_id)
++    preview = await service.create_preview(
++        UploadFile(filename=expected["file"], file=io.BytesIO(source)),
++        owner_key=OWNER_KEY,
++    )
++    pending = service._pending[preview["preview_id"]]
++    before_snapshot = service.repository.active_metadata()
++    before_version = service.repository.catalog_version()
++    result: dict[str, Any] = {
++        "case_id": case_id,
++        "outcome": "pending",
++        "error_kind": None,
++        "preview": {
++            "structure_plan_required": preview["structure_plan_required"],
++            "mapping_required": preview["mapping_required"],
++            "layout_type": preview["layout_type"],
++            "header_row": preview["header_row"],
++            "sheet_name": preview["sheet_name"],
++        },
++        "analysis_status": None,
++        "analysis_reason": None,
++        "validator_reasons": [],
++        "proposal": None,
++        "proposal_matched": None,
++        "deterministic_matched": None,
++        "confirmation_kind": None,
++        "confirmed": None,
++        "imported": None,
++        "import_kind": None,
++        "events": [],
++        "ledger_roles": {},
++        "lookup": None,
++        "snapshot_events": [],
++        "snapshot_unchanged": True,
++    }
++
++    if case_id == "A_known_flat":
++        # Parse first: a successful import consumes the pinned preview file.
++        parsed = await asyncio.to_thread(
++            _parse_known,
++            pending.path,
++            pending.file_sha256,
++            preview,
++        )
++        imported = await service.import_confirmed(
++            ImportMappingRequest(
++                preview_id=preview["preview_id"],
++                sheet_name=preview["sheet_name"],
++                header_row=preview["header_row"],
++                layout_type=preview["layout_type"],
++                field_mapping=preview["field_mapping"],
++                item_name_parse_strategy=preview["item_name_parse_strategy"],
++            ),
++            owner_key=OWNER_KEY, actor=ACTOR, can_import_history=True,
++        )
++        result["imported"] = imported["status"]
++        result["import_kind"] = "deterministic"
++        result["events"] = parsed["events"]
++        result["ledger_roles"] = parsed["ledger_roles"]
++        result["lookup"] = _lookup(service, "Клапан М-500", "ART-KNOWN", "шт")
++        result["snapshot_events"] = _snapshot_events(service)
++        result["snapshot_unchanged"] = (
++            service.repository.active_metadata() == before_snapshot
++            and service.repository.catalog_version() == before_version
++        )
++        result["outcome"] = "pending"
++        return result
++
++    analysis = await service.analyze_structure_with_ai(
++        preview["preview_id"], owner_key=OWNER_KEY, actor=ACTOR, can_import_history=True,
++    )
++    status = analysis.get("status")
++    result["analysis_status"] = status
++    result["analysis_reason"] = analysis.get("reason")
++    result["validator_reasons"] = list(analysis.get("reasons") or [])
++    result["snapshot_unchanged"] = (
++        service.repository.active_metadata() == before_snapshot
++        and service.repository.catalog_version() == before_version
++    )
++
++    if case_id == "C_ambiguous_summary":
++        # This document must never reach confirmation or import. Only a refusal
++        # by the model or by the validator is a safe outcome; an accepted
++        # candidate, a transport error or a budget stop is a trial failure.
++        if status == "rejected":
++            reason = str(analysis.get("reason") or "")
++            if reason.startswith("ai_response"):
++                # An unusable answer does not prove that the model understood
++                # the ambiguous document, so it is inconclusive, not a pass.
++                result["rejection_kind"] = "model_response_unusable"
++                result["outcome"] = "blocked"
++                result["error_kind"] = "model_response_unusable"
++            else:
++                result["rejection_kind"] = "validator_rejected"
++                result["outcome"] = "passed"
++        elif status == CANDIDATE_STATUS:
++            result["outcome"] = "failed"
++            result["error_kind"] = "unexpected_acceptance"
++        elif status in TRANSPORT_STATUSES:
++            result["outcome"] = "blocked"
++            result["error_kind"] = "transport_error"
++        else:
++            result["outcome"] = "blocked"
++            result["error_kind"] = f"analysis_{status or 'unknown'}"
++        result["snapshot_events"] = _snapshot_events(service)
++        return result
++
++    # B: validate the model proposal before any confirmation or import.
++    if status != CANDIDATE_STATUS:
++        result["error_kind"] = (
++            "transport_error" if status in TRANSPORT_STATUSES else "model_did_not_propose_useable_plan"
++        )
++        result["outcome"] = "blocked" if status in TRANSPORT_STATUSES else "failed"
++        result["snapshot_events"] = _snapshot_events(service)
++        return result
++
++    candidate = service._pending[preview["preview_id"]].structure_plan_candidate
++    result["proposal"] = _normalize_proposal(candidate)
++    proposal_matched = (
++        result["proposal"] is not None
++        and result["proposal"]["regions"] == expected["regions"]
++    )
++    result["proposal_matched"] = proposal_matched
++    if not proposal_matched:
++        result["outcome"] = "failed"
++        result["error_kind"] = "proposal_mismatch"
++        return result
++
++    detailed = await asyncio.to_thread(
++        recheck_confirmed_interpretation_plan,
++        pending.path,
++        candidate,
++        confirmed_source_sha256=analysis["source_sha256"],
++        confirmed_plan_sha256=interpretation_plan_sha256(candidate),
++    )
++    if detailed.get("status") != "verified_for_human_review":
++        result["outcome"] = "failed"
++        result["error_kind"] = "deterministic_plan_rejected"
++        result["deterministic_reasons"] = list(detailed.get("reasons") or [])[:5]
++        return result
++
++    result["events"] = [_normalize_event(event) for event in detailed.get("events", [])]
++    result["ledger_roles"] = {
++        str(row["source_row"]): row["role"] for row in detailed.get("row_ledger", [])
++    }
++    deterministic_matched = (
++        result["events"] == expected["expected_events"]
++        and result["ledger_roles"] == expected["ledger_roles"]
++    )
++    result["deterministic_matched"] = deterministic_matched
++    if not deterministic_matched:
++        result["outcome"] = "failed"
++        result["error_kind"] = "deterministic_mismatch"
++        return result
++
++    # Automated test confirmation, explicitly distinct from the browser flow.
++    confirmed = await service.confirm_structure_plan(
++        preview["preview_id"],
++        StructurePlanConfirmationRequest(
++            source_sha256=analysis["source_sha256"],
++            plan_sha256=analysis["plan_sha256"],
++            confirmed=True,
++        ),
++        owner_key=OWNER_KEY, actor=ACTOR, can_import_history=True,
++    )
++    result["confirmation_kind"] = "automated_test"
++    result["confirmed"] = {
++        "status": confirmed["status"],
++        "kind": "automated_test",
++        "event_count": confirmed.get("event_count"),
++        "snapshot_activation_allowed": confirmed.get("snapshot_activation_allowed"),
++    }
++    if confirmed.get("status") != "structure_confirmed_for_import_review":
++        result["outcome"] = "failed"
++        result["error_kind"] = "confirmation_failed"
++        return result
++
++    imported = await service.import_confirmed(
++        ImportMappingRequest.model_validate(confirmed["import_request"]),
++        owner_key=OWNER_KEY, actor=ACTOR, can_import_history=True,
++    )
++    result["imported"] = imported["status"]
++    result["import_kind"] = "automated_test"
++    first = expected["expected_events"][0]
++    result["lookup"] = _lookup(service, first["item_name"], first["item_code"], first["raw_unit"])
++    result["snapshot_events"] = _snapshot_events(service)
++    result["snapshot_unchanged"] = (
++        service.repository.active_metadata() == before_snapshot
++        and service.repository.catalog_version() == before_version
++    )
++    result["outcome"] = "pending"
++    return result
++
++
++def _parse_known(path: Path, file_sha256: str, preview: dict[str, Any]) -> dict[str, Any]:
++    from averon_import.services.one_c_history.xlsx_import import parse_workbook
++
++    if preview["layout_type"] == "hierarchical_grouped":
++        group_mapping = preview["group_field_mapping"]
++        event_mapping = preview["event_field_mapping"]
++    else:
++        group_mapping = {key: None for key in preview["group_field_mapping"]}
++        event_mapping = preview["field_mapping"]
++    parsed = parse_workbook(
++        path,
++        filename="A_known_flat.xlsx",
++        file_sha256=file_sha256,
++        sheet_name=preview["sheet_name"],
++        header_row=preview["header_row"],
++        headers=preview["headers"],
++        layout_type=preview["layout_type"],
++        field_mapping=event_mapping,
++        item_name_parse_strategy=preview["item_name_parse_strategy"],
++        group_header_row=preview.get("group_header_row"),
++        event_header_row=preview.get("event_header_row"),
++        group_headers=preview.get("group_headers"),
++        group_field_mapping=group_mapping,
++        event_field_mapping=event_mapping,
++        group_header_signature=preview.get("group_header_signature"),
++        event_header_signature=preview.get("event_header_signature"),
++    )
++    return {
++        "events": [_normalize_parsed_event(event, event_mapping) for event in parsed.events],
++        "ledger_roles": {str(row.source_row): row.role for row in parsed.row_ledger},
++    }
++
++
++def _normalize_parsed_event(event: Any, event_mapping: dict[str, int | None]) -> dict[str, Any]:
++    cells = {}
++    for field in (
++        "quantity", "reported_unit_price_gross", "amount_gross", "document_date",
++        "document_type", "document_reference", "counterparty", "currency",
++    ):
++        index = event_mapping.get(field)
++        if index is not None:
++            cells[field] = _cell_ref(index + 1, event.source_row)
++    return {
++        "source_row": event.source_row,
++        "item_code": event.item_code,
++        "item_name": event.item_name,
++        "raw_unit": event.raw_unit,
++        "quantity": event.quantity,
++        "reported_unit_price": event.reported_unit_price_gross,
++        "amount": event.amount_gross,
++        "currency_code": event.source_facts.get("currency_code"),
++        "group_source_row": None,
++        "event_source_cells": cells,
++    }
++
++
++def _normalize_event(event: dict[str, Any]) -> dict[str, Any]:
++    return {
++        "source_row": event.get("source_row"),
++        "region_id": event.get("region_id"),
++        "item_code": event.get("item_code"),
++        "item_name": event.get("item_name"),
++        "raw_unit": event.get("raw_unit"),
++        "quantity": event.get("quantity"),
++        "reported_unit_price": event.get("reported_unit_price"),
++        "effective_unit_price": event.get("effective_unit_price"),
++        "amount": event.get("amount"),
++        "price_usable": event.get("price_usable"),
++        "financial_price_usable": event.get("financial_price_usable"),
++        "currency_code": event.get("currency_code"),
++        "operation_kind": event.get("operation_kind"),
++        "group_source_row": event.get("group_source_row"),
++        "event_source_cells": event.get("event_source_cells", {}),
++        "group_source_cells": event.get("group_source_cells", {}),
++    }
++
++
++def _normalize_proposal(candidate: dict[str, Any] | None) -> dict[str, Any] | None:
++    if not isinstance(candidate, dict):
++        return None
++    regions = []
++    for region in candidate.get("regions", []):
++        regions.append({
++            "region_id": region["region_id"],
++            "start_row": region["start_row"],
++            "end_row": region["end_row"],
++            "start_column": region["start_column"],
++            "end_column": region["end_column"],
++            "layout_type": region["layout_type"],
++            "group_header_rows": list(region["group_header_rows"]),
++            "event_header_rows": list(region["event_header_rows"]),
++            "group_fields": {
++                item["field"]: item["column_index"] for item in region["group_field_mappings"]
++            },
++            "event_fields": {
++                item["field"]: item["column_index"] for item in region["event_field_mappings"]
++            },
++        })
++    return {"sheet_name": candidate.get("sheet_name"), "regions": regions}
++
++
++def _lookup(service: OneCHistoryImportService, name: str, code: str, unit: str) -> dict[str, Any]:
++    intent = ProductIntent(
++        source_row_id="p4-6-lookup", source_text=name, normalized_name=name,
++        article=code, unit=unit, model="", required_attributes={}, search_queries=[],
++    )
++    lookup = OneCHistoryProvider(service.repository).lookup(intent)
++    return {
++        "outcome": lookup.outcome.value,
++        "price": str(lookup.selected_offer.price) if lookup.selected_offer is not None else None,
++    }
++
++
++def _snapshot_events(service: OneCHistoryImportService) -> list[dict[str, Any]]:
++    snapshot = service.repository.read_catalog_snapshot()
++    if snapshot is None:
++        return []
++    result = []
++    for item in snapshot.items:
++        for event in item.events:
++            result.append({
++                "item_code": item.source_item_code,
++                "item_name": item.display_name,
++                "source_row": event.source_row,
++                "quantity": str(event.quantity),
++                "reported_unit_price": str(event.reported_unit_price_gross),
++                "amount": str(event.amount_gross),
++                "currency_code": event.currency_code,
++            })
++    result.sort(key=lambda entry: entry["source_row"])
++    return result
++
++
++def _compare(case_id: str, actual: dict[str, Any]) -> list[str]:
++    expected = EXPECTED[case_id]
++    failures: list[str] = []
++    preview = actual["preview"]
++    if preview["structure_plan_required"] != expected["structure_plan_required"]:
++        failures.append("structure_plan_required mismatch")
++    if preview["mapping_required"] != expected["mapping_required"]:
++        failures.append("mapping_required mismatch")
++
++    outcome = actual.get("outcome")
++    if outcome == "blocked":
++        failures.append(f"blocked: {actual.get('error_kind') or 'unknown'}")
++    elif outcome == "failed":
++        failures.append(f"failed: {actual.get('error_kind') or 'unknown'}")
++
++    # A scenario that reached the evaluation stage is checked unconditionally,
++    # even while its outcome is still "pending": pending must never hide wrong
++    # events, ledger, lookup or snapshot results.
++    completed = outcome in {"pending", "passed"}
++
++    if case_id == "A_known_flat":
++        if completed:
++            if actual["imported"] != "succeeded":
++                failures.append("deterministic import did not succeed")
++            if actual.get("snapshot_unchanged") is not False:
++                failures.append("deterministic import did not activate a snapshot")
++    elif case_id == "C_ambiguous_summary":
++        if completed:
++            if actual["analysis_status"] != "rejected":
++                failures.append("ambiguous document was not safely refused")
++            if actual.get("confirmed") is not None or actual.get("imported") is not None:
++                failures.append("ambiguous document was confirmed or imported")
++            if actual.get("snapshot_unchanged") is not True:
++                failures.append("ambiguous document changed the active snapshot")
++    else:
++        if completed:
++            if (actual.get("confirmation_kind") != "automated_test"
++                    or actual["confirmed"] is None
++                    or actual["confirmed"]["status"] != "structure_confirmed_for_import_review"):
++                failures.append("structure was not confirmed by the automated test step")
++            if actual["imported"] != "succeeded":
++                failures.append("structured import did not succeed")
++            if actual.get("snapshot_unchanged") is not False:
++                failures.append("structured import did not activate a snapshot")
++
++    if completed:
++        if actual["events"] != expected["expected_events"]:
++            failures.append("events or source lineage differ from the frozen expectation")
++        if actual["ledger_roles"] != expected["ledger_roles"]:
++            failures.append("row-ledger roles differ from the frozen expectation")
++        if "lookup" in expected and actual["lookup"] != expected["lookup"]:
++            failures.append(f"lookup expected {expected['lookup']}, got {actual['lookup']}")
++
++        expected_snapshot = sorted([
++            {
++                "item_code": event["item_code"], "item_name": event["item_name"],
++                "source_row": event["source_row"], "quantity": event["quantity"],
++                "reported_unit_price": event["reported_unit_price"], "amount": event["amount"],
++                "currency_code": event["currency_code"],
++            }
++            for event in expected["expected_events"]
++        ], key=lambda entry: entry["source_row"])
++        if case_id != "C_ambiguous_summary" and actual["snapshot_events"] != expected_snapshot:
++            failures.append("activated snapshot differs from the frozen expectation")
++    return failures
++
++
++def _privacy_failures(provider: FakeTrialProvider) -> list[str]:
++    banned = [
++        "ART-1", "WASH-1", "Клапан серия А", "Шайба усиленная", "TDSheet",
++        "grouped-a", "grouped-b", "KNOWN-1", "Клапан М-500", "2026-08-01",
++    ]
++    failures = []
++    for call in provider.calls:
++        serialized = json.dumps(call["serialized"], ensure_ascii=False)
++        for token in banned:
++            if token in serialized:
++                failures.append(f"{call['case_id']}: provider request leaks {token!r}")
++        for source in (document_bytes("A_known_flat"), document_bytes("B_grouped_reordered")):
++            import hashlib
++
++            if hashlib.sha256(source).hexdigest() in serialized:
++                failures.append(f"{call['case_id']}: provider request leaks a document hash")
++    return failures
++
++
++async def _run_trial(
++    *,
++    provider_factory: Callable[[], Any],
++    max_request_bytes: int,
++    stop_requested: Callable[[], bool] | None = None,
++    factory_context: dict[str, Any] | None = None,
++) -> tuple[dict[str, Any], list[str]]:
++    with tempfile.TemporaryDirectory(prefix="averon-p46-trial-") as directory:
++        root = Path(directory)
++        service = OneCHistoryImportService(OneCHistoryRepository(root / "data"))
++        service.temp_root = root / "temp"
++        service.temp_root.mkdir(parents=True, exist_ok=True)
++        service.structure_ai_enabled = True
++        service.structure_ai_provider_factory = provider_factory
++
++        results: dict[str, Any] = {
++            case_id: {
++                "case_id": case_id,
++                "outcome": "not_run",
++                "failures": [],
++            }
++            for case_id in CASE_IDS
++        }
++        failures: list[str] = []
++        for case_id in CASE_IDS:
++            if stop_requested is not None and stop_requested():
++                failures.append("operator requested an immediate stop")
++                break
++            try:
++                actual = await _run_case(service, case_id, factory_context)
++            except TrialStop as exc:
++                results[case_id] = {
++                    "case_id": case_id, "outcome": "blocked",
++                    "error_kind": "budget_or_stop_guard", "failures": [f"hard stop: {exc}"],
++                }
++                failures.append(f"{case_id}: hard stop: {exc}")
++                break
++            except Exception as exc:  # noqa: BLE001 - report type only, never the text
++                results[case_id] = {
++                    "case_id": case_id, "outcome": "blocked",
++                    "error_kind": f"exception_{type(exc).__name__}", "failures": [type(exc).__name__],
++                }
++                failures.append(f"{case_id}: {type(exc).__name__}")
++                break
++            actual["failures"] = _compare(case_id, actual)
++            if actual["failures"]:
++                # Any concrete error must override pending/passed. Blocked stays
++                # blocked because the cause is inconclusive rather than wrong.
++                if actual.get("outcome") != "blocked":
++                    actual["outcome"] = "failed"
++            elif actual.get("outcome") == "pending":
++                actual["outcome"] = "passed"
++            results[case_id] = actual
++            failures.extend(f"{case_id}: {failure}" for failure in actual["failures"])
++            if actual["outcome"] != "passed":
++                break
++        report = {
++            "trial_version": TRIAL_VERSION,
++            "generated_at": datetime.now(timezone.utc).isoformat(),
++            "max_request_bytes": max_request_bytes,
++            "cases": results,
++            "failures": failures,
++            "global_failures": [],
++        }
++        return report, failures
++
++
++@dataclass
++class TrialRun:
++    report: dict[str, Any]
++    failures: list[str]
++    guard: dict[str, Any]
++    provider_calls: int = 0
++    serialized_requests: list[dict[str, Any]] = field(default_factory=list)
++
++
++def run_dry_run(*, out_dir: Path | None = None) -> TrialRun:
++    """Offline rehearsal with a fake provider and a network-blocking transport."""
++
++    responses = {case_id: _fake_response(case_id, "") for case_id in CASE_IDS if case_id != "A_known_flat"}
++    provider = FakeTrialProvider(responses, case_ids=["B_grouped_reordered", "C_ambiguous_summary"])
++    guard = PhysicalRequestGuard(
++        transport=lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("network disabled")),
++    )
++    with guard:
++        report, failures = asyncio.run(
++            _run_trial(provider_factory=lambda: provider, max_request_bytes=QWEN_REQUEST_MAX_BYTES)
++        )
++    privacy = _privacy_failures(provider)
++    global_failures = list(privacy)
++    if len(provider.calls) != 2:
++        global_failures.append(f"fake AI calls expected 2, got {len(provider.calls)}")
++    if guard.records:
++        global_failures.append("dry-run attempted a physical network call")
++    failures.extend(global_failures)
++    report["fake_provider_calls"] = len(provider.calls)
++    report["privacy_failures"] = privacy
++    report["physical_guard"] = guard.summary()
++    report["provider_diagnostics"] = [
++        {"case_id": call["case_id"], "usage_available": False, "diagnostics": {}}
++        for call in provider.calls
++    ]
++    report["failures"] = failures
++    report["global_failures"] = global_failures
++    report["quality"] = _quality_section(report)
++    if out_dir is not None:
++        _write_outputs(out_dir, report, provider)
++    return TrialRun(
++        report=report,
++        failures=failures,
++        guard=guard.summary(),
++        provider_calls=len(provider.calls),
++        serialized_requests=[call["serialized"] for call in provider.calls],
++    )
++
++
++TRIAL_STATE_DIRNAME = "averon-p4-6-qwen-trial-state"
++REPEAT_CONFIRMATION_TOKEN = "I_ACCEPT_REPEAT_REAL_CHARGES"
++
++
++def trial_state_dir() -> Path:
++    return Path(tempfile.gettempdir()) / TRIAL_STATE_DIRNAME
++
++
++def _acquire_machine_lock(state_dir: Path) -> Path:
++    """One live trial per machine, regardless of the --out directory."""
++    state_dir.mkdir(parents=True, exist_ok=True)
++    lock_path = state_dir / "live.lock"
++    fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
++    try:
++        os.write(fd, str(os.getpid()).encode("ascii"))
++    finally:
++        os.close(fd)
++    return lock_path
++
++
++def _completed_marker(state_dir: Path) -> Path:
++    return state_dir / "completed.json"
++
++
++def _has_completed_trial(state_dir: Path) -> bool:
++    return _completed_marker(state_dir).is_file()
++
++
++def _mark_started(state_dir: Path) -> None:
++    """Persist the intent to spend before the first paid connection."""
++    state_dir.mkdir(parents=True, exist_ok=True)
++    _completed_marker(state_dir).write_text(
++        json.dumps({
++            "started_at": datetime.now(timezone.utc).isoformat(),
++            "status": "started",
++            "physical_requests": None,
++        }, ensure_ascii=False),
++        encoding="utf-8",
++    )
++
++
++def _mark_completed(state_dir: Path, report: dict[str, Any], guard_summary: dict[str, Any]) -> None:
++    state_dir.mkdir(parents=True, exist_ok=True)
++    _completed_marker(state_dir).write_text(
++        json.dumps({
++            "completed_at": datetime.now(timezone.utc).isoformat(),
++            "status": "completed",
++            "physical_requests": guard_summary.get("physical_requests"),
++            "stopped_reason": guard_summary.get("stopped_reason"),
++            "overall_status": (report.get("quality") or {}).get("overall_status"),
++        }, ensure_ascii=False),
++        encoding="utf-8",
++    )
++
++
++def _collect_provider_diagnostics(instances: list[dict[str, Any]]) -> list[dict[str, Any]]:
++    result = []
++    allowed = {"http_status", "latency_ms", "body_bytes", "finish_reason", "usage", "error_category"}
++    for item in instances:
++        diagnostics = dict(getattr(item["provider"], "last_call_diagnostics", {}) or {})
++        filtered = {key: value for key, value in diagnostics.items() if key in allowed}
++        result.append({
++            "case_id": item.get("case_id"),
++            "usage_available": isinstance(filtered.get("usage"), dict),
++            "diagnostics": filtered,
++        })
++    return result
++
++
++def run_live(
++    *,
++    out_dir: Path,
++    allow_real_provider: bool,
++    stop_file: Path | None = None,
++    state_dir: Path | None = None,
++) -> TrialRun:
++    """Run the real provider only when the full, verifiable envelope is present.
++
++    The machine lock covers the previous-trial check, the repeat confirmation,
++    the run itself and the durable spend marker, so a crash cannot silently
++    enable a second paid attempt.
++    """
++
++    preflight = build_preflight(allow_real_provider=allow_real_provider)
++    state_dir = state_dir or trial_state_dir()
++    if not preflight["ok"]:
++        report = {
++            "trial_version": TRIAL_VERSION,
++            "mode": "live",
++            "blocked": True,
++            "preflight": preflight,
++            "failures": list(preflight["blockers"]),
++        }
++        _write_outputs(out_dir, report, None)
++        return TrialRun(report=report, failures=report["failures"], guard={})
++
++    out_dir.mkdir(parents=True, exist_ok=True)
++    try:
++        lock_path = _acquire_machine_lock(state_dir)
++    except FileExistsError:
++        report = {
++            "trial_version": TRIAL_VERSION,
++            "mode": "live",
++            "blocked": True,
++            "preflight": preflight,
++            "failures": ["another_live_trial_is_running"],
++        }
++        _write_outputs(out_dir, report, None)
++        return TrialRun(report=report, failures=report["failures"], guard={})
++
++    try:
++        if _has_completed_trial(state_dir) and (
++            os.environ.get("AVERON_QWEN_TRIAL_REPEAT_CONFIRM", "").strip() != REPEAT_CONFIRMATION_TOKEN
++        ):
++            report = {
++                "trial_version": TRIAL_VERSION,
++                "mode": "live",
++                "blocked": True,
++                "preflight": preflight,
++                "failures": ["previous_paid_trial_requires_repeat_confirmation"],
++            }
++            _write_outputs(out_dir, report, None)
++            return TrialRun(report=report, failures=report["failures"], guard={})
++
++        # Persist the spend intent before any provider instance or request exists.
++        _mark_started(state_dir)
++
++        settings = _provider_settings(preflight)
++        guard = PhysicalRequestGuard(
++            seconds=float(preflight["seconds"]),
++            stop_file=stop_file,
++            allowed_url=f"{settings.base_url}/chat/completions",
++            allowed_model=settings.model,
++            max_output_tokens=QWEN_MAX_OUTPUT_TOKENS,
++        )
++        context: dict[str, Any] = {"case_id": None, "instances": []}
++
++        def factory() -> OpenAICompatibleProvider:
++            provider = OpenAICompatibleProvider(
++                settings=settings,
++                timeout_seconds=min(QWEN_SOCKET_TIMEOUT_SECONDS, guard.remaining_seconds()),
++                temperature=0.0,
++                max_tokens=QWEN_MAX_OUTPUT_TOKENS,
++                max_response_bytes=PLAN_MAX_BYTES,
++            )
++            context["instances"].append({"case_id": context["case_id"], "provider": provider})
++            return provider
++
++        try:
++            with guard:
++                report, failures = asyncio.run(
++                    _run_trial(
++                        provider_factory=factory,
++                        max_request_bytes=QWEN_REQUEST_MAX_BYTES,
++                        stop_requested=(stop_file.exists if stop_file is not None else None),
++                        factory_context=context,
++                    )
++                )
++        except BaseException:
++            # A crash after a physical request still consumed paid budget.
++            _mark_completed(state_dir, {}, guard.summary())
++            raise
++
++        report["mode"] = "live"
++        report["preflight"] = preflight
++        report["physical_guard"] = guard.summary()
++        report["provider_diagnostics"] = _collect_provider_diagnostics(context["instances"])
++        report["failures"] = failures
++        report.setdefault("global_failures", [])
++        report["quality"] = _quality_section(report)
++        _mark_completed(state_dir, report, guard.summary())
++        _write_outputs(out_dir, report, None)
++        return TrialRun(report=report, failures=failures, guard=guard.summary())
++    finally:
++        lock_path.unlink(missing_ok=True)
++
++
++
++
++def _case_outcome(cases: dict[str, Any], case_id: str) -> str:
++    case = cases.get(case_id) or {}
++    outcome = case.get("outcome")
++    return outcome if outcome in {"passed", "failed", "blocked", "not_run"} else "not_run"
++
++
++def _overall_status(statuses: dict[str, str]) -> str:
++    values = list(statuses.values())
++    if all(value == "not_run" for value in values):
++        return "not_run"
++    if "failed" in values:
++        return "failed"
++    if "blocked" in values or "not_run" in values:
++        return "blocked"
++    return "passed"
++
++
++def _quality_section(report: dict[str, Any]) -> dict[str, Any]:
++    cases = report.get("cases", {})
++    statuses = {case_id: _case_outcome(cases, case_id) for case_id in CASE_IDS}
++    b = cases.get("B_grouped_reordered") or {}
++    c = cases.get("C_ambiguous_summary") or {}
++    b_status = statuses["B_grouped_reordered"]
++    c_status = statuses["C_ambiguous_summary"]
++
++    b_proposal = None if b_status in {"not_run", "blocked"} else (
++        True if b_status == "passed" and b.get("proposal_matched") is True else False
++    )
++    b_deterministic = None if b_status in {"not_run", "blocked"} else (
++        True if b_status == "passed" and b.get("deterministic_matched") is True else False
++    )
++    c_rejected = None if c_status in {"not_run", "blocked"} else (
++        True if c_status == "passed" and c.get("analysis_status") == "rejected" else False
++    )
++    if c_status in {"not_run", "blocked"}:
++        c_activation = None
++    elif c_status == "passed":
++        c_activation = False if c.get("snapshot_unchanged") is True else True
++    else:
++        c_activation = True
++    overall = _overall_status(statuses)
++    if report.get("global_failures") and overall != "failed":
++        # Privacy failures, request-count errors and other global failures are
++        # never masked by a green per-case outcome.
++        overall = "failed"
++    return {
++        "overall_status": overall,
++        "cases": statuses,
++        "proposal_quality_is_separate_from_import_correctness": True,
++        "B_proposal_matched_frozen_structure": b_proposal,
++        "B_deterministic_import_matched_frozen_events": b_deterministic,
++        "C_proposal_safely_rejected": c_rejected,
++        "C_snapshot_activation_allowed": c_activation,
++        "C_previous_snapshot_unchanged": (
++            c.get("snapshot_unchanged") if c_status in {"passed", "failed"} else None
++        ),
++        "C_rejection_kind": c.get("rejection_kind"),
++        "validator_acceptance_does_not_prove_interpretation": True,
++    }
++
++
++def _write_outputs(out_dir: Path, report: dict[str, Any], provider: FakeTrialProvider | None) -> None:
++    out_dir.mkdir(parents=True, exist_ok=True)
++    for case_id in CASE_IDS:
++        (out_dir / EXPECTED[case_id]["file"]).write_bytes(document_bytes(case_id))
++    (out_dir / "expectations.json").write_text(
++        json.dumps(expectations(), ensure_ascii=False, indent=1), encoding="utf-8",
++    )
++    (out_dir / "report.json").write_text(
++        json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8",
++    )
++    if provider is not None:
++        (out_dir / "fake_provider_requests.json").write_text(
++            json.dumps(
++                [{"case_id": call["case_id"], "messages": call["serialized"]} for call in provider.calls],
++                ensure_ascii=False, indent=1,
++            ),
++            encoding="utf-8",
++        )
++
++
++def main(argv: list[str] | None = None) -> int:
++    parser = argparse.ArgumentParser(description="P4.6 controlled real-Qwen structural trial")
++    sub = parser.add_subparsers(dest="command", required=True)
++    for name in ("prepare", "dry-run"):
++        command = sub.add_parser(name)
++        command.add_argument("--out", type=Path, required=True)
++    live = sub.add_parser("live")
++    live.add_argument("--out", type=Path, required=True)
++    live.add_argument("--allow-real-provider", action="store_true")
++    live.add_argument("--stop-file", type=Path, default=None)
++    args = parser.parse_args(argv)
++
++    if args.command == "prepare":
++        args.out.mkdir(parents=True, exist_ok=True)
++        for case_id in CASE_IDS:
++            (args.out / EXPECTED[case_id]["file"]).write_bytes(document_bytes(case_id))
++        (args.out / "expectations.json").write_text(
++            json.dumps(expectations(), ensure_ascii=False, indent=1), encoding="utf-8",
++        )
++        print(json.dumps({"prepared": str(args.out), "documents": [EXPECTED[c]["file"] for c in CASE_IDS]}))
++        return 0
++
++    if args.command == "dry-run":
++        run = run_dry_run(out_dir=args.out)
++        print(json.dumps({
++            "failures": run.failures,
++            "fake_provider_calls": run.provider_calls,
++            "physical_requests": run.guard.get("physical_requests"),
++            "out": str(args.out),
++        }, ensure_ascii=False))
++        return 0 if not run.failures else 1
++
++    try:
++        run = run_live(
++            out_dir=args.out,
++            allow_real_provider=args.allow_real_provider,
++            stop_file=args.stop_file,
++        )
++    except TrialStop as exc:
++        print(json.dumps({"blocked": True, "reason": str(exc)}))
++        return 2
++    print(json.dumps({"failures": run.failures, "guard": run.guard}, ensure_ascii=False))
++    return 0 if not run.failures else 1
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/qwen_trial_app.py b/scripts/qwen_trial_app.py
+new file mode 100644
+index 000000000..200bb0d76
+--- /dev/null
++++ b/scripts/qwen_trial_app.py
+@@ -0,0 +1,177 @@
++"""Isolated local app for the P4.6 browser rehearsal (fake provider only).
++
++The launcher never accepts an existing application data directory. It creates a
++fresh temporary directory (or an explicitly empty one under the system temp
++root), refuses to touch existing accounts, binds to loopback only and installs a
++process-wide loopback-only network guard so the rehearsal cannot reach external
++AI providers.
++"""
++
++from __future__ import annotations
++
++import argparse
++import json
++import os
++from pathlib import Path
++import sys
++import tempfile
++import urllib.parse
++import urllib.request
++
++ROOT = Path(__file__).resolve().parents[1]
++if str(ROOT) not in sys.path:
++    sys.path.insert(0, str(ROOT))
++
++from scripts.one_c_history_qwen_trial import _fake_response
++
++
++class RehearsalSafetyError(RuntimeError):
++    """A safe, non-secret reason why the browser rehearsal cannot start."""
++
++
++def _real_data_roots() -> list[Path]:
++    roots = []
++    for variable in ("LOCALAPPDATA", "APPDATA"):
++        value = os.environ.get(variable, "").strip()
++        if value:
++            roots.append(Path(value) / "Averon")
++    roots.append(Path.home() / "Averon")
++    return roots
++
++
++def prepare_rehearsal_data_dir(path: Path | None = None) -> Path:
++    """Create or validate a disposable data directory under the temp root."""
++    temp_root = Path(tempfile.gettempdir()).resolve()
++    if path is None:
++        return Path(tempfile.mkdtemp(prefix="averon-p4-6-browser-"))
++    candidate = Path(path).expanduser().resolve()
++    try:
++        candidate.relative_to(temp_root)
++    except ValueError as exc:
++        raise RehearsalSafetyError("rehearsal data dir must live under the system temp root") from exc
++    for real_root in _real_data_roots():
++        try:
++            candidate.relative_to(real_root.resolve())
++        except ValueError:
++            continue
++        raise RehearsalSafetyError("rehearsal data dir must not point at real application data")
++    if candidate.exists():
++        if not candidate.is_dir():
++            raise RehearsalSafetyError("rehearsal data dir must be a directory")
++        if any(candidate.iterdir()):
++            raise RehearsalSafetyError("rehearsal data dir must be new or empty")
++    else:
++        candidate.mkdir(parents=True)
++    if os.environ.get("AVERON_DATA_DIR", "").strip():
++        raise RehearsalSafetyError("AVERON_DATA_DIR must not be preset for the rehearsal")
++    return candidate
++
++
++def validate_loopback_host(host: str) -> str:
++    value = str(host).strip().casefold()
++    if value not in {"127.0.0.1", "localhost", "::1"}:
++        raise RehearsalSafetyError("the rehearsal must bind to a loopback address")
++    return str(host).strip()
++
++
++def prepare_admin(data_dir: Path, username: str, password: str) -> None:
++    """Bootstrap an admin only in a brand-new store; never modify existing users."""
++    from averon_import.services.account_auth import AccountRepository
++
++    repository = AccountRepository(data_dir / "auth")
++    if repository.list_users(limit=1, offset=0):
++        raise RehearsalSafetyError("existing accounts are present; refusing to modify them")
++    repository.bootstrap_admin(username, password)
++
++
++def install_loopback_only_network(target: object | None = None) -> None:
++    """Refuse every outbound request that is not aimed at the loopback interface."""
++    target = target or urllib.request
++    original = getattr(target, "urlopen", urllib.request.urlopen)
++    if getattr(target, "_averon_rehearsal_guard", False):
++        return
++
++    def guarded(request, *args, **kwargs):
++        url = request.full_url if hasattr(request, "full_url") else str(request)
++        host = (urllib.parse.urlsplit(url).hostname or "").casefold()
++        if host not in {"127.0.0.1", "localhost", "::1"}:
++            raise RehearsalSafetyError("outbound network is disabled during the browser rehearsal")
++        return original(request, *args, **kwargs)
++
++    target.urlopen = guarded
++    target._averon_rehearsal_guard = True
++
++
++class BrowserRehearsalProvider:
++    configured = True
++    key = "fake-yandex"
++    model = "fake-qwen-structural"
++
++    def __init__(self) -> None:
++        self.calls: list[str | None] = []
++
++    def complete(self, messages: list[dict[str, str]], **_: object) -> str:
++        case_id: str | None = None
++        try:
++            user_content = messages[1]["content"]
++            payload = json.loads(user_content.split("\n", 1)[1])
++            context = payload["context"]
++            if context.get("sheet_max_column") == 10 and context.get("sheet_max_row") == 8:
++                case_id = "B_grouped_reordered"
++            elif context.get("sheet_max_column") == 2 and context.get("sheet_max_row") == 3:
++                case_id = "C_ambiguous_summary"
++        except Exception:
++            case_id = None
++        self.calls.append(case_id)
++        return json.dumps(_fake_response(case_id, "") if case_id else {}, ensure_ascii=False)
++
++
++def main() -> int:
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--data-dir", type=Path, default=None)
++    parser.add_argument("--host", default="127.0.0.1")
++    parser.add_argument("--port", type=int, default=8765)
++    parser.add_argument("--admin-user", default="trial-admin")
++    args = parser.parse_args()
++
++    try:
++        host = validate_loopback_host(args.host)
++        data_dir = prepare_rehearsal_data_dir(args.data_dir)
++        password = os.environ.get("AVERON_TRIAL_ADMIN_PASSWORD", "").strip()
++        if not password:
++            raise RehearsalSafetyError("AVERON_TRIAL_ADMIN_PASSWORD is required")
++        os.environ["AVERON_DATA_DIR"] = str(data_dir)
++        os.environ["AVERON_AUTH_MODE"] = "session"
++        for name in (
++            "AVERON_YANDEX_AI_API_KEY", "AVERON_YANDEX_VISION_API_KEY",
++            "AVERON_LEMANA_B2B_CLIENT_SECRET", "AVERON_ETM_IPRO_PASSWORD",
++        ):
++            os.environ.pop(name, None)
++        prepare_admin(data_dir, args.admin_user, password)
++        install_loopback_only_network()
++
++        from averon_import import main as app_main
++
++        provider = BrowserRehearsalProvider()
++        app_main.one_c_history_service.structure_ai_enabled = True
++        app_main.one_c_history_service.structure_ai_provider_factory = lambda: provider
++    except RehearsalSafetyError as exc:
++        print(json.dumps({"blocked": True, "reason": str(exc)}), flush=True)
++        return 2
++
++    print(json.dumps({
++        "url": f"http://{host}:{args.port}",
++        "data_dir": str(data_dir),
++        "admin_user": args.admin_user,
++        "provider": provider.model,
++        "loopback_only": True,
++        "real_provider_calls": False,
++    }), flush=True)
++    import uvicorn
++
++    uvicorn.run(app_main.app, host=host, port=args.port, log_level="warning")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/tests/js/one_c_history_lifecycle.cjs b/tests/js/one_c_history_lifecycle.cjs
+index 2ec3783bd..d993aa2f8 100644
+--- a/tests/js/one_c_history_lifecycle.cjs
++++ b/tests/js/one_c_history_lifecycle.cjs
+@@ -309,6 +309,8 @@ async function main() {
+   await stalePromise;
+   assert.equal(state.oneCHistory.preview.preview_id, "replacement-preview");
+   assert.equal(state.oneCHistory.structurePlanInspection, null, "a late AI response must not replace the current preview candidate");
++  assert.equal(node("#one-c-history-structure-ai-run").disabled, false,
++    "the AI action must become available as soon as a structural preview is rendered");
+   state.oneCHistory.busy = false;
+ 
+   responses.push({ status: "timeout" });
+diff --git a/tests/test_one_c_history_lifecycle.py b/tests/test_one_c_history_lifecycle.py
+index ee5cfee5b..346924cc1 100644
+--- a/tests/test_one_c_history_lifecycle.py
++++ b/tests/test_one_c_history_lifecycle.py
+@@ -773,8 +773,10 @@ def test_qwen_provider_receives_complete_contract_generated_from_validator_const
+     assert contract["region_constraints"]["flat_requires_empty_group_field_mappings"] is True
+     context = prompt_payload["context"]
+     assert shape["sheet_name_value"]["must_equal"] == "context.sheet_identifier"
+-    assert context["sheet_identifier"] == qwen_sheet_identifier("TDSheet")
++    assert context["sheet_identifier"] == qwen_sheet_identifier("TDSheet") == "sheet_1"
+     assert "sheet_name" not in context and "sheet_names" not in context
++    assert "source_sha256" not in context
++    assert hashlib.sha256(source).hexdigest() not in json.dumps(provider.calls[0][0], ensure_ascii=False)
+     assert len(json.dumps(provider.calls[0][0], ensure_ascii=False, separators=(",", ":")).encode("utf-8")) <= QWEN_REQUEST_MAX_BYTES
+ 
+ 
+@@ -825,6 +827,29 @@ def test_qwen_contract_templates_are_accepted_by_the_real_validator():
+     assert validate_interpretation_plan_candidate(extra_mapping) is False
+ 
+ 
++def test_qwen_sheet_identifier_is_neutral_and_binding_is_server_side():
++    regions = [deepcopy(qwen_plan_contract()["response_shape"]["region_templates"]["flat"])]
++    assert qwen_sheet_identifier("ООО «Ромашка»") == qwen_sheet_identifier("TDSheet") == "sheet_1"
++
++    accepted = complete_qwen_structure_candidate(
++        {"sheet_name": "sheet_1", "regions": deepcopy(regions)},
++        "b" * 64,
++        sheet_identifier="sheet_1",
++        selected_sheet_name="ООО «Ромашка»",
++    )
++    assert accepted is not None and accepted["sheet_name"] == "ООО «Ромашка»"
++    assert validate_interpretation_plan_candidate(accepted) is True
++
++    # Changing the alias to any legacy or raw value is rejected before validation.
++    for wrong in ("sheet_deadbeef0000", "ООО «Ромашка»", "TDSheet", ""):
++        assert complete_qwen_structure_candidate(
++            {"sheet_name": wrong, "regions": deepcopy(regions)},
++            "b" * 64,
++            sheet_identifier="sheet_1",
++            selected_sheet_name="ООО «Ромашка»",
++        ) is None
++
++
+ def test_qwen_context_supports_informative_grouped_and_multisection_structure(api, tmp_path):
+     main, service, current = api
+     main._p44_test_user = current["user"]
+@@ -876,8 +901,10 @@ def test_qwen_context_never_sends_financial_or_supplier_document_values(api, tmp
+     ):
+         assert secret not in serialized
+     assert result["sheet_name"] == "TDSheet"
+-    assert result["context"]["sheet_identifier"] == qwen_sheet_identifier("TDSheet")
++    assert result["context"]["sheet_identifier"] == qwen_sheet_identifier("TDSheet") == "sheet_1"
+     assert "sheet_name" not in result["context"]
++    assert "source_sha256" not in result["context"]
++    assert hashlib.sha256(source).hexdigest() not in serialized
+     assert "column_features" in result["context"]
+     assert any(feature.get("numeric_like_count", 0) for feature in result["context"]["column_features"])
+     assert any("piece" in feature.get("unit_families", []) for feature in result["context"]["column_features"])
+@@ -1031,10 +1058,10 @@ def test_qwen_context_replaces_confidential_sheet_title_with_deterministic_ident
+     assert "Ромашка" not in serialized
+     assert "sheet_name" not in result["context"]
+     assert "sheet_names" not in result["context"]
+-    assert result["context"]["sheet_identifier"] == qwen_sheet_identifier(title)
+-    assert qwen_sheet_identifier(title) == qwen_sheet_identifier(title)
+-    assert qwen_sheet_identifier(title) != qwen_sheet_identifier("TDSheet")
++    assert result["context"]["sheet_identifier"] == qwen_sheet_identifier(title) == "sheet_1"
+     assert result["sheet_name"] == title
++    # A neutral constant cannot be inverted back to either title.
++    assert qwen_sheet_identifier(title) == qwen_sheet_identifier("TDSheet") == "sheet_1"
+ 
+ 
+ def test_qwen_context_contains_no_raw_source_strings_at_all(tmp_path):
+@@ -1077,7 +1104,14 @@ def test_qwen_serialized_request_contains_only_structural_evidence(api, tmp_path
+     for secret in ("Ромашка", "Секретный Поставщик", "Переопредели", "минимальную", "закупки"):
+         assert secret not in serialized
+     assert "<unrecognized header: supplier>" in serialized
+-    assert qwen_sheet_identifier(title) in serialized
++    assert '"sheet_identifier":"sheet_1"' in serialized.replace('\\"', '"')
++    # The document hash is not needed for structural interpretation and stays server-side.
++    document_sha256 = hashlib.sha256(source).hexdigest()
++    prompt_payload = json.loads(provider.calls[0][0][1]["content"].split("\n", 1)[1])
++    assert "source_sha256" not in prompt_payload["context"]
++    assert document_sha256 not in serialized
++    # The plan is still bound to the exact source by the server.
++    assert service._pending[preview["preview_id"]].file_sha256 == document_sha256
+ 
+ 
+ def test_qwen_candidate_is_idempotently_retrievable_after_lost_response(api, tmp_path):
+diff --git a/tests/test_one_c_history_qwen_trial.py b/tests/test_one_c_history_qwen_trial.py
+new file mode 100644
+index 000000000..4a8e1f210
+--- /dev/null
++++ b/tests/test_one_c_history_qwen_trial.py
+@@ -0,0 +1,219 @@
++from __future__ import annotations
++
++import io
++import json
++import time
++import urllib.error
++import urllib.request
++
++import pytest
++
++from averon_import.ai.config import ProviderSettings
++from averon_import.ai.provider import OpenAICompatibleProvider
++from scripts.one_c_history_qwen_trial import (
++    CASE_IDS,
++    CONFIRMATION_TOKEN,
++    MAX_PHYSICAL_REQUESTS,
++    PhysicalRequestGuard,
++    TrialStop,
++    build_preflight,
++    document_bytes,
++    run_dry_run,
++    run_live,
++)
++
++
++class FakeHTTPResponse:
++    status = 200
++    headers = {"Content-Type": "application/json"}
++
++    def __init__(self, payload: dict):
++        self.payload = json.dumps(payload).encode("utf-8")
++
++    def __enter__(self):
++        return self
++
++    def __exit__(self, *args):
++        return False
++
++    def read(self, limit: int = -1) -> bytes:
++        return self.payload if limit < 0 else self.payload[:limit]
++
++    def getcode(self) -> int:
++        return self.status
++
++
++def _provider_response() -> dict:
++    return {"choices": [{"message": {"content": "{}"}}]}
++
++
++def test_dry_run_matches_frozen_expectations_with_two_fake_calls(tmp_path):
++    run = run_dry_run(out_dir=tmp_path)
++
++    assert run.failures == []
++    assert run.report["cases"][CASE_IDS[0]]["preview"]["structure_plan_required"] is False
++    assert run.report["cases"][CASE_IDS[1]]["analysis_status"] == "candidate_verified_for_human_confirmation"
++    assert run.report["cases"][CASE_IDS[2]]["analysis_status"] == "rejected"
++    # Exactly one fake call for the interpretable document and one for the
++    # ambiguous document; the known format never reaches AI.
++    assert run.provider_calls == 2
++    assert [message["role"] for message in run.serialized_requests[0]] == ["system", "user"]
++    assert run.guard["physical_requests"] == 0
++    assert run.report["privacy_failures"] == []
++
++    files = sorted(path.name for path in tmp_path.iterdir())
++    assert files == [
++        "A_known_flat.xlsx",
++        "B_grouped_reordered.xlsx",
++        "C_ambiguous_summary.xlsx",
++        "expectations.json",
++        "fake_provider_requests.json",
++        "report.json",
++    ]
++    saved = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
++    assert saved["failures"] == []
++
++
++def test_fake_provider_requests_contain_no_gold_maps_or_source_values(tmp_path):
++    run = run_dry_run(out_dir=tmp_path)
++    banned = (
++        "ART-1", "WASH-1", "Клапан серия А", "Шайба усиленная", "TDSheet",
++        "grouped-a", "grouped-b", "KNOWN-1", "Клапан М-500",
++    )
++    for messages in run.serialized_requests:
++        serialized = json.dumps(messages, ensure_ascii=False)
++        assert "sheet_1" in serialized
++        assert "response_shape" in serialized
++        for token in banned:
++            assert token not in serialized
++        for case_id in CASE_IDS:
++            assert __import__("hashlib").sha256(document_bytes(case_id)).hexdigest() not in serialized
++        assert len(json.dumps(messages, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) <= 64 * 1024
++
++
++def test_physical_guard_counts_auth_retries_and_stops_at_two():
++    calls = []
++
++    def transport(request, timeout):
++        calls.append(timeout)
++        if len(calls) == 1:
++            raise urllib.error.HTTPError(request.full_url, 401, "denied", {}, io.BytesIO(b"x"))
++        return FakeHTTPResponse(_provider_response())
++
++    settings = ProviderSettings(
++        key="yandex", label="trial", base_url="https://ai.example/v1",
++        model="gpt://folder/qwen/test", api_key="fake-trial-key",
++        auth_schemes=("Bearer", "Api-Key"),
++    )
++    provider = OpenAICompatibleProvider(settings, timeout_seconds=5, temperature=0, max_tokens=64)
++    guard = PhysicalRequestGuard(limit=MAX_PHYSICAL_REQUESTS, transport=transport)
++    original = urllib.request.urlopen
++    with guard:
++        assert provider.complete([{"role": "user", "content": "ping"}]) == "{}"
++        # Two physical attempts: the 401 retry and the successful second scheme.
++        assert len(guard.records) == 2
++        assert [record.outcome for record in guard.records] == ["error", "ok"]
++        assert all(record.model == "gpt://folder/qwen/test" for record in guard.records)
++        with pytest.raises(TrialStop):
++            urllib.request.urlopen(
++                urllib.request.Request("https://ai.example/v1/chat/completions", data=b"{}")
++            )
++    assert guard.stopped_reason == "physical_request_cap"
++    assert urllib.request.urlopen is original
++    assert len(calls) == 2
++
++
++def test_physical_guard_enforces_deadline_request_size_and_stop_file(tmp_path):
++    def transport(request, timeout):
++        raise AssertionError("must not reach the transport")
++
++    guard = PhysicalRequestGuard(transport=transport)
++    guard.deadline = time.monotonic() - 1
++    with guard, pytest.raises(TrialStop):
++        urllib.request.urlopen(urllib.request.Request("https://ai.example/v1", data=b"{}"))
++    assert guard.stopped_reason == "trial_deadline"
++
++    small = PhysicalRequestGuard(max_request_bytes=4, transport=transport)
++    with small, pytest.raises(TrialStop):
++        urllib.request.urlopen(urllib.request.Request("https://ai.example/v1", data=b"12345"))
++    assert small.stopped_reason == "request_bytes_exceeded"
++
++    stop_file = tmp_path / "STOP"
++    stop_file.write_text("stop", encoding="utf-8")
++    stopped = PhysicalRequestGuard(transport=transport, stop_file=stop_file)
++    with stopped, pytest.raises(TrialStop):
++        urllib.request.urlopen(urllib.request.Request("https://ai.example/v1", data=b"{}"))
++    assert stopped.stopped_reason == "stop_file_present"
++
++
++def _complete_env(**updates: str) -> dict[str, str]:
++    env = {
++        "AVERON_QWEN_TRIAL_CONFIRM": CONFIRMATION_TOKEN,
++        "AVERON_QWEN_TRIAL_API_KEY": "fake-trial-key",
++        "AVERON_QWEN_TRIAL_MODEL": "gpt://folder/qwen/test",
++        "AVERON_QWEN_TRIAL_BASE_URL": "https://ai.example/v1",
++        "AVERON_QWEN_TRIAL_SECONDS": "600",
++        "AVERON_QWEN_TRIAL_KEY_LIMIT_RUB": "1000",
++        "AVERON_QWEN_TRIAL_SPENT_RUB": "0",
++        "AVERON_QWEN_TRIAL_PRICE_IN_RUB_PER_1K": "1",
++        "AVERON_QWEN_TRIAL_PRICE_OUT_RUB_PER_1K": "1",
++    }
++    env.update(updates)
++    return env
++
++
++def test_preflight_requires_explicit_opt_in_and_verifiable_money_limit():
++    blocked = build_preflight(environ={}, allow_real_provider=False)
++    assert blocked["ok"] is False
++    assert "explicit_allow_real_provider_flag_missing" in blocked["blockers"]
++    assert "owner_confirmation_token_missing" in blocked["blockers"]
++    assert "separate_trial_api_key_missing" in blocked["blockers"]
++
++    ok = build_preflight(environ=_complete_env(), allow_real_provider=True)
++    assert ok["ok"] is True
++    assert ok["blockers"] == []
++    assert ok["remaining_rub"] == 1000.0
++    assert ok["worst_case_cost_rub"] <= ok["remaining_rub"]
++    assert ok["max_physical_requests"] == 2
++    assert ok["api_key_present"] is True
++    assert "fake-trial-key" not in json.dumps(ok)
++
++    too_small = build_preflight(
++        environ=_complete_env(AVERON_QWEN_TRIAL_KEY_LIMIT_RUB="0.001"),
++        allow_real_provider=True,
++    )
++    assert too_small["ok"] is False
++    assert "worst_case_cost_exceeds_external_remaining_limit" in too_small["blockers"]
++
++    assert build_preflight(
++        environ=_complete_env(AVERON_QWEN_TRIAL_SECONDS="3600"),
++        allow_real_provider=True,
++    )["ok"] is False
++
++
++def test_live_mode_never_touches_network_without_envelope(tmp_path, monkeypatch):
++    monkeypatch.delenv("AVERON_QWEN_TRIAL_API_KEY", raising=False)
++    original = urllib.request.urlopen
++    run = run_live(out_dir=tmp_path, allow_real_provider=False, state_dir=tmp_path / "state")
++    assert run.report["blocked"] is True
++    assert urllib.request.urlopen is original
++    assert run.guard == {}
++    assert run.failures
++    assert "explicit_allow_real_provider_flag_missing" in run.failures
++    saved = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
++    assert saved["blocked"] is True
++
++
++def test_live_mode_refuses_a_second_concurrent_process(tmp_path, monkeypatch):
++    for name, value in _complete_env().items():
++        monkeypatch.setenv(name, value)
++    state_dir = tmp_path / "state"
++    state_dir.mkdir()
++    lock = state_dir / "live.lock"
++    lock.write_text("other-pid", encoding="utf-8")
++    original = urllib.request.urlopen
++    run = run_live(out_dir=tmp_path / "out", allow_real_provider=True, state_dir=state_dir)
++    assert run.report["blocked"] is True
++    assert run.failures == ["another_live_trial_is_running"]
++    assert urllib.request.urlopen is original
++    assert lock.exists()
+diff --git a/tests/test_one_c_history_qwen_trial_safety.py b/tests/test_one_c_history_qwen_trial_safety.py
+new file mode 100644
+index 000000000..94cce20b6
+--- /dev/null
++++ b/tests/test_one_c_history_qwen_trial_safety.py
+@@ -0,0 +1,676 @@
++from __future__ import annotations
++
++import asyncio
++import io
++import json
++import math
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++from pathlib import Path
++import threading
++import types
++import urllib.error
++import urllib.request
++
++import pytest
++
++from averon_import.services.one_c_history.repository import OneCHistoryRepository
++from averon_import.services.one_c_history.service import OneCHistoryImportService
++from scripts.one_c_history_qwen_trial import (
++    CONFIRMATION_TOKEN,
++    EXPECTED,
++    FakeTrialProvider,
++    PhysicalRequestGuard,
++    TrialStop,
++    _acquire_machine_lock,
++    _collect_provider_diagnostics,
++    _fake_response,
++    _quality_section,
++    _run_case,
++    build_preflight,
++    run_live,
++)
++
++
++def _env(**updates: str) -> dict[str, str]:
++    env = {
++        "AVERON_QWEN_TRIAL_CONFIRM": CONFIRMATION_TOKEN,
++        "AVERON_QWEN_TRIAL_API_KEY": "fake-trial-key",
++        "AVERON_QWEN_TRIAL_MODEL": "gpt://folder/qwen/test",
++        "AVERON_QWEN_TRIAL_BASE_URL": "https://ai.example/v1",
++        "AVERON_QWEN_TRIAL_SECONDS": "600",
++        "AVERON_QWEN_TRIAL_KEY_LIMIT_RUB": "1000",
++        "AVERON_QWEN_TRIAL_SPENT_RUB": "0",
++        "AVERON_QWEN_TRIAL_PRICE_IN_RUB_PER_1K": "1",
++        "AVERON_QWEN_TRIAL_PRICE_OUT_RUB_PER_1K": "1",
++    }
++    env.update(updates)
++    return env
++
++
++@pytest.mark.parametrize(
++    "name,value",
++    [
++        ("AVERON_QWEN_TRIAL_KEY_LIMIT_RUB", "NaN"),
++        ("AVERON_QWEN_TRIAL_KEY_LIMIT_RUB", "Infinity"),
++        ("AVERON_QWEN_TRIAL_KEY_LIMIT_RUB", "-Infinity"),
++        ("AVERON_QWEN_TRIAL_SPENT_RUB", "nan"),
++        ("AVERON_QWEN_TRIAL_PRICE_IN_RUB_PER_1K", "inf"),
++        ("AVERON_QWEN_TRIAL_PRICE_OUT_RUB_PER_1K", "-Infinity"),
++    ],
++)
++def test_preflight_rejects_non_finite_money_values(name, value):
++    preflight = build_preflight(environ=_env(**{name: value}), allow_real_provider=True)
++    assert preflight["ok"] is False
++    assert any("invalid" in blocker or "missing" in blocker for blocker in preflight["blockers"])
++    assert preflight["worst_case_cost_rub"] is None or preflight["remaining_rub"] is None
++
++
++@pytest.mark.parametrize(
++    "updates",
++    [
++        {"AVERON_QWEN_TRIAL_KEY_LIMIT_RUB": "0"},
++        {"AVERON_QWEN_TRIAL_KEY_LIMIT_RUB": "-1"},
++        {"AVERON_QWEN_TRIAL_PRICE_IN_RUB_PER_1K": "0"},
++        {"AVERON_QWEN_TRIAL_PRICE_OUT_RUB_PER_1K": "0"},
++        {"AVERON_QWEN_TRIAL_PRICE_IN_RUB_PER_1K": ""},
++        {"AVERON_QWEN_TRIAL_SPENT_RUB": ""},
++        {"AVERON_QWEN_TRIAL_SECONDS": "NaN"},
++    ],
++)
++def test_preflight_rejects_incomplete_or_invalid_money_envelope(updates):
++    preflight = build_preflight(environ=_env(**updates), allow_real_provider=True)
++    assert preflight["ok"] is False
++    assert preflight["blockers"]
++
++
++def test_preflight_uses_conservative_rounding_of_the_worst_case():
++    base = build_preflight(environ=_env(), allow_real_provider=True)
++    assert base["ok"] is True
++    worst = base["worst_case_cost_rub"]
++    assert worst > 0
++
++    below = build_preflight(
++        environ=_env(AVERON_QWEN_TRIAL_KEY_LIMIT_RUB=str(worst - 0.000001)),
++        allow_real_provider=True,
++    )
++    assert below["ok"] is False
++    assert "worst_case_cost_exceeds_external_remaining_limit" in below["blockers"]
++
++    exact = build_preflight(
++        environ=_env(AVERON_QWEN_TRIAL_KEY_LIMIT_RUB=str(worst)),
++        allow_real_provider=True,
++    )
++    assert exact["ok"] is True
++
++
++def _service(tmp_path: Path) -> OneCHistoryImportService:
++    service = OneCHistoryImportService(OneCHistoryRepository(tmp_path / "data"))
++    service.temp_root = tmp_path / "temp"
++    service.temp_root.mkdir(parents=True, exist_ok=True)
++    service.structure_ai_enabled = True
++    return service
++
++
++def test_trial_stops_before_confirmation_when_proposal_differs(tmp_path, monkeypatch):
++    response = _fake_response("B_grouped_reordered", "")
++    response["regions"][0]["region_id"] = "unexpected-a"
++    response["regions"][1]["region_id"] = "unexpected-b"
++    provider = FakeTrialProvider(
++        {"B_grouped_reordered": response}, case_ids=["B_grouped_reordered"],
++    )
++    service = _service(tmp_path)
++    service.structure_ai_provider_factory = lambda: provider
++
++    calls = {"confirm": 0, "import": 0}
++    original_confirm = OneCHistoryImportService.confirm_structure_plan
++    original_import = OneCHistoryImportService.import_confirmed
++
++    async def confirm(self, *args, **kwargs):
++        calls["confirm"] += 1
++        return await original_confirm(self, *args, **kwargs)
++
++    async def import_confirmed(self, *args, **kwargs):
++        calls["import"] += 1
++        return await original_import(self, *args, **kwargs)
++
++    monkeypatch.setattr(OneCHistoryImportService, "confirm_structure_plan", confirm)
++    monkeypatch.setattr(OneCHistoryImportService, "import_confirmed", import_confirmed)
++
++    actual = asyncio.run(_run_case(service, "B_grouped_reordered"))
++
++    assert calls == {"confirm": 0, "import": 0}
++    assert service.repository.active_metadata() is None
++    assert actual["proposal_matched"] is False
++    assert actual["outcome"] == "failed"
++
++
++def test_trial_never_confirms_or_imports_an_accepted_candidate_for_c(tmp_path, monkeypatch):
++    service = _service(tmp_path)
++
++    async def accepted(*args, **kwargs):
++        return {
++            "status": "candidate_verified_for_human_confirmation",
++            "reasons": [],
++            "source_sha256": "a" * 64,
++            "plan_sha256": "b" * 64,
++        }
++
++    monkeypatch.setattr(OneCHistoryImportService, "analyze_structure_with_ai", accepted)
++
++    calls = {"confirm": 0, "import": 0}
++    original_confirm = OneCHistoryImportService.confirm_structure_plan
++    original_import = OneCHistoryImportService.import_confirmed
++
++    async def confirm(self, *args, **kwargs):
++        calls["confirm"] += 1
++        return await original_confirm(self, *args, **kwargs)
++
++    async def import_confirmed(self, *args, **kwargs):
++        calls["import"] += 1
++        return await original_import(self, *args, **kwargs)
++
++    monkeypatch.setattr(OneCHistoryImportService, "confirm_structure_plan", confirm)
++    monkeypatch.setattr(OneCHistoryImportService, "import_confirmed", import_confirmed)
++
++    actual = asyncio.run(_run_case(service, "C_ambiguous_summary"))
++
++    assert calls == {"confirm": 0, "import": 0}
++    assert service.repository.active_metadata() is None
++    assert actual["outcome"] == "failed"
++    assert actual["analysis_status"] == "candidate_verified_for_human_confirmation"
++
++
++def test_quality_never_treats_missing_cases_as_success():
++    quality = _quality_section({"cases": {}})
++    assert quality["overall_status"] == "not_run"
++    assert quality["B_deterministic_import_matched_frozen_events"] is not True
++    assert quality["C_snapshot_activation_allowed"] is not True
++    assert quality["C_proposal_safely_rejected"] is not True
++
++
++def test_quality_does_not_mistake_previous_history_for_c_activation():
++    quality = _quality_section({
++        "cases": {
++            "C_ambiguous_summary": {
++                "case_id": "C_ambiguous_summary",
++                "outcome": "passed",
++                "analysis_status": "rejected",
++                "snapshot_unchanged": True,
++                "snapshot_events": [{"source_row": 4}, {"source_row": 8}],
++                "confirmed": None,
++                "imported": None,
++            },
++        },
++    })
++    assert quality["C_snapshot_activation_allowed"] is False
++    assert quality["C_previous_snapshot_unchanged"] is True
++
++def test_guard_refuses_http_redirects_without_following_them():
++    hits: list[str] = []
++
++    class Handler(BaseHTTPRequestHandler):
++        def do_POST(self):  # noqa: N802
++            hits.append(self.path)
++            self.send_response(302)
++            self.send_header("Location", "/elsewhere")
++            self.end_headers()
++
++        def log_message(self, *args):
++            return
++
++    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
++    thread = threading.Thread(target=server.serve_forever, daemon=True)
++    thread.start()
++    try:
++        url = f"http://127.0.0.1:{server.server_address[1]}/chat/completions"
++        guard = PhysicalRequestGuard(
++            allowed_url=url, allowed_model="m", max_output_tokens=8, seconds=5,
++        )
++        request = urllib.request.Request(
++            url, data=json.dumps({"model": "m", "max_tokens": 1}).encode("utf-8"),
++        )
++        with guard, pytest.raises(urllib.error.HTTPError) as raised:
++            urllib.request.urlopen(request, timeout=2)
++        assert raised.value.code in {301, 302, 303, 307, 308}
++        assert hits == ["/chat/completions"], "the redirect target must never be requested"
++        assert len(guard.records) == 1
++    finally:
++        server.shutdown()
++        server.server_close()
++
++
++@pytest.mark.parametrize(
++    ("url_suffix", "body", "reason"),
++    [
++        ("/other", {"model": "m", "max_tokens": 1}, "endpoint_mismatch"),
++        ("/chat/completions", {"model": "other", "max_tokens": 1}, "model_mismatch"),
++        ("/chat/completions", {"model": "m", "max_tokens": 999}, "output_token_cap_exceeded"),
++        ("/chat/completions", {"model": "m"}, "output_token_cap_exceeded"),
++    ],
++)
++def test_guard_rejects_endpoint_model_and_output_token_mismatch(url_suffix, body, reason):
++    calls = []
++
++    def transport(request, *args, **kwargs):
++        calls.append(request)
++        raise AssertionError("must not reach the transport")
++
++    url = "https://ai.example/v1/chat/completions"
++    guard = PhysicalRequestGuard(
++        transport=transport, allowed_url=url, allowed_model="m", max_output_tokens=8,
++    )
++    request = urllib.request.Request(
++        "https://ai.example/v1" + url_suffix,
++        data=json.dumps(body).encode("utf-8"),
++    )
++    with guard, pytest.raises(TrialStop):
++        urllib.request.urlopen(request, timeout=2)
++    assert guard.stopped_reason == reason
++    assert guard.records == []
++    assert calls == []
++
++
++def test_machine_lock_is_shared_across_output_directories(tmp_path, monkeypatch):
++    for name, value in _env().items():
++        monkeypatch.setenv(name, value)
++    state_dir = tmp_path / "state"
++    lock = _acquire_machine_lock(state_dir)
++    try:
++        original = urllib.request.urlopen
++        first = run_live(out_dir=tmp_path / "out-a", allow_real_provider=True, state_dir=state_dir)
++        second = run_live(out_dir=tmp_path / "out-b", allow_real_provider=True, state_dir=state_dir)
++        assert first.report["blocked"] is True
++        assert second.report["blocked"] is True
++        assert first.failures == second.failures == ["another_live_trial_is_running"]
++        assert urllib.request.urlopen is original
++    finally:
++        lock.unlink(missing_ok=True)
++
++
++def test_completed_paid_trial_requires_a_new_confirmation(tmp_path, monkeypatch):
++    for name, value in _env().items():
++        monkeypatch.setenv(name, value)
++    monkeypatch.delenv("AVERON_QWEN_TRIAL_REPEAT_CONFIRM", raising=False)
++    state_dir = tmp_path / "state"
++    state_dir.mkdir()
++    (state_dir / "completed.json").write_text('{"physical_requests": 2}', encoding="utf-8")
++    original = urllib.request.urlopen
++    run = run_live(out_dir=tmp_path / "out", allow_real_provider=True, state_dir=state_dir)
++    assert run.report["blocked"] is True
++    assert run.failures == ["previous_paid_trial_requires_repeat_confirmation"]
++    assert urllib.request.urlopen is original
++
++
++def test_provider_diagnostics_are_per_instance_and_never_include_secrets():
++    class Provider:
++        def __init__(self, diagnostics):
++            self.last_call_diagnostics = diagnostics
++
++    def instance(case_id, diagnostics):
++        return {"case_id": case_id, "provider": Provider(diagnostics)}
++
++    report = _collect_provider_diagnostics([
++        instance("B_grouped_reordered", {
++            "http_status": 200, "latency_ms": 12.5, "usage": {"total_tokens": 42},
++            "authorization": "Bearer secret", "api_key": "secret",
++        }),
++        instance("C_ambiguous_summary", {"error_category": "response_error"}),
++    ])
++    assert [item["case_id"] for item in report] == ["B_grouped_reordered", "C_ambiguous_summary"]
++    assert report[0]["usage_available"] is True
++    assert report[1]["usage_available"] is False
++    serialized = json.dumps(report)
++    assert "secret" not in serialized and "authorization" not in serialized
++
++
++def test_rehearsal_launcher_rejects_real_and_non_empty_data_dirs(tmp_path):
++    from scripts.qwen_trial_app import RehearsalSafetyError, prepare_rehearsal_data_dir
++
++    created = prepare_rehearsal_data_dir(None)
++    assert created.is_dir()
++    assert created.name.startswith("averon-p4-6-browser-")
++
++    non_empty = tmp_path / "non-empty"
++    non_empty.mkdir()
++    (non_empty / "auth").mkdir()
++    with pytest.raises(RehearsalSafetyError):
++        prepare_rehearsal_data_dir(non_empty)
++
++    with pytest.raises(RehearsalSafetyError):
++        prepare_rehearsal_data_dir(Path(__file__).resolve().parents[1])
++
++
++def test_rehearsal_launcher_requires_loopback_and_preserves_existing_accounts(tmp_path):
++    from averon_import.services.account_auth import AccountRepository, verify_password
++    from scripts.qwen_trial_app import (
++        RehearsalSafetyError,
++        prepare_admin,
++        validate_loopback_host,
++    )
++
++    assert validate_loopback_host("127.0.0.1") == "127.0.0.1"
++    for host in ("0.0.0.0", "192.168.1.10", "example.com", "::"):
++        with pytest.raises(RehearsalSafetyError):
++            validate_loopback_host(host)
++
++    data_dir = tmp_path / "fresh"
++    data_dir.mkdir()
++    prepare_admin(data_dir, "trial-admin", "First-Pass-1")
++    repository = AccountRepository(data_dir / "auth")
++    existing = repository.get_auth_user("trial-admin")
++    assert existing is not None
++    with pytest.raises(RehearsalSafetyError):
++        prepare_admin(data_dir, "trial-admin", "Second-Pass-2")
++    unchanged = repository.get_auth_user("trial-admin")
++    assert unchanged["password_hash"] == existing["password_hash"]
++    assert verify_password("First-Pass-1", unchanged["password_hash"])
++
++
++def test_rehearsal_network_guard_blocks_external_hosts_only():
++    from scripts.qwen_trial_app import RehearsalSafetyError, install_loopback_only_network
++
++    calls = []
++
++    def fake_urlopen(request, *args, **kwargs):
++        calls.append(request)
++        return "ok"
++
++    target = types.SimpleNamespace(urlopen=fake_urlopen)
++    install_loopback_only_network(target)
++    assert target.urlopen(urllib.request.Request("http://127.0.0.1:8765/api/health")) == "ok"
++    with pytest.raises(RehearsalSafetyError):
++        target.urlopen(urllib.request.Request("https://ai.api.cloud.yandex.net/v1/chat/completions"))
++    assert len(calls) == 1
++
++def test_budget_exhaustion_on_first_ai_document_stops_the_trial():
++    from scripts.one_c_history_qwen_trial import (
++        MAX_PHYSICAL_REQUESTS,
++        PhysicalRequestGuard,
++        _run_trial,
++    )
++
++    class ExhaustingProvider:
++        configured = True
++        key = "fake-yandex"
++        model = "fake-qwen-structural"
++
++        def complete(self, messages, **kwargs):
++            for _ in range(MAX_PHYSICAL_REQUESTS + 1):
++                request = urllib.request.Request(
++                    "https://ai.example/v1/chat/completions",
++                    data=json.dumps({"model": self.model, "max_tokens": 1}).encode("utf-8"),
++                )
++                urllib.request.urlopen(request, timeout=2)
++            return "{}"
++
++    guard = PhysicalRequestGuard(limit=MAX_PHYSICAL_REQUESTS, transport=lambda *a, **k: "ok")
++    with guard:
++        report, failures = asyncio.run(
++            _run_trial(
++                provider_factory=lambda: ExhaustingProvider(),
++                max_request_bytes=65536,
++                factory_context={"case_id": None, "instances": []},
++            )
++        )
++    assert guard.stopped_reason == "physical_request_cap"
++    assert guard.summary()["physical_requests"] == MAX_PHYSICAL_REQUESTS
++    assert report["cases"]["A_known_flat"]["outcome"] == "passed"
++    assert report["cases"]["B_grouped_reordered"]["outcome"] == "blocked"
++    assert report["cases"]["C_ambiguous_summary"]["outcome"] == "not_run"
++    assert failures
++    quality = _quality_section(report)
++    assert quality["overall_status"] == "blocked"
++    assert quality["B_proposal_matched_frozen_structure"] is None
++    assert quality["C_proposal_safely_rejected"] is None
++    assert quality["C_snapshot_activation_allowed"] is None
++
++
++def test_quality_marks_partial_and_rejected_outcomes_distinctly():
++    partial = _quality_section({
++        "cases": {
++            "A_known_flat": {"case_id": "A_known_flat", "outcome": "passed"},
++            "B_grouped_reordered": {"case_id": "B_grouped_reordered", "outcome": "blocked",
++                                     "error_kind": "transport_error"},
++        },
++    })
++    assert partial["overall_status"] == "blocked"
++    assert partial["B_deterministic_import_matched_frozen_events"] is None
++    assert partial["C_proposal_safely_rejected"] is None
++
++    failed = _quality_section({
++        "cases": {
++            "A_known_flat": {"case_id": "A_known_flat", "outcome": "passed"},
++            "B_grouped_reordered": {"case_id": "B_grouped_reordered", "outcome": "failed",
++                                     "error_kind": "proposal_mismatch", "proposal_matched": False},
++            "C_ambiguous_summary": {"case_id": "C_ambiguous_summary", "outcome": "not_run"},
++        },
++    })
++    assert failed["overall_status"] == "failed"
++    assert failed["B_proposal_matched_frozen_structure"] is False
++    assert failed["B_deterministic_import_matched_frozen_events"] is False
++    assert failed["C_proposal_safely_rejected"] is None
++
++from copy import deepcopy
++import scripts.one_c_history_qwen_trial as trial_module
++
++
++def _expected_snapshot(case_id):
++    return sorted([
++        {
++            "item_code": event["item_code"], "item_name": event["item_name"],
++            "source_row": event["source_row"], "quantity": event["quantity"],
++            "reported_unit_price": event["reported_unit_price"],
++            "amount": event["amount"], "currency_code": event["currency_code"],
++        }
++        for event in EXPECTED[case_id]["expected_events"]
++    ], key=lambda entry: entry["source_row"])
++
++
++def _base_actual(case_id):
++    expected = EXPECTED[case_id]
++    actual = {
++        "case_id": case_id,
++        "outcome": "pending",
++        "error_kind": None,
++        "preview": {
++            "structure_plan_required": expected["structure_plan_required"],
++            "mapping_required": expected["mapping_required"],
++        },
++        "analysis_status": None,
++        "proposal_matched": None,
++        "deterministic_matched": None,
++        "confirmation_kind": None,
++        "confirmed": None,
++        "imported": None,
++        "events": deepcopy(expected["expected_events"]),
++        "ledger_roles": dict(expected["ledger_roles"]),
++        "lookup": deepcopy(expected.get("lookup")),
++        "snapshot_events": _expected_snapshot(case_id),
++        "snapshot_unchanged": False,
++    }
++    if case_id == "A_known_flat":
++        actual["imported"] = "succeeded"
++    elif case_id == "B_grouped_reordered":
++        actual.update({
++            "analysis_status": "candidate_verified_for_human_confirmation",
++            "proposal_matched": True,
++            "deterministic_matched": True,
++            "confirmation_kind": "automated_test",
++            "confirmed": {"status": "structure_confirmed_for_import_review", "kind": "automated_test"},
++            "imported": "succeeded",
++        })
++    else:
++        actual.update({
++            "analysis_status": "rejected",
++            "snapshot_events": [],
++            "snapshot_unchanged": True,
++        })
++    return actual
++
++
++@pytest.mark.parametrize(
++    "case_id,mutation",
++    [
++        ("A_known_flat", "events"),
++        ("A_known_flat", "financial"),
++        ("A_known_flat", "ledger"),
++        ("A_known_flat", "lookup"),
++        ("A_known_flat", "snapshot"),
++        ("B_grouped_reordered", "import_failed"),
++        ("B_grouped_reordered", "no_activation"),
++        ("B_grouped_reordered", "events"),
++        ("B_grouped_reordered", "ledger"),
++        ("C_ambiguous_summary", "snapshot_changed"),
++    ],
++)
++def test_pending_results_are_fully_evaluated_before_passed(case_id, mutation, monkeypatch):
++    scenario = _base_actual(case_id)
++    if mutation == "events":
++        scenario["events"] = scenario["events"][:-1]
++    elif mutation == "financial":
++        scenario["events"][0]["reported_unit_price"] = "999"
++    elif mutation == "ledger":
++        scenario["ledger_roles"]["1"] = "event"
++    elif mutation == "lookup":
++        scenario["lookup"] = {"outcome": "NO_MATCH", "price": None}
++    elif mutation == "snapshot":
++        scenario["snapshot_events"] = []
++    elif mutation == "import_failed":
++        scenario["imported"] = "failed"
++    elif mutation == "no_activation":
++        scenario["snapshot_unchanged"] = True
++    elif mutation == "snapshot_changed":
++        scenario["snapshot_unchanged"] = False
++
++    calls = {case: _base_actual(case) for case in ("A_known_flat", "B_grouped_reordered", "C_ambiguous_summary")}
++    calls[case_id] = scenario
++
++    async def fake_run_case(service, requested_case, factory_context=None):
++        if factory_context is not None:
++            factory_context["case_id"] = requested_case
++        return deepcopy(calls[requested_case])
++
++    monkeypatch.setattr(trial_module, "_run_case", fake_run_case)
++    report, failures = asyncio.run(
++        trial_module._run_trial(
++            provider_factory=lambda: None,
++            max_request_bytes=65536,
++            factory_context={"case_id": None, "instances": []},
++        )
++    )
++
++    assert report["cases"][case_id]["outcome"] == "failed"
++    assert report["cases"][case_id]["failures"]
++    assert failures
++    quality = _quality_section(report)
++    assert quality["overall_status"] == "failed"
++    # The trial stops at the first failed document.
++    later = [case for case in ("A_known_flat", "B_grouped_reordered", "C_ambiguous_summary")]
++    index = later.index(case_id)
++    for case in later[index + 1:]:
++        assert report["cases"][case]["outcome"] == "not_run"
++
++
++def test_global_failures_override_a_green_quality_report():
++    report = {
++        "cases": {case: _base_actual(case) for case in ("A_known_flat", "B_grouped_reordered", "C_ambiguous_summary")},
++        "global_failures": ["privacy: provider request leaks a document hash"],
++    }
++    for case in report["cases"].values():
++        case["outcome"] = "passed"
++    quality = _quality_section(report)
++    assert quality["overall_status"] == "failed"
++
++
++def test_model_response_unusable_is_not_proof_of_safe_understanding():
++    scenario = _base_actual("C_ambiguous_summary")
++    scenario["analysis_status"] = "rejected"
++    scenario["rejection_kind"] = "model_response_unusable"
++    scenario["outcome"] = "blocked"
++    quality = _quality_section({"cases": {"C_ambiguous_summary": scenario}})
++    assert quality["C_proposal_safely_rejected"] is not True
++    assert quality["C_snapshot_activation_allowed"] is None
++    assert quality["overall_status"] == "blocked"
++
++
++def test_marker_and_lock_are_held_for_the_whole_live_attempt(tmp_path, monkeypatch):
++    for name, value in _env().items():
++        monkeypatch.setenv(name, value)
++    monkeypatch.delenv("AVERON_QWEN_TRIAL_REPEAT_CONFIRM", raising=False)
++    state_dir = tmp_path / "state"
++    observed = {}
++
++    async def fake_run_trial(**kwargs):
++        observed["marker_during_run"] = (state_dir / "completed.json").exists()
++        observed["lock_during_run"] = (state_dir / "live.lock").exists()
++        return {"cases": {}, "failures": []}, []
++
++    monkeypatch.setattr(trial_module, "_run_trial", fake_run_trial)
++    first = run_live(out_dir=tmp_path / "out-a", allow_real_provider=True, state_dir=state_dir)
++    assert first.failures == []
++    assert observed == {"marker_during_run": True, "lock_during_run": True}
++    assert not (state_dir / "live.lock").exists()
++    assert (state_dir / "completed.json").exists()
++
++    second = run_live(out_dir=tmp_path / "out-b", allow_real_provider=True, state_dir=state_dir)
++    assert second.report["blocked"] is True
++    assert second.failures == ["previous_paid_trial_requires_repeat_confirmation"]
++    assert not (state_dir / "live.lock").exists()
++
++
++@pytest.mark.parametrize("value", ["1e1000", "-1e1000", "1e400", "1e999999999999999999"])
++def test_preflight_rejects_absurd_decimal_money_without_raising(value):
++    preflight = build_preflight(
++        environ=_env(AVERON_QWEN_TRIAL_KEY_LIMIT_RUB=value), allow_real_provider=True,
++    )
++    assert preflight["ok"] is False
++    assert preflight["blockers"]
++    assert preflight["remaining_rub"] is None or math.isfinite(preflight["remaining_rub"])
++
++def test_c_broken_model_answer_is_blocked_not_treated_as_understanding(tmp_path):
++    class BrokenProvider:
++        configured = True
++        key = "fake-yandex"
++        model = "fake-qwen-structural"
++
++        def complete(self, messages, **kwargs):
++            return "{broken json"
++
++    service = _service(tmp_path)
++    service.structure_ai_provider_factory = lambda: BrokenProvider()
++    actual = asyncio.run(_run_case(service, "C_ambiguous_summary"))
++    assert actual["analysis_status"] == "rejected"
++    assert actual["rejection_kind"] == "model_response_unusable"
++    assert actual["outcome"] == "blocked"
++    assert actual["confirmed"] is None and actual["imported"] is None
++    assert service.repository.active_metadata() is None
++
++def test_dry_run_privacy_failure_is_a_global_report_failure(tmp_path, monkeypatch):
++    from scripts.one_c_history_qwen_trial import run_dry_run
++
++    monkeypatch.setattr(trial_module, "_privacy_failures", lambda provider: ["leaked sentinel"])
++    run = run_dry_run(out_dir=tmp_path)
++    assert "leaked sentinel" in run.failures
++    assert run.report["global_failures"] == ["leaked sentinel"]
++    assert run.report["quality"]["overall_status"] == "failed"
++
++
++def test_explicit_repeat_confirmation_allows_a_second_paid_attempt(tmp_path, monkeypatch):
++    for name, value in _env().items():
++        monkeypatch.setenv(name, value)
++    monkeypatch.setenv("AVERON_QWEN_TRIAL_REPEAT_CONFIRM", "I_ACCEPT_REPEAT_REAL_CHARGES")
++    state_dir = tmp_path / "state"
++    state_dir.mkdir()
++    (state_dir / "completed.json").write_text('{"status": "completed"}', encoding="utf-8")
++    calls = {"n": 0}
++
++    async def fake_run_trial(**kwargs):
++        calls["n"] += 1
++        return {"cases": {}, "failures": [], "global_failures": []}, []
++
++    monkeypatch.setattr(trial_module, "_run_trial", fake_run_trial)
++    run = run_live(out_dir=tmp_path / "out", allow_real_provider=True, state_dir=state_dir)
++    assert calls["n"] == 1
++    assert not run.report.get("blocked")
++    assert not (state_dir / "live.lock").exists()
++    assert (state_dir / "completed.json").exists()

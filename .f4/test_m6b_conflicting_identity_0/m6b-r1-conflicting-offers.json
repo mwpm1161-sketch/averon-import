@@ -1,0 +1,342 @@
+{
+  "__intents__": {
+    "intent:v2:01347a11bc8c2c0c50042a5fd267b4379aac532444abf64b2fd8f136ec57e0ee": {
+      "intent": {
+        "source_row_id": "conflict-row",
+        "source_text": "Клапан DN50 PN16 шт.",
+        "product_class": "арматура",
+        "normalized_name": "Клапан",
+        "manufacturer": "",
+        "brand": "",
+        "model": "DN50 PN16",
+        "article": "",
+        "attributes": {
+          "diameter": 50,
+          "pressure": 16
+        },
+        "required_attributes": {
+          "diameter": 50,
+          "pressure": 16
+        },
+        "preferred_attributes": {},
+        "quantity": "2",
+        "unit": "шт.",
+        "search_queries": [
+          "Клапан",
+          "Клапан DN50 PN16"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Клапан",
+            "type_mark": "DN50 PN16",
+            "unit": "шт.",
+            "quantity": "2"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": []
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "conflict-row",
+          "source_text": "Клапан DN50 PN16 шт.",
+          "product_class": "арматура",
+          "normalized_name": "Клапан",
+          "manufacturer": "",
+          "brand": "",
+          "model": "DN50 PN16",
+          "article": "",
+          "attributes": {
+            "diameter": 50,
+            "pressure": 16
+          },
+          "required_attributes": {
+            "diameter": 50,
+            "pressure": 16
+          },
+          "preferred_attributes": {},
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [
+            "Клапан",
+            "Клапан DN50 PN16"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан",
+              "type_mark": "DN50 PN16",
+              "unit": "шт.",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "conflict-row",
+          "source_text": "Клапан DN50 PN16 шт.",
+          "product_class": "арматура",
+          "normalized_name": "Клапан",
+          "manufacturer": "",
+          "brand": "",
+          "model": "DN50 PN16",
+          "article": "",
+          "attributes": {
+            "diameter": 50,
+            "pressure": 16
+          },
+          "required_attributes": {
+            "diameter": 50,
+            "pressure": 16
+          },
+          "preferred_attributes": {},
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [
+            "Клапан",
+            "Клапан DN50 PN16"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Клапан",
+              "type_mark": "DN50 PN16",
+              "unit": "шт.",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    }
+  },
+  "search:v2:row-offers:row-1:5081359fc5ed2d137fa72423426a39b7565f7292916f16140475cbc151e46b93:20": {
+    "intent": {
+      "source_row_id": "conflict-row",
+      "source_text": "Клапан DN50 PN16 шт.",
+      "product_class": "арматура",
+      "normalized_name": "Клапан",
+      "manufacturer": "",
+      "brand": "",
+      "model": "DN50 PN16",
+      "article": "",
+      "attributes": {
+        "diameter": 50,
+        "pressure": 16
+      },
+      "required_attributes": {
+        "diameter": 50,
+        "pressure": 16
+      },
+      "preferred_attributes": {},
+      "quantity": "2",
+      "unit": "шт.",
+      "search_queries": [
+        "Клапан",
+        "Клапан DN50 PN16"
+      ],
+      "evidence": {
+        "source_fields": {
+          "name": "Клапан",
+          "type_mark": "DN50 PN16",
+          "unit": "шт.",
+          "quantity": "2"
+        },
+        "mode": "deterministic_fallback"
+      },
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": null,
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "conflict",
+        "provider": "row-offers",
+        "source_item_id": "source-1",
+        "title": "Клапан фланцевый DN50 PN16",
+        "article": "",
+        "manufacturer": "",
+        "brand": "",
+        "price": "100",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "https://catalog.example/offer-1",
+        "attributes": {
+          "diameter": 50,
+          "pressure": 16
+        },
+        "retrieved_at": "2026-11-12T06:54:32.641608Z",
+        "data_provenance": {
+          "source": "fixture",
+          "source_item_id": "source-1"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "conflict",
+        "provider": "row-offers",
+        "source_item_id": "source-1",
+        "title": "Клапан фланцевый DN50 PN16",
+        "article": "",
+        "manufacturer": "",
+        "brand": "",
+        "price": "999",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "https://catalog.example/offer-1",
+        "attributes": {
+          "diameter": 50,
+          "pressure": 16
+        },
+        "retrieved_at": "2026-11-12T06:54:32.641608Z",
+        "data_provenance": {
+          "source": "fixture",
+          "source_item_id": "source-1"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "conflict",
+          "provider": "row-offers",
+          "source_item_id": "source-1",
+          "title": "Клапан фланцевый DN50 PN16",
+          "article": "",
+          "manufacturer": "",
+          "brand": "",
+          "price": "100",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "https://catalog.example/offer-1",
+          "attributes": {
+            "diameter": 50,
+            "pressure": 16
+          },
+          "retrieved_at": "2026-11-12T06:54:32.641608Z",
+          "data_provenance": {
+            "source": "fixture",
+            "source_item_id": "source-1"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REVIEW",
+        "rank": 1,
+        "matched_attributes": [
+          "diameter",
+          "pressure"
+        ],
+        "supporting_attributes": [
+          "model"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Поставщик вернул конфликтующие данные для одного предложения. Результат переведён на ручную проверку.",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "model"
+          ],
+          "model_evidence_source": "title",
+          "preferred_differences": []
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "conflict",
+          "provider": "row-offers",
+          "source_item_id": "source-1",
+          "title": "Клапан фланцевый DN50 PN16",
+          "article": "",
+          "manufacturer": "",
+          "brand": "",
+          "price": "999",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "https://catalog.example/offer-1",
+          "attributes": {
+            "diameter": 50,
+            "pressure": 16
+          },
+          "retrieved_at": "2026-11-12T06:54:32.641608Z",
+          "data_provenance": {
+            "source": "fixture",
+            "source_item_id": "source-1"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REVIEW",
+        "rank": 2,
+        "matched_attributes": [
+          "diameter",
+          "pressure"
+        ],
+        "supporting_attributes": [
+          "model"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Поставщик вернул конфликтующие данные для одного предложения. Результат переведён на ручную проверку.",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "model"
+          ],
+          "model_evidence_source": "title",
+          "preferred_differences": []
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 1.1e-05,
+      "matching_s": 0.000418,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false,
+    "provider_outcomes": [],
+    "commercial_evidence": [],
+    "commercial_selection_state": null,
+    "commercial_selection_reasons": []
+  }
+}

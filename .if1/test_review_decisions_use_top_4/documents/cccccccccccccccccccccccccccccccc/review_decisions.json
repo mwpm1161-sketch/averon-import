@@ -1,0 +1,39 @@
+{
+  "revision": 1,
+  "decisions": [
+    {
+      "document_fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "evidence_fingerprint": "fa9e4cd7d762f12f46c03b3a25ed8cd82df6820baf839d2b1c7d686a654d7b3c",
+      "page": 25,
+      "semantic_ref": null,
+      "physical_refs": [
+        {
+          "table": {
+            "page_number": 25,
+            "table_index": 0
+          },
+          "row_index": 17
+        }
+      ],
+      "field": null,
+      "relation": "human_confirmed_continuation",
+      "candidate_value": "Продолжение",
+      "target": {
+        "parent_physical_refs": [
+          {
+            "table": {
+              "page_number": 25,
+              "table_index": 0
+            },
+            "row_index": 16
+          }
+        ]
+      },
+      "confirmed_value": null,
+      "decision_id": null,
+      "decision": "ACCEPT_CONTINUATION_RELATION",
+      "created_at": "2026-11-12T09:21:47.270014Z",
+      "provenance": "human"
+    }
+  ]
+}

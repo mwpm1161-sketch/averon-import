@@ -1,0 +1,490 @@
+{
+  "__intents__": {
+    "intent:v2:f9ef94470ac8758f8c8819555ffa9e41e4ca7d627f202b734c81c769e7c6f9d1": {
+      "intent": {
+        "source_row_id": "manual-1",
+        "source_text": "Насос циркуляционный MAGNA3 32-80 Preferred шт.",
+        "product_class": "насосное оборудование",
+        "normalized_name": "Насос циркуляционный",
+        "manufacturer": "Preferred",
+        "brand": "Preferred",
+        "model": "MAGNA3 32-80",
+        "article": "",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {
+          "manufacturer": "Preferred"
+        },
+        "quantity": "2",
+        "unit": "шт.",
+        "search_queries": [
+          "Насос циркуляционный",
+          "Насос циркуляционный MAGNA3 32-80"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Насос циркуляционный",
+            "type_mark": "MAGNA3 32-80",
+            "manufacturer": "Preferred",
+            "unit": "шт.",
+            "quantity": "2"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": []
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "manual-1",
+          "source_text": "Насос циркуляционный MAGNA3 32-80 Preferred шт.",
+          "product_class": "насосное оборудование",
+          "normalized_name": "Насос циркуляционный",
+          "manufacturer": "Preferred",
+          "brand": "Preferred",
+          "model": "MAGNA3 32-80",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {
+            "manufacturer": "Preferred"
+          },
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [
+            "Насос циркуляционный",
+            "Насос циркуляционный MAGNA3 32-80"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Насос циркуляционный",
+              "type_mark": "MAGNA3 32-80",
+              "manufacturer": "Preferred",
+              "unit": "шт.",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "manual-1",
+          "source_text": "Насос циркуляционный MAGNA3 32-80 Preferred шт.",
+          "product_class": "насосное оборудование",
+          "normalized_name": "Насос циркуляционный",
+          "manufacturer": "Preferred",
+          "brand": "Preferred",
+          "model": "MAGNA3 32-80",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {
+            "manufacturer": "Preferred"
+          },
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [
+            "Насос циркуляционный",
+            "Насос циркуляционный MAGNA3 32-80"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Насос циркуляционный",
+              "type_mark": "MAGNA3 32-80",
+              "manufacturer": "Preferred",
+              "unit": "шт.",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    },
+    "intent:v2:d4450b0b627e132d75f3c8cd46d535e123d2ef6ce7974762dd99ce3a2e529557": {
+      "intent": {
+        "source_row_id": "manual-1",
+        "source_text": "Насос циркуляционный шт.",
+        "product_class": "насосное оборудование",
+        "normalized_name": "Насос циркуляционный",
+        "manufacturer": "",
+        "brand": "",
+        "model": "",
+        "article": "",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {},
+        "quantity": "2",
+        "unit": "шт.",
+        "search_queries": [
+          "Насос циркуляционный",
+          "Насос циркуляционный"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Насос циркуляционный",
+            "unit": "шт.",
+            "quantity": "2"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": []
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "manual-1",
+          "source_text": "Насос циркуляционный шт.",
+          "product_class": "насосное оборудование",
+          "normalized_name": "Насос циркуляционный",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [
+            "Насос циркуляционный",
+            "Насос циркуляционный"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Насос циркуляционный",
+              "unit": "шт.",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "manual-1",
+          "source_text": "Насос циркуляционный шт.",
+          "product_class": "насосное оборудование",
+          "normalized_name": "Насос циркуляционный",
+          "manufacturer": "",
+          "brand": "",
+          "model": "",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [
+            "Насос циркуляционный",
+            "Насос циркуляционный"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Насос циркуляционный",
+              "unit": "шт.",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    }
+  },
+  "search:v2:manual-fixture:manual-fixture-1:4b5ac9556efd5053a567a93d91be6403e5726147781bd7c7e9e07b3628b5f8f4:20": {
+    "intent": {
+      "source_row_id": "manual-1",
+      "source_text": "Насос циркуляционный MAGNA3 32-80 Preferred шт.",
+      "product_class": "насосное оборудование",
+      "normalized_name": "Насос циркуляционный",
+      "manufacturer": "Preferred",
+      "brand": "Preferred",
+      "model": "MAGNA3 32-80",
+      "article": "",
+      "attributes": {},
+      "required_attributes": {},
+      "preferred_attributes": {
+        "manufacturer": "Preferred"
+      },
+      "quantity": "2",
+      "unit": "шт.",
+      "search_queries": [
+        "Насос циркуляционный",
+        "Насос циркуляционный MAGNA3 32-80"
+      ],
+      "evidence": {
+        "source_fields": {
+          "name": "Насос циркуляционный",
+          "type_mark": "MAGNA3 32-80",
+          "manufacturer": "Preferred",
+          "unit": "шт.",
+          "quantity": "2"
+        },
+        "mode": "deterministic_fallback"
+      },
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": {
+      "offer_id": "alternative",
+      "provider": "manual-fixture",
+      "source_item_id": "catalog-1",
+      "title": "Насос циркуляционный MAGNA3 32-80",
+      "article": "",
+      "manufacturer": "Other",
+      "brand": "",
+      "price": "100.00",
+      "currency": "RUB",
+      "price_unit": "шт.",
+      "availability": true,
+      "availability_text": "В наличии",
+      "url": "",
+      "attributes": {},
+      "retrieved_at": "2026-10-16T05:18:15.997970Z",
+      "data_provenance": {
+        "source": "fixture"
+      },
+      "history_retrieval_classification": null
+    },
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "alternative",
+        "provider": "manual-fixture",
+        "source_item_id": "catalog-1",
+        "title": "Насос циркуляционный MAGNA3 32-80",
+        "article": "",
+        "manufacturer": "Other",
+        "brand": "",
+        "price": "100.00",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "",
+        "attributes": {},
+        "retrieved_at": "2026-10-16T05:18:15.997970Z",
+        "data_provenance": {
+          "source": "fixture"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "alternative",
+          "provider": "manual-fixture",
+          "source_item_id": "catalog-1",
+          "title": "Насос циркуляционный MAGNA3 32-80",
+          "article": "",
+          "manufacturer": "Other",
+          "brand": "",
+          "price": "100.00",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "",
+          "attributes": {},
+          "retrieved_at": "2026-10-16T05:18:15.997970Z",
+          "data_provenance": {
+            "source": "fixture"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "ALTERNATIVE",
+        "rank": 1,
+        "matched_attributes": [],
+        "supporting_attributes": [
+          "model"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Поддерживается по title: model; Отличается: manufacturer",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "model"
+          ],
+          "model_evidence_source": "title",
+          "preferred_differences": [
+            "manufacturer"
+          ]
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 3e-06,
+      "matching_s": 0.000172,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false,
+    "provider_outcomes": [],
+    "commercial_evidence": [],
+    "commercial_selection_state": null,
+    "commercial_selection_reasons": []
+  },
+  "search:v2:manual-fixture:manual-fixture-1:b2fd2af3be06a93a1a92e5c90b044801bfe745ed404e729d47672c2741329774:20": {
+    "intent": {
+      "source_row_id": "manual-1",
+      "source_text": "Насос циркуляционный шт.",
+      "product_class": "насосное оборудование",
+      "normalized_name": "Насос циркуляционный",
+      "manufacturer": "",
+      "brand": "",
+      "model": "",
+      "article": "",
+      "attributes": {},
+      "required_attributes": {},
+      "preferred_attributes": {},
+      "quantity": "2",
+      "unit": "шт.",
+      "search_queries": [
+        "Насос циркуляционный",
+        "Насос циркуляционный"
+      ],
+      "evidence": {
+        "source_fields": {
+          "name": "Насос циркуляционный",
+          "unit": "шт.",
+          "quantity": "2"
+        },
+        "mode": "deterministic_fallback"
+      },
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": null,
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "unrelated",
+        "provider": "manual-fixture",
+        "source_item_id": "catalog-1",
+        "title": "Совершенно другой товар",
+        "article": "OTHER",
+        "manufacturer": "Other",
+        "brand": "",
+        "price": "100.00",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "",
+        "attributes": {},
+        "retrieved_at": "2026-10-16T05:18:16.006498Z",
+        "data_provenance": {
+          "source": "fixture"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "unrelated",
+          "provider": "manual-fixture",
+          "source_item_id": "catalog-1",
+          "title": "Совершенно другой товар",
+          "article": "OTHER",
+          "manufacturer": "Other",
+          "brand": "",
+          "price": "100.00",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "",
+          "attributes": {},
+          "retrieved_at": "2026-10-16T05:18:16.006498Z",
+          "data_provenance": {
+            "source": "fixture"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REVIEW",
+        "rank": 1,
+        "matched_attributes": [],
+        "supporting_attributes": [],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Недостаточно структурированных данных для сравнения",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [],
+          "model_evidence_source": "",
+          "preferred_differences": []
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 3e-06,
+      "matching_s": 0.000135,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false,
+    "provider_outcomes": [],
+    "commercial_evidence": [],
+    "commercial_selection_state": null,
+    "commercial_selection_reasons": []
+  }
+}

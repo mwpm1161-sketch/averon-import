@@ -1,0 +1,32 @@
+{
+  "attempts": [
+    {
+      "actual_cost_rub": null,
+      "dispatch_intent_at": "2026-11-12T09:12:59.894941+00:00",
+      "dispatched_at": null,
+      "elapsed_s": null,
+      "finish_reason": null,
+      "finished_at": null,
+      "http_status": null,
+      "request_latency_ms": null,
+      "request_started": false,
+      "reserved_cost_rub": "0.200000000",
+      "reserved_input_tokens": 100,
+      "reserved_output_tokens": 100,
+      "safe_error_code": null,
+      "started_at": "2026-11-12T09:12:59.849793+00:00",
+      "state": "running",
+      "usage": null
+    }
+  ],
+  "configuration_fingerprint": null,
+  "extraction": null,
+  "model_id": null,
+  "model_version": null,
+  "page_number": 1,
+  "prompt_version": null,
+  "provider_id": null,
+  "schema_version": null,
+  "state": "running",
+  "updated_at": "2026-11-12T09:12:59.894941+00:00"
+}

@@ -1,0 +1,60 @@
+{
+  "format": "averon-qwen-vision-pilot-report-v1",
+  "mode": "dry_run",
+  "max_output_tokens": 8192,
+  "request_timeout_s": 300.0,
+  "status": "dry_run_ready",
+  "pages": [
+    {
+      "page": 1,
+      "image_width": 72,
+      "image_height": 72,
+      "image_bytes": 870,
+      "request_body_bytes": 8050,
+      "preflight_elapsed_ms": 48.718
+    },
+    {
+      "page": 2,
+      "image_width": 72,
+      "image_height": 72,
+      "image_bytes": 870,
+      "request_body_bytes": 8050,
+      "preflight_elapsed_ms": 9.128
+    }
+  ],
+  "candidate_row_count": null,
+  "model_kind_candidate_row_count": null,
+  "all_structured_row_count": null,
+  "row_diagnostics": null,
+  "errors": [],
+  "duration_ms": 61.671,
+  "actual_usage": {
+    "status": "not_applicable_no_api_request",
+    "prompt_tokens": null,
+    "completion_tokens": null,
+    "total_tokens": null
+  },
+  "cost_estimate": {
+    "status": "not_applicable_no_api_request",
+    "estimate_rub": null
+  },
+  "storage_security": {
+    "output_directory_dacl": "verified",
+    "created_protected_files": "verified_before_and_after_write"
+  },
+  "page_count": 2,
+  "configuration": {
+    "model_configured": true,
+    "model_family": "qwen3.6-35b-a3b",
+    "https_endpoint_valid": true,
+    "credential_status": "not_inspected_during_dry_run",
+    "maximum_requests": 2,
+    "requests_planned": 2,
+    "max_output_tokens": 8192,
+    "max_output_tokens_cap": 32768,
+    "request_timeout_s": 300.0,
+    "total_timeout_s": 600.0,
+    "reasoning_effort": null,
+    "image_and_request_limits_passed": true
+  }
+}

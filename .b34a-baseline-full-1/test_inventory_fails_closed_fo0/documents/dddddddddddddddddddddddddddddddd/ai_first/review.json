@@ -1,0 +1,1 @@
+{"decisions": {"r1": {"active": true, "human_confirmed": true, "values": {"cell:1": "PRIVATE-DOCUMENT-TEXT"}}, "r2": {"active": true, "human_confirmed": false}}, "row_roles": {"r1": {"active": true, "role": "standalone_item"}}, "history": [], "confirmed_complete_pages": [1]}

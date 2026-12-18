@@ -1,0 +1,59 @@
+{
+  "processing_mode": "cloud",
+  "local": {
+    "base_url": "http://127.0.0.1:11434/v1",
+    "model": "qwen3:8b"
+  },
+  "yandex": {
+    "folder_id": "",
+    "vision_model": "table",
+    "llm_model": "",
+    "vision_base_url": "https://ocr.api.cloud.yandex.net",
+    "llm_base_url": "https://ai.api.cloud.yandex.net/v1",
+    "language_codes": [
+      "ru",
+      "en"
+    ],
+    "chunk_pages": 8,
+    "request_timeout_s": 120.0,
+    "operation_timeout_s": 600.0
+  },
+  "pipeline": {
+    "enabled": true,
+    "rules_enabled": true,
+    "validation_enabled": true,
+    "batch_size": 10,
+    "min_confidence": 0.85
+  },
+  "sourcing": {
+    "provider": "local_catalog",
+    "demo_store_base_url": "http://127.0.0.1:8877",
+    "lemana_b2b": {
+      "enabled": false,
+      "environment": "test",
+      "client_id": "",
+      "region_id": null,
+      "request_timeout_s": 10.0
+    },
+    "etm_ipro": {
+      "enabled": false,
+      "environment": "test",
+      "warehouse_codes": [],
+      "request_timeout_s": 20.0,
+      "base_url_override": "",
+      "max_live_candidates": 5
+    },
+    "vseinstrumenti": {
+      "enabled": false,
+      "environment": "prod",
+      "region_id": "",
+      "request_timeout_s": 10.0,
+      "credential_generation": "00000000000000000000000000000000"
+    },
+    "tstn": {
+      "enabled": false,
+      "request_timeout_s": 10.0,
+      "credential_generation": "3f6c45fa53444b859b9cdc53685687b5"
+    }
+  }
+}

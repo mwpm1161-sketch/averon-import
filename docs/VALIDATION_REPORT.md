@@ -139,3 +139,19 @@ Candidate checks were run in the Windows developer environment with an isolated 
 - Release builder `--verify`: **PASS**, **141 packaged files**.
 - Second deterministic build: **PASS**; the release and reproduction ZIPs and external manifests are identical.
 - No live ETM requests were made during validation.
+
+## Production deployment — 1.0.0-rc11 (2026-12-03)
+
+Выпуск завершён владельцем вручную через SSH. Этот production closeout основан на подтверждении владельца; deployment-команды из локальной сессии Codex не выполнялись.
+
+- Release: commit `11d7cab3248f79ccc9507e970ba1a6848ec24826`, version `1.0.0-rc11`; SHA-256 проверенного архива `BF04739D503E7EF7799792AC884F80C4EFDEB0A8563D408B690176E887391E00`.
+- `averon.service` и `caddy.service` — **active**; `WorkingDirectory=/opt/averon/pilot-rc11-11d7cab3248f`.
+- Преддеплойный backup сохранён и проверен: `/opt/averon/backups/averon-rc11-predeploy-20261202T121358Z/averon-predeploy.tar.gz`, SHA-256 `d16afac53f8f6b1b07095c5f0fd5f0bfb192309e5068492e52a2a29556c28f6e`. Предыдущий release сохранён.
+- Все пять проверенных рабочих SQLite БД: `integrity_check` **OK**.
+- Caddy: конфигурация **valid**, настроен только домен `averon.nvss-home-new.ru`, `unscoped_routes=0`; владелец подтвердил доступность внешнего сайта.
+- Owner smoke: авторизация, ручной выбор исторических закупок, отображение валюты и экспорт Excel — **PASS**. Валюта организации `RUB`; `structure_ai_enabled=false`.
+- Принят временный 1С snapshot: 80 номенклатур, 107 событий, 198 строк, 1 031 373,65 ₽ с НДС. Полную актуальную выгрузку загрузят сметчики позднее; повторный импорт в рамках выпуска не выполнялся.
+- Smoke не выполнял платные запросы Qwen Vision и не синхронизировал каталог ETM iPRO. Проверка SQLite включала БД каталога ETM iPRO.
+- Исходники не менялись, rc11 не пересобирался; полный regression suite повторно не запускался.
+
+**Статус выпуска: завершён.** Длительность простоя владельцем не указана.

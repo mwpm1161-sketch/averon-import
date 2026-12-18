@@ -1,0 +1,53 @@
+{
+  "search:v2:local_catalog:0:faf5717898ebd0324a7ef2a308549ed7a26b8b4d45c70968ef20bbe00733a49d:20": {
+    "intent": {
+      "source_row_id": "row-1",
+      "source_text": "Клапан DN50 PN16",
+      "product_class": "арматура",
+      "normalized_name": "Клапан",
+      "manufacturer": "",
+      "brand": "",
+      "model": "DN50 PN16",
+      "article": "",
+      "attributes": {
+        "diameter": 50,
+        "pressure": 16
+      },
+      "required_attributes": {
+        "diameter": 50,
+        "pressure": 16
+      },
+      "preferred_attributes": {},
+      "quantity": "2",
+      "unit": "шт.",
+      "search_queries": [
+        "клапан DN50 PN16"
+      ],
+      "evidence": {
+        "mode": "test"
+      },
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": null,
+    "review_candidate": null,
+    "offers": [],
+    "match_results": [],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 0.000809,
+      "matching_s": 1.1e-05,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false,
+    "provider_outcomes": [],
+    "commercial_evidence": [],
+    "commercial_selection_state": null,
+    "commercial_selection_reasons": []
+  }
+}

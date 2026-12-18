@@ -1,0 +1,1225 @@
+diff --git a/averon_import/main.py b/averon_import/main.py
+index 952424e29..19eccbc5b 100644
+--- a/averon_import/main.py
++++ b/averon_import/main.py
+@@ -318,6 +318,7 @@ sourcing_provider = sourcing_runtime.providers["local_catalog"]
+ demo_store_provider = sourcing_runtime.providers["demo_store_http"]
+ sourcing_service = sourcing_runtime.service
+ one_c_history_service.structure_ai_enabled = lambda: app_settings_service.settings.one_c_history.structure_ai_enabled
++one_c_history_service.organization_currency_provider = lambda: app_settings_service.settings.one_c_history.currency
+ 
+ 
+ def _one_c_structure_ai_provider():
+@@ -3650,7 +3651,11 @@ def search_manual_tender_history(
+                 "snapshot_version": provenance.get("snapshot_version"),
+                 "match_decision": detail["match"].get("decision"),
+                 "confirmable_for_manual_search": detail["confirmable_for_manual_search"],
++                "commercial_usable": detail.get("commercial_usable"),
++                "effective_price": provenance.get("effective_unit_price_gross"),
++                "price_suppressed": provenance.get("offer_price_suppressed") is True,
+                 "reason_code": reason,
++                "commercial_reason_code": detail.get("reason_code_commercial"),
+                 "reason": _MANUAL_HISTORY_REASON_MESSAGES.get(reason, "Запись требует дополнительной проверки.") if reason else "",
+                 "unit_compatible": bool(result.get("unit_compatible")),
+             })
+diff --git a/averon_import/services/app_settings.py b/averon_import/services/app_settings.py
+index 592fd7e2f..2dc860f67 100644
+--- a/averon_import/services/app_settings.py
++++ b/averon_import/services/app_settings.py
+@@ -196,6 +196,20 @@ class OneCHistorySettings(BaseModel):
+     model_config = ConfigDict(extra="ignore")
+ 
+     structure_ai_enabled: bool = False
++    # Organization currency applied only when the workbook has no usable
++    # currency evidence. Explicit, invalid or conflicting source values are
++    # never replaced. Empty string disables the organization default.
++    currency: str = "RUB"
++
++    @field_validator("currency")
++    @classmethod
++    def _validate_currency(cls, value: str) -> str:
++        code = str(value or "").strip().upper()
++        if not code:
++            return ""
++        if not re.fullmatch(r"[A-Z]{3}", code):
++            raise ValueError("currency must be a three-letter ISO code or empty")
++        return code
+ 
+ 
+ class AppSettings(BaseModel):
+diff --git a/averon_import/services/manual_tenders/history_decisions.py b/averon_import/services/manual_tenders/history_decisions.py
+index 737eb866d..7f3e4c708 100644
+--- a/averon_import/services/manual_tenders/history_decisions.py
++++ b/averon_import/services/manual_tenders/history_decisions.py
+@@ -23,6 +23,8 @@ from .repository import TenderWorkspaceError, TenderWorkspaceRepository
+ from .history_fuzzy_eligibility import (
+     MAX_FUZZY_RETRIEVAL_RANK,
+     fuzzy_confirmation_eligibility_reason,
++    fuzzy_identity_eligibility_reason,
++    manual_identity_eligibility_reason,
+     manual_search_confirmation_eligibility_reason,
+ )
+ from .history_projection import (
+@@ -44,7 +46,7 @@ _OFFER_FIELDS = {
+ }
+ _PROVENANCE_FIELDS = {
+     "source", "source_kind", "snapshot_version", "history_item_id", "selected_event_id",
+-    "purchase_date", "counterparty", "price_basis", "effective_unit_price_gross", "currency_basis", "unit_family",
++    "purchase_date", "counterparty", "price_basis", "effective_unit_price_gross", "currency_basis", "currency_default_applied", "unit_family",
+     "warehouse", "warehouse_truncated", "counterparty_truncated",
+     "normalizer_revision", "normalized_name_signature",
+     "manual_integrity_valid",
+@@ -427,6 +429,7 @@ def _candidate_gate(
+     canonical: dict[str, Any],
+     candidate: dict[str, Any],
+     *, confirmation_mode: str | None = None, explicit_identity_assertion: bool = False,
++    include_commercial: bool = True,
+ ) -> tuple[str | None, str | None]:
+     """Return (reason code, fingerprint); None reason means confirmable."""
+     candidate = _expand_review_candidate(candidate)
+@@ -522,7 +525,11 @@ def _candidate_gate(
+     if offer.get("provider") != "one_c_history" or provenance.get("source") != "one_c_history" or provenance.get("source_kind") != "historical_purchase":
+         return "HISTORY_CANDIDATE_PROVENANCE_INVALID", None
+     if classification == "FUZZY":
+-        fuzzy_reason = fuzzy_confirmation_eligibility_reason(
++        eligibility = (
++            fuzzy_confirmation_eligibility_reason if include_commercial
++            else fuzzy_identity_eligibility_reason
++        )
++        fuzzy_reason = eligibility(
+             source, offer, provenance, match, route,
+             expected_snapshot_version=run.get("history_catalog_version"),
+             physical_excel_row=canonical.get("physical_excel_row"),
+@@ -531,7 +538,11 @@ def _candidate_gate(
+         if fuzzy_reason is not None:
+             return fuzzy_reason, None
+     elif manual_candidate:
+-        manual_reason = manual_search_confirmation_eligibility_reason(
++        eligibility = (
++            manual_search_confirmation_eligibility_reason if include_commercial
++            else manual_identity_eligibility_reason
++        )
++        manual_reason = eligibility(
+             source, offer, provenance, match, route,
+             expected_snapshot_version=run.get("history_catalog_version"),
+             physical_excel_row=canonical.get("physical_excel_row"),
+@@ -552,6 +563,16 @@ def _candidate_gate(
+         except (KeyError, TypeError, ValueError, OverflowError):
+             return "HISTORY_CANDIDATE_EVIDENCE_INVALID", None
+         return None, fingerprint
++    if not include_commercial:
++        try:
++            fingerprint = _candidate_fingerprint(
++                tender_id=tender_id, workspace=workspace, run=run, source=source,
++                canonical=canonical, candidate=candidate,
++                confirmation_basis=None, identity_assertion=None,
++            )
++        except (KeyError, TypeError, ValueError, OverflowError):
++            return "HISTORY_CANDIDATE_EVIDENCE_INVALID", None
++        return None, fingerprint
+     if history_model_characteristic_conflicts(source.get("model"), offer.get("history_characteristic", "")):
+         return "HISTORY_CANDIDATE_SOURCE_CONFLICT", None
+     if match.get("offer_id") != offer.get("offer_id") or match.get("decision") == "REJECT":
+@@ -831,6 +852,12 @@ class TenderHistoryDecisionStore:
+                 tender_id, workspace, run, source, canonical, candidate,
+                 confirmation_mode="EXPLICIT_MANUAL_HISTORY_SEARCH",
+                 explicit_identity_assertion=True,
++                include_commercial=False,
++            )
++            commercial_reason, _ = _candidate_gate(
++                tender_id, workspace, run, source, canonical, candidate,
++                confirmation_mode="EXPLICIT_MANUAL_HISTORY_SEARCH",
++                explicit_identity_assertion=True,
+             )
+             offer, provenance, match = _public_review_candidate(candidate)
+             return {
+@@ -840,7 +867,9 @@ class TenderHistoryDecisionStore:
+                 "price_provenance": provenance,
+                 "match": match,
+                 "confirmable_for_manual_search": reason is None,
+-                "reason_code": reason,
++                "commercial_usable": commercial_reason is None,
++                "reason_code": reason or commercial_reason,
++                "reason_code_commercial": commercial_reason,
+                 "confirmation_basis": "MANUAL_SEARCH_CONFIRMATION",
+                 "manual_evidence_fingerprint": fingerprint,
+             }
+@@ -879,6 +908,8 @@ class TenderHistoryDecisionStore:
+                     "match": public_match,
+                     "confirmable": classification != "FUZZY" and reason is None,
+                     "reason_code": fuzzy_reason if classification == "FUZZY" else reason,
++                    "commercial_usable": (fuzzy_reason if classification == "FUZZY" else reason) is None,
++                    "reason_code_commercial": fuzzy_reason if classification == "FUZZY" else reason,
+                     "evidence_fingerprint": fingerprint,
+                     "decision": None,
+                     "confirmation_basis": _confirmation_basis(candidate),
+@@ -951,6 +982,9 @@ class TenderHistoryDecisionStore:
+         effective: dict[str, dict[str, Any]] = {}
+         for row_id, confirmations in valid_confirms.items():
+             _index, event, candidate, fingerprint = max(confirmations, key=lambda item: item[0])
++            commercial_reason, _ = _candidate_gate(
++                tender_id, workspace, run, sources[row_id], canonicals[row_id], candidate,
++            )
+             item = {
+                 "decision_id": event["decision_id"],
+                 "candidate_offer_id": event["candidate_offer_id"],
+@@ -961,6 +995,8 @@ class TenderHistoryDecisionStore:
+                 "created_at": event["created_at"],
+                 "candidate": candidate,
+                 "confirmation_basis": event.get("confirmation_basis", "EXACT_CONFIRMATION"),
++                "commercial_usable": commercial_reason is None,
++                "commercial_reason_code": commercial_reason,
+             }
+             if "warehouse_evidence" in event:
+                 item["warehouse_evidence"] = dict(event["warehouse_evidence"])
+@@ -1091,6 +1127,7 @@ class TenderHistoryDecisionStore:
+                 tender_id, workspace, run, source, canonical, candidate,
+                 confirmation_mode="EXPLICIT_MANUAL_HISTORY_SEARCH",
+                 explicit_identity_assertion=True,
++                include_commercial=False,
+             )
+             if reason is not None or fingerprint is None:
+                 raise TenderWorkspaceError("Эту запись нельзя подтвердить из-за недостаточных или противоречивых данных.", 409, "TENDER_HISTORY_CANDIDATE_NOT_CONFIRMABLE")
+diff --git a/averon_import/services/manual_tenders/history_fuzzy_eligibility.py b/averon_import/services/manual_tenders/history_fuzzy_eligibility.py
+index a576db399..db7436237 100644
+--- a/averon_import/services/manual_tenders/history_fuzzy_eligibility.py
++++ b/averon_import/services/manual_tenders/history_fuzzy_eligibility.py
+@@ -43,7 +43,7 @@ def _decimal(value: Any) -> Decimal | None:
+     return parsed if parsed.is_finite() else None
+ 
+ 
+-def human_history_candidate_hard_gate(
++def human_history_identity_gate(
+     source: dict[str, Any],
+     offer: dict[str, Any],
+     provenance: dict[str, Any],
+@@ -53,8 +53,14 @@ def human_history_candidate_hard_gate(
+     expected_snapshot_version: Any,
+     physical_excel_row: Any,
+     require_manual_integrity: bool = True,
++    strict_semantic: bool = False,
+ ) -> str | None:
+-    """Shared immutable identity and commercial checks for human decisions."""
++    """Immutable identity, provenance and scope checks for a human decision.
++
++    Semantic similarity (matcher decision, article/model differences) is not an
++    authority gate here unless ``strict_semantic`` is requested for the
++    automatic review flow.
++    """
+     if (
+         offer.get("provider") != "one_c_history"
+         or provenance.get("source") != "one_c_history"
+@@ -87,28 +93,54 @@ def human_history_candidate_hard_gate(
+         or physical_excel_row != source.get("excel_row")
+     ):
+         return "HISTORY_CANDIDATE_SOURCE_CONFLICT"
+-
+-    source_article = _identity(source.get("article"))
+-    candidate_article = _identity(offer.get("article"))
+-    if source_article and (not candidate_article or source_article != candidate_article):
+-        return "HISTORY_CANDIDATE_SOURCE_CONFLICT"
+-    for source_key, offer_key in (("manufacturer", "manufacturer"),):
+-        source_value = _identity(source.get(source_key))
+-        offer_value = _identity(offer.get(offer_key))
+-        if source_value and offer_value and source_value != offer_value:
+-            return "HISTORY_CANDIDATE_SOURCE_CONFLICT"
+     characteristic = offer.get("history_characteristic", "")
+     if not isinstance(characteristic, str) or len(characteristic) > 300:
+         return "HISTORY_CANDIDATE_EVIDENCE_INVALID"
+-    if history_model_characteristic_conflicts(source.get("model"), characteristic):
+-        return "HISTORY_CANDIDATE_SOURCE_CONFLICT"
+-
++    if strict_semantic:
++        source_article = _identity(source.get("article"))
++        candidate_article = _identity(offer.get("article"))
++        if source_article and (not candidate_article or source_article != candidate_article):
++            return "HISTORY_CANDIDATE_SOURCE_CONFLICT"
++        source_manufacturer = _identity(source.get("manufacturer"))
++        candidate_manufacturer = _identity(offer.get("manufacturer"))
++        if source_manufacturer and candidate_manufacturer and source_manufacturer != candidate_manufacturer:
++            return "HISTORY_CANDIDATE_SOURCE_CONFLICT"
++        if history_model_characteristic_conflicts(source.get("model"), characteristic):
++            return "HISTORY_CANDIDATE_SOURCE_CONFLICT"
+     try:
+         purchase_date = date.fromisoformat(str(provenance.get("purchase_date")))
+     except (TypeError, ValueError):
+         return "HISTORY_CANDIDATE_DATE_INVALID"
+     if purchase_date > datetime.now(timezone.utc).date():
+         return "HISTORY_CANDIDATE_DATE_INVALID"
++    if require_manual_integrity and offer.get("retrieval_classification") == "MANUAL_HISTORY_SEARCH":
++        # This flag is produced only by exact server-side rematerialization and
++        # is bound into the durable evidence fingerprint.
++        if provenance.get("manual_integrity_valid") is not True:
++            return "HISTORY_CANDIDATE_PROVENANCE_INVALID"
++    if match.get("offer_id") != offer.get("offer_id"):
++        return "HISTORY_CANDIDATE_EVIDENCE_INVALID"
++    return None
++
++
++def human_history_commercial_gate(
++    source: dict[str, Any],
++    offer: dict[str, Any],
++    provenance: dict[str, Any],
++    *,
++    expected_snapshot_version: Any,
++    physical_excel_row: Any,
++    require_manual_integrity: bool = True,
++) -> str | None:
++    """Return why a historical price cannot be used in calculations."""
++    identity_reason = human_history_identity_gate(
++        source, offer, provenance, {"offer_id": offer.get("offer_id")}, {},
++        expected_snapshot_version=expected_snapshot_version,
++        physical_excel_row=physical_excel_row,
++        require_manual_integrity=require_manual_integrity,
++    )
++    if identity_reason is not None:
++        return identity_reason
+     price = _decimal(offer.get("price"))
+     effective_price = _decimal(provenance.get("effective_unit_price_gross"))
+     if price is None or effective_price is None or price <= 0 or price != effective_price:
+@@ -117,7 +149,6 @@ def human_history_candidate_hard_gate(
+         return "HISTORY_CANDIDATE_CURRENCY_INVALID"
+     if provenance.get("price_basis") != "gross_including_vat":
+         return "HISTORY_CANDIDATE_PRICE_BASIS_INVALID"
+-
+     source_unit = parse_unit_basis(source.get("raw_unit"))
+     offer_unit = parse_unit_basis(offer.get("price_unit"))
+     family = normalize_unit_family(offer.get("price_unit"))
+@@ -130,15 +161,39 @@ def human_history_candidate_hard_gate(
+         or provenance.get("unit_family") != family
+     ):
+         return "HISTORY_CANDIDATE_UNIT_CONFLICT"
+-    if require_manual_integrity and offer.get("retrieval_classification") == "MANUAL_HISTORY_SEARCH":
+-        # This flag is produced only by exact server-side rematerialization and
+-        # is bound into the durable evidence fingerprint.
+-        if provenance.get("manual_integrity_valid") is not True:
+-            return "HISTORY_CANDIDATE_PROVENANCE_INVALID"
+     return None
+ 
+ 
+-def fuzzy_confirmation_eligibility_reason(
++def human_history_candidate_hard_gate(
++    source: dict[str, Any],
++    offer: dict[str, Any],
++    provenance: dict[str, Any],
++    match: dict[str, Any],
++    route: dict[str, Any],
++    *,
++    expected_snapshot_version: Any,
++    physical_excel_row: Any,
++    require_manual_integrity: bool = True,
++) -> str | None:
++    """Full commercial gate used for automatic price eligibility and export."""
++    identity_reason = human_history_identity_gate(
++        source, offer, provenance, match, route,
++        expected_snapshot_version=expected_snapshot_version,
++        physical_excel_row=physical_excel_row,
++        require_manual_integrity=require_manual_integrity,
++        strict_semantic=True,
++    )
++    if identity_reason is not None:
++        return identity_reason
++    return human_history_commercial_gate(
++        source, offer, provenance,
++        expected_snapshot_version=expected_snapshot_version,
++        physical_excel_row=physical_excel_row,
++        require_manual_integrity=require_manual_integrity,
++    )
++
++
++def fuzzy_identity_eligibility_reason(
+     source: dict[str, Any],
+     offer: dict[str, Any],
+     provenance: dict[str, Any],
+@@ -149,20 +204,13 @@ def fuzzy_confirmation_eligibility_reason(
+     physical_excel_row: Any,
+     retrieval_rank: Any,
+ ) -> str | None:
+-    """Apply fuzzy-only authority checks, then the shared hard gate."""
++    """Fuzzy-only authority checks without commercial price requirements."""
+     if (
+         isinstance(retrieval_rank, bool)
+         or not isinstance(retrieval_rank, int)
+         or not 1 <= retrieval_rank <= MAX_FUZZY_RETRIEVAL_RANK
+     ):
+         return "HISTORY_CANDIDATE_EVIDENCE_INVALID"
+-    if match.get("decision") not in FUZZY_CONFIRMABLE_MATCH_DECISIONS:
+-        return "HISTORY_CANDIDATE_MATCH_NOT_CONFIRMABLE"
+-    conflicts = match.get("conflicting_attributes")
+-    if not isinstance(conflicts, list) or conflicts:
+-        return "HISTORY_CANDIDATE_SOURCE_CONFLICT"
+-    if match.get("offer_id") != offer.get("offer_id"):
+-        return "HISTORY_CANDIDATE_EVIDENCE_INVALID"
+     if (
+         offer.get("retrieval_classification") != "FUZZY"
+         or route.get("source_mode") != "one_c_only"
+@@ -174,14 +222,14 @@ def fuzzy_confirmation_eligibility_reason(
+         or route.get("history_catalog_version") != expected_snapshot_version
+     ):
+         return "HISTORY_CANDIDATE_ROUTE_INVALID"
+-    return human_history_candidate_hard_gate(
++    return human_history_identity_gate(
+         source, offer, provenance, match, route,
+         expected_snapshot_version=expected_snapshot_version,
+         physical_excel_row=physical_excel_row,
+     )
+ 
+ 
+-def manual_search_confirmation_eligibility_reason(
++def fuzzy_confirmation_eligibility_reason(
+     source: dict[str, Any],
+     offer: dict[str, Any],
+     provenance: dict[str, Any],
+@@ -190,15 +238,40 @@ def manual_search_confirmation_eligibility_reason(
+     *,
+     expected_snapshot_version: Any,
+     physical_excel_row: Any,
++    retrieval_rank: Any,
+ ) -> str | None:
+-    """Apply explicit manual-discovery policy, then the shared hard gate."""
+-    if match.get("decision") not in MANUAL_CONFIRMABLE_MATCH_DECISIONS:
++    """Apply fuzzy-only authority checks, then the commercial hard gate."""
++    identity_reason = fuzzy_identity_eligibility_reason(
++        source, offer, provenance, match, route,
++        expected_snapshot_version=expected_snapshot_version,
++        physical_excel_row=physical_excel_row,
++        retrieval_rank=retrieval_rank,
++    )
++    if identity_reason is not None:
++        return identity_reason
++    if match.get("decision") not in FUZZY_CONFIRMABLE_MATCH_DECISIONS:
+         return "HISTORY_CANDIDATE_MATCH_NOT_CONFIRMABLE"
+     conflicts = match.get("conflicting_attributes")
+     if not isinstance(conflicts, list) or conflicts:
+         return "HISTORY_CANDIDATE_SOURCE_CONFLICT"
+-    if match.get("offer_id") != offer.get("offer_id"):
+-        return "HISTORY_CANDIDATE_EVIDENCE_INVALID"
++    return human_history_candidate_hard_gate(
++        source, offer, provenance, match, route,
++        expected_snapshot_version=expected_snapshot_version,
++        physical_excel_row=physical_excel_row,
++    )
++
++
++def manual_identity_eligibility_reason(
++    source: dict[str, Any],
++    offer: dict[str, Any],
++    provenance: dict[str, Any],
++    match: dict[str, Any],
++    route: dict[str, Any],
++    *,
++    expected_snapshot_version: Any,
++    physical_excel_row: Any,
++) -> str | None:
++    """Manual-discovery authority checks without commercial price requirements."""
+     if (
+         offer.get("retrieval_classification") != "MANUAL_HISTORY_SEARCH"
+         or route.get("source_mode") != "one_c_only"
+@@ -210,8 +283,33 @@ def manual_search_confirmation_eligibility_reason(
+         or route.get("history_catalog_version") != expected_snapshot_version
+     ):
+         return "HISTORY_CANDIDATE_ROUTE_INVALID"
+-    return human_history_candidate_hard_gate(
++    return human_history_identity_gate(
++        source, offer, provenance, match, route,
++        expected_snapshot_version=expected_snapshot_version,
++        physical_excel_row=physical_excel_row,
++    )
++
++
++def manual_search_confirmation_eligibility_reason(
++    source: dict[str, Any],
++    offer: dict[str, Any],
++    provenance: dict[str, Any],
++    match: dict[str, Any],
++    route: dict[str, Any],
++    *,
++    expected_snapshot_version: Any,
++    physical_excel_row: Any,
++) -> str | None:
++    """Apply explicit manual-discovery policy, then the commercial hard gate."""
++    identity_reason = manual_identity_eligibility_reason(
+         source, offer, provenance, match, route,
+         expected_snapshot_version=expected_snapshot_version,
+         physical_excel_row=physical_excel_row,
+     )
++    if identity_reason is not None:
++        return identity_reason
++    return human_history_commercial_gate(
++        source, offer, provenance,
++        expected_snapshot_version=expected_snapshot_version,
++        physical_excel_row=physical_excel_row,
++    )
+diff --git a/averon_import/services/manual_tenders/sourcing.py b/averon_import/services/manual_tenders/sourcing.py
+index 3398f4fe6..9c7710c5a 100644
+--- a/averon_import/services/manual_tenders/sourcing.py
++++ b/averon_import/services/manual_tenders/sourcing.py
+@@ -45,7 +45,7 @@ _PRICE_PROVENANCE_FIELDS = {
+     "one_c_history": (
+         "source", "source_kind", "snapshot_version", "history_item_id",
+         "selected_event_id", "purchase_date", "price_basis",
+-        "effective_unit_price_gross", "currency_basis", "unit_family",
++        "effective_unit_price_gross", "currency_basis", "currency_default_applied", "unit_family",
+         "normalizer_revision", "normalized_name_signature", "warehouse",
+         "warehouse_truncated", "counterparty", "counterparty_truncated",
+     ),
+diff --git a/averon_import/services/one_c_history/read_model.py b/averon_import/services/one_c_history/read_model.py
+index f1f6af581..d5efd5fbc 100644
+--- a/averon_import/services/one_c_history/read_model.py
++++ b/averon_import/services/one_c_history/read_model.py
+@@ -50,6 +50,7 @@ class OneCHistoryEvent:
+     currency_status: str = "uncertain"
+     currency_code: str = ""
+     currency_basis: str = ""
++    currency_default_applied: bool = False
+     currency_source_value: str | None = None
+     group_currency_source_value: str | None = None
+     currency_evidence: tuple[tuple[str, str, str], ...] = ()
+diff --git a/averon_import/services/one_c_history/repository.py b/averon_import/services/one_c_history/repository.py
+index fb722ed9b..a09cc14ff 100644
+--- a/averon_import/services/one_c_history/repository.py
++++ b/averon_import/services/one_c_history/repository.py
+@@ -1142,7 +1142,10 @@ class OneCHistoryRepository:
+                     except (TypeError, ValueError, OverflowError):
+                         event_parser_version = 0
+                         operation_metadata_valid = False
+-                    currency_classification = classify_source_currency(source_facts, optional_facts)
++                    currency_classification = classify_source_currency(
++                        source_facts, optional_facts,
++                        organization_currency=source_facts.get("organization_currency"),
++                    )
+                     currency_metadata_valid = True
+                     if event_parser_version >= CURRENCY_CLASSIFICATION_PARSER_VERSION:
+                         expected_currency_evidence = [list(item) for item in currency_classification["evidence"]]
+@@ -1434,6 +1437,7 @@ class OneCHistoryRepository:
+                         currency_status=currency_classification["status"],
+                         currency_code=currency,
+                         currency_basis=currency_classification["basis"],
++                        currency_default_applied=bool(currency_classification.get("default_applied")),
+                         currency_source_value=currency_classification["source_value"],
+                         group_currency_source_value=currency_classification["group_source_value"],
+                         currency_evidence=tuple(currency_classification["evidence"]),
+diff --git a/averon_import/services/one_c_history/service.py b/averon_import/services/one_c_history/service.py
+index 6a0f0688c..8dd8ced20 100644
+--- a/averon_import/services/one_c_history/service.py
++++ b/averon_import/services/one_c_history/service.py
+@@ -148,6 +148,9 @@ class OneCHistoryImportService:
+         self._pending: dict[str, _PendingPreview] = {}
+         self.structure_ai_provider_factory = structure_ai_provider_factory
+         self.structure_ai_enabled = structure_ai_enabled
++        # Organization currency provider: applied only when the workbook has no
++        # usable source currency evidence (company_default provenance).
++        self.organization_currency_provider = None
+         self._lock = threading.RLock()
+         self._import_lock = threading.Lock()
+         self._structure_ai_provider_lock = threading.Lock()
+@@ -167,6 +170,16 @@ class OneCHistoryImportService:
+             except OSError:
+                 continue
+ 
++    def _organization_currency(self) -> str | None:
++        provider = self.organization_currency_provider
++        if provider is None:
++            return None
++        try:
++            value = provider() if callable(provider) else provider
++        except Exception:
++            return None
++        return value if isinstance(value, str) and value.strip() else None
++
+     def _prune_previews(self, owner_key: str | None = None) -> None:
+         now = time.monotonic()
+         expired = [key for key, value in self._pending.items() if value.expires_at <= now]
+@@ -365,6 +378,7 @@ class OneCHistoryImportService:
+                     event_field_mapping=event_mapping,
+                     group_header_signature=detected.get("group_header_signature"),
+                     event_header_signature=detected.get("event_header_signature"),
++                    organization_currency=self._organization_currency(),
+                 )
+             preview_id = uuid.uuid4().hex
+             with self._lock:
+@@ -905,6 +919,7 @@ class OneCHistoryImportService:
+                 expected_source_sha256=request.source_sha256,
+                 expected_plan_sha256=request.plan_sha256,
+                 filename=pending.filename,
++                organization_currency=self._organization_currency(),
+             )
+             if inspection.get("status") != "candidate_verified_for_human_confirmation" or parsed is None:
+                 reasons = inspection.get("reasons") or ["Повторная проверка плана не пройдена."]
+@@ -1073,6 +1088,7 @@ class OneCHistoryImportService:
+                 event_field_mapping=event_mapping,
+                 group_header_signature=group_signature,
+                 event_header_signature=event_signature,
++                organization_currency=self._organization_currency(),
+             )
+             record.detected = detected
+             record.mapping_required = False
+@@ -1259,6 +1275,7 @@ class OneCHistoryImportService:
+                 expected_source_sha256=structure_confirmation.source_sha256,
+                 expected_plan_sha256=structure_confirmation.plan_sha256,
+                 filename=pending.filename,
++                organization_currency=self._organization_currency(),
+             ) if structure_confirmation is not None else (
+                 await asyncio.to_thread(
+                     parse_workbook,
+@@ -1278,6 +1295,7 @@ class OneCHistoryImportService:
+                     event_field_mapping=event_mapping,
+                     group_header_signature=detected.get("group_header_signature"),
+                     event_header_signature=detected.get("event_header_signature"),
++                    organization_currency=self._organization_currency(),
+                 )
+             )
+             if structure_confirmation is not None:
+diff --git a/averon_import/services/one_c_history/structure_plan.py b/averon_import/services/one_c_history/structure_plan.py
+index 3aa932abd..c23af3cd9 100644
+--- a/averon_import/services/one_c_history/structure_plan.py
++++ b/averon_import/services/one_c_history/structure_plan.py
+@@ -1329,6 +1329,7 @@ def reparse_confirmed_interpretation_plan(
+     expected_source_sha256: str,
+     expected_plan_sha256: str,
+     filename: str | None = None,
++    organization_currency: str | None = None,
+ ) -> tuple[dict[str, Any], ParsedWorkbook | None]:
+     """Recheck and deterministically parse a bound plan; never writes or activates."""
+     if not validate_interpretation_plan_candidate(payload):
+@@ -1375,6 +1376,7 @@ def reparse_confirmed_interpretation_plan(
+                 event_field_mapping=event_mapping,
+                 structure_plan_sections=sections,
+                 structure_plan_sha256=plan_digest,
++                organization_currency=organization_currency,
+             )
+             return inspection, parsed
+     except OneCImportError as exc:
+diff --git a/averon_import/services/one_c_history/xlsx_import.py b/averon_import/services/one_c_history/xlsx_import.py
+index e0d9aa840..31a5fa698 100644
+--- a/averon_import/services/one_c_history/xlsx_import.py
++++ b/averon_import/services/one_c_history/xlsx_import.py
+@@ -2012,8 +2012,10 @@ def _currency_source_cell_value(value: object) -> str | None:
+ def classify_source_currency(
+     source_facts: dict[str, object] | object,
+     optional_facts: dict[str, object] | object | None = None,
++    *,
++    organization_currency: str | None = None,
+ ) -> dict[str, object]:
+-    """Classify source-backed currency evidence without applying locale or company defaults."""
++    """Classify source-backed currency evidence, then apply an optional organization default."""
+     source = source_facts if isinstance(source_facts, dict) else {}
+     optional = optional_facts if isinstance(optional_facts, dict) else {}
+     if "currency_source_value" in source:
+@@ -2058,6 +2060,7 @@ def classify_source_currency(
+ 
+     distinct_codes = set(recognized.values()) | set(suffix_codes.values())
+     basis = ""
++    default_applied = False
+     if len(distinct_codes) > 1:
+         if recognized.get("currency") and recognized.get("group_currency") and recognized["currency"] != recognized["group_currency"]:
+             basis = "group_event_currency_conflict"
+@@ -2071,7 +2074,13 @@ def classify_source_currency(
+     elif unknown_present:
+         status, code, basis = "uncertain", "", "unrecognized_currency_value"
+     elif not distinct_codes:
+-        status, code, basis = "missing", "", "no_currency_evidence"
++        organization_code, organization_valid = normalize_currency_code(organization_currency)
++        if organization_valid and organization_code:
++            status, code, basis = "confirmed", organization_code, "company_default"
++            default_applied = True
++            evidence.append(("organization_setting", "", organization_code))
++        else:
++            status, code, basis = "missing", "", "no_currency_evidence"
+     else:
+         code = next(iter(distinct_codes))
+         if recognized.get("currency") and recognized.get("group_currency"):
+@@ -2094,18 +2103,22 @@ def classify_source_currency(
+         "status": status,
+         "code": code,
+         "basis": basis,
++        "default_applied": default_applied,
+         "source_value": event_raw if isinstance(event_raw, str) else (str(event_raw) if event_raw is not None else None),
+         "group_source_value": group_raw if isinstance(group_raw, str) else (str(group_raw) if group_raw is not None else None),
+         "evidence": tuple(evidence),
+     }
+ 
+ 
+-def _currency_ledger_basis(source_facts: dict[str, object]) -> dict[str, object]:
+-    currency = classify_source_currency(source_facts)
++def _currency_ledger_basis(
++    source_facts: dict[str, object], organization_currency: str | None = None,
++) -> dict[str, object]:
++    currency = classify_source_currency(source_facts, organization_currency=organization_currency)
+     return {
+         "currency_status": currency["status"],
+         "currency_code": currency["code"],
+         "currency_basis": currency["basis"],
++        "currency_default_applied": currency["default_applied"],
+         "group_currency_source_value": currency["group_source_value"],
+         "currency_evidence": [list(item) for item in currency["evidence"]],
+     }
+@@ -2292,6 +2305,7 @@ def parse_workbook(
+     event_header_signature: str | None = None,
+     structure_plan_sections: list[dict[str, object]] | None = None,
+     structure_plan_sha256: str | None = None,
++    organization_currency: str | None = None,
+ ) -> ParsedWorkbook:
+     if layout_type not in {"hierarchical_grouped", "flat"}:
+         raise OneCImportError("Неизвестный тип структуры отчёта.")
+@@ -2945,7 +2959,7 @@ def parse_workbook(
+                                 "hierarchy_role": "nomenclature",
+                                 "hierarchy_depth": item_depth,
+                                 "group_path": [parent.to_dict() for parent in (*group_path, item_node)],
+-                                **_currency_ledger_basis(group_source),
++                                **_currency_ledger_basis(group_source, organization_currency),
+                             },
+                             group_number=group_count,
+                             group_id=row_group_id,
+@@ -3091,7 +3105,7 @@ def parse_workbook(
+                             classification_basis={
+                                 "rule": "identity_fields_without_event_evidence",
+                                 "identity_fields_present": group_identity_fields,
+-                                **_currency_ledger_basis(group_source),
++                                **_currency_ledger_basis(group_source, organization_currency),
+                             },
+                             group_number=group_count,
+                             group_id=row_group_id,
+@@ -3272,11 +3286,15 @@ def parse_workbook(
+             quantity = numeric_values["quantity"]
+             reported_price = numeric_values["reported_unit_price_gross"]
+             amount = numeric_values["amount_gross"]
+-            currency_classification = classify_source_currency(source_facts, optional)
++            currency_classification = classify_source_currency(
++                source_facts, optional, organization_currency=organization_currency,
++            )
+             source_facts.update({
+                 "currency_status": currency_classification["status"],
+                 "currency_code": currency_classification["code"],
+                 "currency_basis": currency_classification["basis"],
++                "currency_default_applied": currency_classification["default_applied"],
++                "organization_currency": organization_currency if currency_classification["default_applied"] else None,
+                 "currency_source_value": currency_classification["source_value"],
+                 "group_currency_source_value": currency_classification["group_source_value"],
+                 "currency_evidence": [list(item) for item in currency_classification["evidence"]],
+diff --git a/averon_import/services/sourcing/providers/one_c_history.py b/averon_import/services/sourcing/providers/one_c_history.py
+index 09d0839be..a996623c3 100644
+--- a/averon_import/services/sourcing/providers/one_c_history.py
++++ b/averon_import/services/sourcing/providers/one_c_history.py
+@@ -69,7 +69,8 @@ def _effective_history_currency(event: OneCHistoryEvent | None) -> tuple[str, st
+     code, valid = normalize_currency_code(event.currency_code or event.currency)
+     if not valid or not code:
+         return "", "uncertain"
+-    return code, "source"
++    basis = "company_default" if event.currency_basis == "company_default" else "source"
++    return code, basis
+ 
+ 
+ def _intent_currency_target(intent: ProductIntent) -> tuple[str | None, bool]:
+@@ -624,10 +625,6 @@ class OneCHistoryProvider:
+                 and variant.provenance_valid
+                 and event is not None
+                 and event.item_id == indexed.item.item_id
+-                and _history_price_source_eligible(event)
+-                and _unit_basis_comparability(intent.unit, variant.raw_unit, event.raw_unit)["status"] in {"exact", "equivalent"}
+-                and _currency_query_match(intent, event.currency_code) is not False
+-                and not _later_event_requires_review(indexed.item.events, event)
+             )
+             offer = offer.model_copy(update={
+                 "data_provenance": {
+@@ -689,10 +686,6 @@ class OneCHistoryProvider:
+             and variant.provenance_valid
+             and event is not None
+             and event.item_id == indexed.item.item_id
+-            and _history_price_source_eligible(event)
+-            and unit_comparability["status"] in {"exact", "equivalent"}
+-            and _currency_query_match(intent, event.currency_code) is not False
+-            and not _later_event_requires_review(indexed.item.events, event)
+         )
+         offer = offer.model_copy(update={
+             "data_provenance": {
+@@ -1110,6 +1103,7 @@ class OneCHistoryProvider:
+             "latest_operation_basis": latest_event.operation_basis if latest_event is not None else "",
+             "price_suppressed_by_later_event": later_event_requires_review,
+             "currency_basis": currency_basis,
++            "currency_default_applied": currency_basis == "company_default",
+             "currency_status": currency_event.currency_status if currency_event is not None else "missing",
+             "currency_code": currency_event.currency_code if currency_event is not None else "",
+             "currency_classification_basis": currency_event.currency_basis if currency_event is not None else "no_currency_evidence",
+diff --git a/averon_import/static/app.js b/averon_import/static/app.js
+index 3e12ff446..8e960d3f1 100644
+--- a/averon_import/static/app.js
++++ b/averon_import/static/app.js
+@@ -1021,6 +1021,8 @@ function initializeSettings(settings) {
+   const aiKeyReady = Boolean(settings?.yandex?.ai_api_key_configured);
+   const structureAi = $("#settings-one-c-structure-ai-enabled");
+   if (structureAi) structureAi.checked = settings?.one_c_history?.structure_ai_enabled === true;
++  const orgCurrency = $("#settings-one-c-history-currency");
++  if (orgCurrency) orgCurrency.value = settings?.one_c_history?.currency || "";
+   $("#settings-ai-connection").textContent = `Qwen / AI Studio: ключ ${aiKeyReady ? "настроен" : "не настроен"}.`;
+   $("#settings-ai-connection").className = aiKeyReady ? "mode-status ok" : "mode-status warning";
+   const etmLoginReady = Boolean(etm.login_configured);
+@@ -2102,6 +2104,7 @@ async function saveSettings() {
+     },
+     one_c_history: {
+       structure_ai_enabled: $("#settings-one-c-structure-ai-enabled").checked === true,
++      currency: ($("#settings-one-c-history-currency")?.value || "").trim().toUpperCase(),
+     },
+   };
+   if (apiKey) payload.api_key = apiKey;
+@@ -4884,15 +4887,47 @@ function renderOfferCard(result, compact = false, intent = null) {
+   </article>`;
+ }
+ 
+-function historicalOfferPrice(offer) {
+-  const amount = offer?.price;
+-  if (amount === null || amount === undefined || amount === "") return "Цена в истории не указана" + (offer?.price_unit ? " / " + escapeHtml(offer.price_unit) : "");
++function historicalOfferPrice(offer, provenance = null) {
++  const source = provenance && typeof provenance === "object" ? provenance : (offer?.data_provenance || {});
++  const amount = offer?.price ?? source?.effective_unit_price_gross;
++  if (amount === null || amount === undefined || amount === "") {
++    return "Цена в истории не указана" + (offer?.price_unit ? " / " + escapeHtml(offer.price_unit) : "");
++  }
+   const currency = String(offer?.currency || "").trim();
+   const value = formatMoney(amount, currency);
+   const unit = offer?.price_unit ? ` / ${escapeHtml(offer.price_unit)}` : "";
+-  return currency
+-    ? `${value}${unit}`
+-    : `${value}${unit} · Валюта в истории не указана`;
++  const blocked = offer?.price === null || offer?.price === undefined
++    || source?.offer_price_suppressed === true;
++  if (blocked) {
++    return `${value}${unit} · ${escapeHtml(historicalPriceBlockReason(source))}`;
++  }
++  const currencyNote = currency ? "" : " · Валюта в истории не указана";
++  const organizationNote = source?.currency_default_applied === true || source?.currency_basis === "company_default"
++    ? " · Валюта организации" : "";
++  return `${value}${unit}${currencyNote}${organizationNote}`;
++}
++
++function historicalPriceBlockReason(provenance) {
++  const basis = String(provenance?.currency_basis || "");
++  if (provenance?.tax_basis_status && provenance.tax_basis_status !== "confirmed") {
++    return "налоговая база не подтверждена — цена не используется в расчёте";
++  }
++  if (!provenance?.currency_code || provenance?.currency_status !== "confirmed") {
++    return "валюта не подтверждена — цена не используется в расчёте";
++  }
++  if (basis && !["source", "company_default"].includes(basis)) {
++    return "основание валюты не подтверждено — цена не используется в расчёте";
++  }
++  return "цена показана для сравнения и не используется в расчёте";
++}
++
++function manualHistoryCommercialReason(code) {
++  return ({
++    HISTORY_CANDIDATE_PRICE_INVALID: "в источнике нет подтверждённой положительной цены",
++    HISTORY_CANDIDATE_CURRENCY_INVALID: "валюта не подтверждена как RUB",
++    HISTORY_CANDIDATE_PRICE_BASIS_INVALID: "налоговая база цены не подтверждена",
++    HISTORY_CANDIDATE_UNIT_CONFLICT: "единица измерения несовместима с исходной строкой",
++  })[code] || "финансовая проверка записи не пройдена";
+ }
+ 
+ function historicalOfferDate(offer, route = null) {
+@@ -4943,7 +4978,7 @@ function renderHistoricalOfferCard(result, {compact = false, route = null} = {})
+   const retrievalClass = normalized ? "normalized-retrieval" : exact ? "exact-retrieval" : classification === "FUZZY" ? "fuzzy-discovery" : "";
+   return `<article class="offer-card historical-offer-card ${compact ? "compact" : "recommended"} ${retrievalClass}">
+     <div class="offer-card-heading"><span class="technical-badge">История 1С</span>${retrievalBadge}${decisionBadge}<b>${offerTitleHtml(offer)}</b></div>
+-    <div class="offer-price">${historicalOfferPrice(offer)}</div>
++    <div class="offer-price">${historicalOfferPrice(offer, result?.price_provenance || result?.offer?.data_provenance)}</div>
+     <div class="offer-meta"><span>Дата закупки: ${escapeHtml(historicalOfferDate(result, route))}</span><span>Контрагент: ${escapeHtml(historicalOfferCounterparty(result))}</span><span>Склад: ${escapeHtml(historicalOfferWarehouse(result))}</span><span>Текущая доступность не подтверждена.</span></div>
+     ${explanation ? `<p class="offer-explanation">${escapeHtml(explanation)}</p>` : ""}
+   </article>`;
+@@ -5258,12 +5293,18 @@ function projectHasReviewCandidates(item) {
+ 
+ function renderProjectPriceCell(offer, historical) {
+   if (!historical) return formatMoney(offer?.price, offer?.currency);
+-  if (offer?.price === null || offer?.price === undefined || offer?.price === "") {
++  const provenance = offer?.data_provenance && typeof offer.data_provenance === "object" ? offer.data_provenance : {};
++  const amount = offer?.price ?? provenance.effective_unit_price_gross;
++  if (amount === null || amount === undefined || amount === "") {
+     return `<span class="project-result-price-primary">Цена в истории не указана</span>`;
+   }
+   const currency = String(offer.currency || "").trim();
+   const unit = offer.price_unit ? ` / ${escapeHtml(offer.price_unit)}` : "";
+-  return `<span class="project-result-price-primary">${formatMoney(offer.price, currency)}${unit}</span>${currency ? "" : `<small class="project-result-secondary">Валюта в истории не указана</small>`}`;
++  const blocked = offer?.price === null || offer?.price === undefined || provenance.offer_price_suppressed === true;
++  const note = blocked
++    ? `<small class="project-result-secondary">${escapeHtml(historicalPriceBlockReason(provenance))}</small>`
++    : currency ? "" : `<small class="project-result-secondary">Валюта в истории не указана</small>`;
++  return `<span class="project-result-price-primary">${formatMoney(amount, currency)}${unit}</span>${note}`;
+ }
+ 
+ function renderProjectResultRow(view, itemIndex) {
+@@ -5406,7 +5447,9 @@ function renderManualHistorySearch(item) {
+       const summary = [
+         ["Артикул", result.article], ["Производитель", result.manufacturer],
+         ["Характеристика / модель", result.characteristic], ["Единица", result.price_unit],
+-        ["Историческая цена", result.price === null || result.price === undefined ? "Не указана" : `${result.price} ${result.currency || ""} / ${result.price_unit || "ед."}`],
++        ["Историческая цена", result.price === null || result.price === undefined
++          ? (result.effective_price ? `${result.effective_price} ${result.currency || ""} / ${result.price_unit || "ед."} · цена не используется (${result.commercial_reason_code ? "финансовая проверка не пройдена" : "нет подтверждённой валюты"})` : "Не указана")
++          : `${result.price} ${result.currency || ""} / ${result.price_unit || "ед."}`],
+         ["Дата закупки", result.purchase_date], ["Контрагент", `${result.counterparty || "не указан"}${result.counterparty_truncated === true && result.counterparty ? "… (значение сокращено)" : ""}`],
+         ["Склад", `${result.warehouse || "не указан"}${result.warehouse_truncated === true ? "… (значение сокращено)" : ""}`],
+       ].map(([label, fieldValue]) => `<div class="manual-history-result-row"><span>${escape(label)}</span><b>${value(fieldValue)}</b></div>`).join("");
+@@ -5417,11 +5460,12 @@ function renderManualHistorySearch(item) {
+               <section><h4>Исходная позиция</h4><p>${value(item.intent?.normalized_name || item.intent?.source_text)}</p><small>${value(item.intent?.article)} · ${value(item.intent?.unit)}</small></section>
+               <section><h4>История 1С</h4><p>${value(result.title)}</p><small>${value(result.article)} · ${value(result.price_unit)}</small></section>
+             </div>
++            ${result.commercial_usable === false ? `<p class="history-fuzzy-warning" role="status">Цена этой записи не будет использована в расчётах: ${escape(manualHistoryCommercialReason(result.commercial_reason_code))}</p>` : ""}
+             <p class="history-fuzzy-warning">Сравните исходные сведения с выбранной записью. Подтверждение означает, что это одна и та же позиция.</p>
+             <label class="manual-history-assertion-label"><input type="checkbox" class="manual-history-assertion" data-variant-id="${escape(result.variant_id)}"> Я подтверждаю, что это одна и та же позиция</label>
+             <div class="history-confirmation-actions"><button type="button" class="button secondary manual-history-cancel">Отмена</button><button type="button" class="button secondary manual-history-confirm" data-row-id="${escape(sourceRowId)}" data-history-item-id="${escape(result.history_item_id)}" data-variant-id="${escape(result.variant_id)}" data-offer-id="one_c_history:${escape(result.history_item_id)}" disabled>Подтвердить совпадение</button><button type="button" class="button primary manual-history-confirm-and-next" data-row-id="${escape(sourceRowId)}" data-history-item-id="${escape(result.history_item_id)}" data-variant-id="${escape(result.variant_id)}" data-offer-id="one_c_history:${escape(result.history_item_id)}" disabled>Подтвердить и далее</button></div>
+           </section>`
+-        : `<button type="button" class="button secondary manual-history-compare" data-row-id="${escape(sourceRowId)}" data-history-item-id="${escape(result.history_item_id)}" data-variant-id="${escape(result.variant_id)}" data-offer-id="one_c_history:${escape(result.history_item_id)}">Сравнить и подтвердить</button>`;
++        : `<button type="button" class="button secondary manual-history-compare" data-row-id="${escape(sourceRowId)}" data-history-item-id="${escape(result.history_item_id)}" data-variant-id="${escape(result.variant_id)}" data-offer-id="one_c_history:${escape(result.history_item_id)}">Сравнить и подтвердить</button>${result.commercial_usable === false ? `<p class="history-fuzzy-warning" role="status">Цена не будет использована в расчётах: ${escape(manualHistoryCommercialReason(result.commercial_reason_code))}</p>` : ""}`;
+       return `<article class="manual-history-result-card"><span class="history-fuzzy-badge">Найдено вручную в истории 1С</span><h4>${value(result.title)}</h4><span class="manual-history-decision">Оценка: ${value(result.match_decision)}${result.unit_compatible ? " · единица совместима" : ""}</span><div class="manual-history-result-fields">${summary}</div>${blocked}</article>`;
+     }).join("")}</div>`;
+   return `<section class="manual-history-search" aria-label="Ручной поиск в истории 1С">
+@@ -5546,13 +5590,16 @@ function renderHumanHistoryDecisionAction(item, candidate) {
+   const fuzzy = offer.history_retrieval_classification === "FUZZY";
+   if (!stateForCandidate) {
+     return fuzzy
+-      ? `<p class="history-confirmation-blocked" role="status">Этот вариант показан для сравнения, но не доступен для подтверждения.</p>`
++      ? `<p class="history-confirmation-blocked" role="status">Эта запись истории показана только для сравнения. Найдите её через «Найти другую запись в истории 1С», чтобы подтвердить выбор.</p>`
+       : "";
+   }
+   const effective = item.historyEffectiveDecision;
+   const sourceRowId = item.intent?.source_row_id || "";
+   if (effective?.candidate_offer_id === offer.offer_id) {
+-    return `<div class="history-human-confirmation" role="status"><b>Подтверждено пользователем ✓</b><span>Историческая закупка из 1С · ${escapeHtml(historicalOfferDate(candidate))} · Склад: ${escapeHtml(historicalOfferWarehouse({...candidate, warehouse_evidence: effective.warehouse_evidence}))}</span><button type="button" class="button text history-revoke-confirmation" data-decision-id="${escapeHtml(effective.decision_id)}">Отменить подтверждение</button></div>`;
++    const commercialNote = effective.commercial_usable === false
++      ? `<span>Цена не используется в расчётах: ${escapeHtml(manualHistoryCommercialReason(effective.commercial_reason_code))}.</span>`
++      : "";
++    return `<div class="history-human-confirmation" role="status"><b>Подтверждено пользователем ✓</b><span>Историческая закупка из 1С · ${escapeHtml(historicalOfferDate(candidate))} · Склад: ${escapeHtml(historicalOfferWarehouse({...candidate, warehouse_evidence: effective.warehouse_evidence}))}</span>${commercialNote}<button type="button" class="button text history-revoke-confirmation" data-decision-id="${escapeHtml(effective.decision_id)}">Отменить подтверждение</button></div>`;
+   }
+   if (fuzzy) {
+     if (!stateForCandidate.confirmable_for_explicit_fuzzy) {
+@@ -5571,7 +5618,12 @@ function renderHumanHistoryDecisionAction(item, candidate) {
+     const historyRows = [
+       ["Наименование", offer.title], ["Единица", offer.price_unit], ["Артикул", offer.article],
+       ["Производитель", offer.manufacturer], ["Характеристика / модель", offer.history_characteristic],
+-      ["Историческая цена", offer.price === null || offer.price === undefined ? "Не указана" : `${offer.price} ${offer.currency || ""} / ${offer.price_unit || "ед."}`],
++      ["Историческая цена", (() => {
++        const amount = offer.price ?? provenance.effective_unit_price_gross;
++        if (amount === null || amount === undefined || amount === "") return "Не указана";
++        const base = `${amount} ${offer.currency || ""} / ${offer.price_unit || "ед."}`;
++        return offer.price === null || offer.price === undefined ? `${base} · не используется в расчёте` : base;
++      })()],
+       ["Дата закупки", provenance.purchase_date],
+       ...(provenance.counterparty ? [["Контрагент", provenance.counterparty]] : []),
+       ["Склад", `${provenance.warehouse || "не указан"}${provenance.warehouse_truncated === true ? "… (значение сокращено)" : ""}`],
+@@ -5580,6 +5632,7 @@ function renderHumanHistoryDecisionAction(item, candidate) {
+     const identity = `data-row-id="${escapeHtml(sourceRowId)}" data-offer-id="${escapeHtml(offer.offer_id || "")}"`;
+     return `<section class="history-fuzzy-confirmation" aria-label="Сравнение позиции с историей 1С">
+       <div class="history-fuzzy-comparison"><section><h4>Исходная позиция</h4>${compareRows(sourceRows)}</section><section><h4>История 1С</h4>${compareRows(historyRows)}</section></div>
++      ${stateForCandidate.commercial_usable === false ? `<p class="history-fuzzy-warning" role="status">Цена не будет использована в расчётах: ${escapeHtml(manualHistoryCommercialReason(stateForCandidate.reason_code_commercial))}.</p>` : ""}
+       <p class="history-fuzzy-warning">Название отличается и совпадение не подтверждено автоматически.</p>
+       <p class="history-fuzzy-warning">Подтвердите только если это действительно одна и та же позиция.</p>
+       <label class="history-fuzzy-assertion-label"><input type="checkbox" class="history-fuzzy-assertion" data-offer-id="${escapeHtml(offer.offer_id || "")}"> Я подтверждаю, что это одна и та же позиция</label>
+@@ -5597,7 +5650,10 @@ function renderHumanHistoryDecisionAction(item, candidate) {
+     return `<p class="history-confirmation-blocked" role="status">${escapeHtml(explanations[stateForCandidate.reason_code] || "Кандидат не прошёл проверку и не может быть подтверждён.")}</p>`;
+   }
+   const identity = `data-row-id="${escapeHtml(sourceRowId)}" data-offer-id="${escapeHtml(offer.offer_id || "")}"`;
+-  return `<div class="history-human-confirmation"><p>Это историческая закупка из 1С. Подтверждение удостоверяет только идентичность позиции; дата и цена остаются историческими.</p><div class="history-confirmation-actions"><button type="button" class="button secondary history-confirm-candidate" ${identity}>Подтвердить эту запись</button><button type="button" class="button primary history-confirm-and-next" ${identity}>Подтвердить и далее</button></div></div>`;
++  const commercialNote = stateForCandidate.commercial_usable === false
++    ? `<p class="history-fuzzy-warning" role="status">Цена не будет использована в расчётах: ${escapeHtml(manualHistoryCommercialReason(stateForCandidate.reason_code_commercial))}.</p>`
++    : "";
++  return `<div class="history-human-confirmation"><p>Это историческая закупка из 1С. Подтверждение удостоверяет только идентичность позиции; дата и цена остаются историческими.</p>${commercialNote}<div class="history-confirmation-actions"><button type="button" class="button secondary history-confirm-candidate" ${identity}>Подтвердить эту запись</button><button type="button" class="button primary history-confirm-and-next" ${identity}>Подтвердить и далее</button></div></div>`;
+ }
+ 
+ function bindHumanHistoryDecisionActions(projectResult, item) {
+diff --git a/averon_import/templates/index.html b/averon_import/templates/index.html
+index 6bec5c6c0..c28a93429 100644
+--- a/averon_import/templates/index.html
++++ b/averon_import/templates/index.html
+@@ -544,6 +544,11 @@
+           <p class="hint">Отдельный ключ AI Studio; значение не отображается и не сохраняется в settings.json.</p>
+         </div>
+         <label class="check-row settings-admin-section"><input type="checkbox" id="settings-one-c-structure-ai-enabled"><span>Разрешить Qwen предлагать структуру неизвестных XLSX истории 1С</span></label>
++        <div>
++          <label class="field-label" for="settings-one-c-history-currency">Валюта истории закупок организации</label>
++          <input class="input" id="settings-one-c-history-currency" type="text" maxlength="3" autocomplete="off" placeholder="RUB">
++          <p class="hint">Применяется только если в XLSX нет валюты. Явная валюта исходника и противоречивые значения не заменяются. Пустое значение отключает правило.</p>
++        </div>
+       </div>
+       <div class="settings-admin-section"><p class="mode-status" id="settings-connection"></p>
+       <p class="mode-status" id="settings-ai-connection"></p>
+diff --git a/tests/js/manual_tender_history_decisions.cjs b/tests/js/manual_tender_history_decisions.cjs
+index 4d970f110..6ebafde27 100644
+--- a/tests/js/manual_tender_history_decisions.cjs
++++ b/tests/js/manual_tender_history_decisions.cjs
+@@ -113,7 +113,7 @@ item.historyDecisionCandidates = [{...eligible,confirmable:false,reason_code:"HI
+ if (context.renderAction(item, {offer:candidate.offer,decision:"REVIEW"}).includes("Подтвердить эту запись")) throw new Error("Non-confirmable normalized candidate must not expose confirmation");
+ item.historyDecisionCandidates = [eligible];
+ const unprojectedFuzzyMarkup = context.renderAction(item, {offer:{...candidate.offer,offer_id:"fuzzy",history_retrieval_classification:"FUZZY"},decision:"REVIEW"});
+-if (!unprojectedFuzzyMarkup.includes("Этот вариант показан для сравнения, но не доступен для подтверждения.") || unprojectedFuzzyMarkup.includes("Сравнить и подтвердить")) throw new Error("A transient fuzzy candidate needs a neutral unavailable diagnostic");
++if (!unprojectedFuzzyMarkup.includes("Найдите её через «Найти другую запись в истории 1С», чтобы подтвердить выбор.") || unprojectedFuzzyMarkup.includes("Сравнить и подтвердить")) throw new Error("A transient fuzzy candidate needs a neutral unavailable diagnostic with a manual-search hint");
+ for (const decision of ["MATCH", "LIKELY_MATCH"]) {
+   const actionable = {...fuzzyEligible,match:{...fuzzyEligible.match,decision},confirmable_for_explicit_fuzzy:true};
+   const markup = context.renderAction({...item,historyDecisionCandidates:[actionable]}, {offer:fuzzyOffer,decision});
+diff --git a/tests/test_manual_tender_xlsx.py b/tests/test_manual_tender_xlsx.py
+index 2e21cc433..43cfd9f91 100644
+--- a/tests/test_manual_tender_xlsx.py
++++ b/tests/test_manual_tender_xlsx.py
+@@ -3262,7 +3262,10 @@ def test_d4c_manual_search_match_decisions_remain_explicitly_confirmable(decisio
+ ])
+ def test_d4c_manual_discovery_cannot_bypass_hard_gates(case):
+     from datetime import date, timedelta
+-    from averon_import.services.manual_tenders.history_fuzzy_eligibility import manual_search_confirmation_eligibility_reason
++    from averon_import.services.manual_tenders.history_fuzzy_eligibility import (
++        manual_identity_eligibility_reason,
++        manual_search_confirmation_eligibility_reason,
++    )
+ 
+     source = {
+         "source_row_id":"2" * 32, "excel_row":19, "name":"Клей для плитки СМ17 25 кг",
+@@ -3314,7 +3317,21 @@ def test_d4c_manual_discovery_cannot_bypass_hard_gates(case):
+         source, offer, provenance, match, route,
+         expected_snapshot_version="snapshot", physical_excel_row=19,
+     )
+-    assert reason is not None, case
++    identity_reason = manual_identity_eligibility_reason(
++        source, offer, provenance, match, route,
++        expected_snapshot_version="snapshot", physical_excel_row=19,
++    )
++    semantic_cases = {
++        "alternative", "reject", "article_mismatch", "article_missing",
++        "manufacturer_conflict", "model_conflict",
++    }
++    if case in semantic_cases:
++        # Matcher confidence and identity differences are advice, not an
++        # authority gate: the employee may explicitly choose the record.
++        assert identity_reason is None, case
++        assert reason is None, case
++    else:
++        assert reason is not None, case
+ 
+ 
+ @pytest.mark.parametrize("case", [
+diff --git a/tests/test_one_c_history_currency_setting.py b/tests/test_one_c_history_currency_setting.py
+new file mode 100644
+index 000000000..17244899b
+--- /dev/null
++++ b/tests/test_one_c_history_currency_setting.py
+@@ -0,0 +1,225 @@
++from __future__ import annotations
++
++import asyncio
++import io
++from decimal import Decimal
++from pathlib import Path
++
++from fastapi import UploadFile
++from openpyxl import Workbook
++
++from averon_import.services.app_settings import AppSettingsService
++from averon_import.services.one_c_history.models import ImportMappingRequest
++from averon_import.services.one_c_history.repository import OneCHistoryRepository
++from averon_import.services.one_c_history.service import OneCHistoryImportService
++from averon_import.services.one_c_history.xlsx_import import classify_source_currency
++
++OWNER = "id:currency-test"
++ACTOR = {"user_id": "currency-test", "username": "currency-test", "role": "admin"}
++
++
++def _workbook(path: Path, *, currency_header: str | None = None, currency_value: str | None = None) -> bytes:
++    workbook = Workbook()
++    sheet = workbook.active
++    sheet.title = "TDSheet"
++    headers = [
++        "Код номенклатуры", "Наименование", "Ед. изм.", "Количество", "Цена с НДС",
++        "Сумма с НДС", "Дата документа", "Тип документа", "Документ прихода",
++    ]
++    row = ["ART-1", "Клапан М-500", "шт", 2, 126.96, 253.92, "2026-10-01", "Поступление товаров и услуг", "ПН-1"]
++    if currency_header is not None:
++        headers.append(currency_header)
++        row.append(currency_value)
++    sheet.append(headers)
++    sheet.append(row)
++    workbook.save(path)
++    workbook.close()
++    return path.read_bytes()
++
++
++async def _preview_and_import(path: Path, source: bytes, service: OneCHistoryImportService) -> OneCHistoryImportService:
++    preview = await service.create_preview(
++        UploadFile(filename=path.name, file=io.BytesIO(source)), owner_key=OWNER,
++    )
++    assert preview["mapping_required"] is False
++    result = await service.import_confirmed(
++        ImportMappingRequest(
++            preview_id=preview["preview_id"], sheet_name=preview["sheet_name"],
++            header_row=preview["header_row"], layout_type=preview["layout_type"],
++            field_mapping=preview["field_mapping"],
++            item_name_parse_strategy=preview["item_name_parse_strategy"],
++        ),
++        owner_key=OWNER, actor=ACTOR, can_import_history=True,
++    )
++    assert result["status"] == "succeeded"
++    return service
++
++
++def _service(tmp_path: Path, currency: str | None) -> OneCHistoryImportService:
++    service = OneCHistoryImportService(OneCHistoryRepository(tmp_path / "data"))
++    service.temp_root = tmp_path / "temp"
++    service.temp_root.mkdir(parents=True, exist_ok=True)
++    service.organization_currency_provider = lambda: currency
++    return service
++
++
++def test_classify_currency_applies_organization_default_only_when_missing():
++    missing = classify_source_currency({"currency": None}, organization_currency="RUB")
++    assert missing["status"] == "confirmed"
++    assert missing["code"] == "RUB"
++    assert missing["basis"] == "company_default"
++    assert missing["default_applied"] is True
++    assert ("organization_setting", "", "RUB") in missing["evidence"]
++
++    explicit = classify_source_currency({"currency": "EUR"}, organization_currency="RUB")
++    assert explicit["status"] == "confirmed"
++    assert explicit["code"] == "EUR"
++    assert explicit["basis"] == "currency_column"
++    assert explicit["default_applied"] is False
++
++    invalid = classify_source_currency({"currency": "EURO"}, organization_currency="RUB")
++    assert invalid["status"] == "uncertain"
++    assert invalid["code"] == ""
++    assert invalid["default_applied"] is False
++
++    conflicting = classify_source_currency(
++        {"currency": "USD", "group_currency": "RUB"}, organization_currency="RUB",
++    )
++    assert conflicting["status"] == "conflict"
++    assert conflicting["code"] == ""
++    assert conflicting["default_applied"] is False
++
++    disabled = classify_source_currency({"currency": None}, organization_currency="")
++    assert disabled["status"] == "missing"
++    assert disabled["code"] == ""
++
++
++def test_missing_currency_uses_organization_setting_and_keeps_source_price(tmp_path):
++    source = _workbook(tmp_path / "no-currency.xlsx")
++    service = _service(tmp_path, "RUB")
++    asyncio.run(_preview_and_import(tmp_path / "no-currency.xlsx", source, service))
++    snapshot = service.repository.read_catalog_snapshot()
++    event = snapshot.items[0].events[0]
++    assert event.currency_status == "confirmed"
++    assert event.currency_code == "RUB"
++    assert event.currency_basis == "company_default"
++    assert event.currency_default_applied is True
++    assert event.reported_unit_price_gross == Decimal("126.96")
++
++
++def test_explicit_source_currency_is_never_replaced_by_organization_setting(tmp_path):
++    source = _workbook(tmp_path / "usd.xlsx", currency_header="Валюта", currency_value="USD")
++    service = _service(tmp_path, "RUB")
++    asyncio.run(_preview_and_import(tmp_path / "usd.xlsx", source, service))
++    event = service.repository.read_catalog_snapshot().items[0].events[0]
++    assert event.currency_status == "confirmed"
++    assert event.currency_code == "USD"
++    assert event.currency_basis == "currency_column"
++    assert event.currency_default_applied is False
++
++
++def test_app_settings_expose_and_persist_organization_currency(tmp_path):
++    service = AppSettingsService(tmp_path)
++    assert service.settings.one_c_history.currency == "RUB"
++    assert service.public()["one_c_history"]["currency"] == "RUB"
++    service.update({"one_c_history": {"currency": "RUB"}})
++    assert AppSettingsService(tmp_path).settings.one_c_history.currency == "RUB"
++    service.update({"one_c_history": {"currency": ""}})
++    assert AppSettingsService(tmp_path).settings.one_c_history.currency == ""
++
++
++def test_organization_currency_makes_historical_candidate_commercially_confirmable(tmp_path):
++    from averon_import.services.manual_tenders.history_fuzzy_eligibility import (
++        human_history_candidate_hard_gate,
++        human_history_identity_gate,
++    )
++    from averon_import.services.sourcing.models import ProductIntent
++    from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
++
++    source = _workbook(tmp_path / "no-currency-manual.xlsx")
++    service = _service(tmp_path, "RUB")
++    asyncio.run(_preview_and_import(tmp_path / "no-currency-manual.xlsx", source, service))
++    snapshot = service.repository.read_catalog_snapshot()
++    item = snapshot.items[0]
++    event = item.events[0]
++    provider = OneCHistoryProvider(service.repository)
++    intent = ProductIntent(
++        source_row_id="x", source_text=item.display_name, normalized_name=item.display_name,
++        article=item.article or "", unit=item.raw_unit or "piece", model="",
++        required_attributes={}, search_queries=[],
++    )
++    offer = provider.lookup(intent).candidates[0]
++    offer_dict = {
++        "offer_id": offer.offer_id, "provider": offer.provider, "source_item_id": offer.source_item_id,
++        "title": offer.title, "article": offer.article, "manufacturer": offer.manufacturer,
++        "brand": offer.brand, "currency": offer.currency, "price_unit": offer.price_unit,
++        "retrieval_classification": offer.history_retrieval_classification.value,
++        "history_characteristic": (offer.attributes or {}).get("characteristic", ""),
++        "price": str(offer.price),
++    }
++    provenance = dict(offer.data_provenance)
++    source_row = {
++        "excel_row": event.source_row, "raw_unit": event.raw_unit, "article": item.article or "",
++        "manufacturer": item.manufacturer or "", "model": "", "name": item.display_name,
++    }
++    route = {
++        "source_mode": "one_c_only", "final_source_kind": "history_review",
++        "history_outcome": "REVIEW", "history_safe_basis": None,
++        "history_catalog_version": snapshot.version,
++    }
++    match = {"offer_id": offer.offer_id, "decision": "REVIEW", "conflicting_attributes": []}
++    assert human_history_identity_gate(
++        source_row, offer_dict, provenance, match, route,
++        expected_snapshot_version=snapshot.version, physical_excel_row=event.source_row,
++    ) is None
++    assert human_history_candidate_hard_gate(
++        source_row, offer_dict, provenance, match, route,
++        expected_snapshot_version=snapshot.version, physical_excel_row=event.source_row,
++    ) is None
++
++def test_manual_identity_allows_non_rub_but_price_is_not_commercially_usable(tmp_path):
++    from averon_import.services.manual_tenders.history_fuzzy_eligibility import (
++        human_history_candidate_hard_gate,
++        human_history_identity_gate,
++    )
++    from averon_import.services.sourcing.models import ProductIntent
++    from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
++
++    source = _workbook(tmp_path / "usd-manual.xlsx", currency_header="Currency", currency_value="USD")
++    service = _service(tmp_path, "RUB")
++    asyncio.run(_preview_and_import(tmp_path / "usd-manual.xlsx", source, service))
++    snapshot = service.repository.read_catalog_snapshot()
++    item = snapshot.items[0]
++    event = item.events[0]
++    offer = OneCHistoryProvider(service.repository).lookup(ProductIntent(
++        source_row_id="x", source_text=item.display_name, normalized_name=item.display_name,
++        article=item.article or "", unit=item.raw_unit or "piece", model="",
++        required_attributes={}, search_queries=[],
++    )).candidates[0]
++    offer_dict = {
++        "offer_id": offer.offer_id, "provider": offer.provider, "source_item_id": offer.source_item_id,
++        "title": offer.title, "article": offer.article, "manufacturer": offer.manufacturer,
++        "brand": offer.brand, "currency": offer.currency, "price_unit": offer.price_unit,
++        "retrieval_classification": offer.history_retrieval_classification.value,
++        "history_characteristic": (offer.attributes or {}).get("characteristic", ""),
++        "price": str(offer.price),
++    }
++    provenance = dict(offer.data_provenance)
++    source_row = {
++        "excel_row": event.source_row, "raw_unit": event.raw_unit, "article": item.article or "",
++        "manufacturer": item.manufacturer or "", "model": "", "name": item.display_name,
++    }
++    route = {
++        "source_mode": "one_c_only", "final_source_kind": "history_review",
++        "history_outcome": "REVIEW", "history_safe_basis": None,
++        "history_catalog_version": snapshot.version,
++    }
++    match = {"offer_id": offer.offer_id, "decision": "REVIEW", "conflicting_attributes": []}
++    assert human_history_identity_gate(
++        source_row, offer_dict, provenance, match, route,
++        expected_snapshot_version=snapshot.version, physical_excel_row=event.source_row,
++    ) is None
++    assert human_history_candidate_hard_gate(
++        source_row, offer_dict, provenance, match, route,
++        expected_snapshot_version=snapshot.version, physical_excel_row=event.source_row,
++    ) == "HISTORY_CANDIDATE_CURRENCY_INVALID"

@@ -1,0 +1,446 @@
+diff --git a/averon_import/static/app.js b/averon_import/static/app.js
+index a6cd961e0..cdc212a95 100644
+--- a/averon_import/static/app.js
++++ b/averon_import/static/app.js
+@@ -5462,7 +5462,7 @@ function renderManualHistorySearch(item) {
+             </div>
+             ${(() => {
+               const differences = [];
+-              const norm = (raw) => String(raw || "").trim().casefold();
++              const norm = (raw) => String(raw || "").trim().toLowerCase();
+               if (item.intent?.article && result.article && norm(item.intent.article) !== norm(result.article)) differences.push("артикул отличается");
+               if (item.intent?.manufacturer && result.manufacturer && norm(item.intent.manufacturer) !== norm(result.manufacturer)) differences.push("производитель отличается");
+               if (item.intent?.model && result.characteristic && norm(item.intent.model) !== norm(result.characteristic)) differences.push("характеристика/модель отличается");
+@@ -5592,36 +5592,52 @@ function bindProjectReviewNavigation(result, sourceRowId) {
+   }
+ }
+ 
+-function renderHumanHistoryDecisionAction(item, candidate) {
+-  const offer = candidate?.offer || {};
+-  const manualOffer = offer.history_retrieval_classification === "MANUAL_HISTORY_SEARCH";
+-  const stateForCandidate = (item.historyDecisionCandidates || []).find((entry) => entry.candidate_offer_id === offer.offer_id
+-    && (!manualOffer || entry.manual_variant_id === candidate.manual_variant_id));
+-  const fuzzy = offer.history_retrieval_classification === "FUZZY";
+-  if (!stateForCandidate) {
+-    if (offer.provider !== "one_c_history" || !offer.source_item_id) return "";
+-    const characteristic = offer.history_characteristic || offer.attributes?.characteristic || "";
+-    const decision = candidate?.decision || "";
+-    const conflicts = (candidate?.match?.conflicting_attributes || candidate?.conflicting_attributes || []);
+-    const differences = [];
+-    if (decision === "REJECT") differences.push("автоматическая оценка считает запись неподходящей");
+-    else if (decision === "REVIEW" || decision === "ALTERNATIVE") differences.push(`автоматическая оценка: ${decision === "REVIEW" ? "требуется проверка" : "альтернатива"}`);
+-    if (conflicts.length) differences.push(`отличаются признаки: ${conflicts.join(", ")}`);
+-    if (offer.article && item.intent?.article
+-      && String(offer.article).trim().casefold() !== String(item.intent.article).trim().casefold()) {
+-      differences.push("артикул отличается от исходной позиции");
+-    }
+-    const value = (raw) => escapeHtml(raw === null || raw === undefined || String(raw).trim() === "" ? "Не указано" : String(raw));
+-    return `<section class="history-direct-choice" aria-label="Выбор исторической записи">
++function renderDirectHistoryChoice(item, offer, candidate, {open = false, commercialReason = null} = {}) {
++  if (offer.provider !== "one_c_history" || !offer.source_item_id) return "";
++  const characteristic = offer.history_characteristic || offer.attributes?.characteristic || "";
++  const norm = (raw) => String(raw || "").trim().toLowerCase();
++  const decision = candidate?.decision || "";
++  const conflicts = (candidate?.match?.conflicting_attributes || candidate?.conflicting_attributes || []);
++  const differences = [];
++  if (decision === "REJECT") differences.push("автоматическая оценка считает запись неподходящей");
++  else if (decision === "REVIEW" || decision === "ALTERNATIVE") differences.push(`автоматическая оценка: ${decision === "REVIEW" ? "требуется проверка" : "альтернатива"}`);
++  if (conflicts.length) differences.push(`отличаются признаки: ${conflicts.join(", ")}`);
++  if (offer.article && item.intent?.article && norm(offer.article) !== norm(item.intent.article)) {
++    differences.push("артикул отличается от исходной позиции");
++  }
++  if (offer.manufacturer && item.intent?.manufacturer && norm(offer.manufacturer) !== norm(item.intent.manufacturer)) {
++    differences.push("производитель отличается от исходной позиции");
++  }
++  if (characteristic && item.intent?.model && norm(characteristic) !== norm(item.intent.model)) {
++    differences.push("характеристика/модель отличается от исходной позиции");
++  }
++  const value = (raw) => escapeHtml(raw === null || raw === undefined || String(raw).trim() === "" ? "Не указано" : String(raw));
++  const financialWarning = commercialReason
++    ? `<p class="history-fuzzy-warning" role="status">Цена не будет использована в расчётах: ${escapeHtml(manualHistoryCommercialReason(commercialReason))}</p>`
++    : "";
++  const section = `<section class="history-direct-choice" aria-label="Выбор исторической записи">
+       <div class="history-fuzzy-comparison">
+-        <section><h4>Исходная позиция</h4><p>${value(item.intent?.normalized_name || item.intent?.source_text)}</p><small>${value(item.intent?.article)} · ${value(item.intent?.unit)}</small></section>
+-        <section><h4>История 1С</h4><p>${value(offer.title)}</p><small>${value(offer.article)} · ${value(offer.price_unit)}</small></section>
++        <section><h4>Исходная позиция</h4><p>${value(item.intent?.normalized_name || item.intent?.source_text)}</p><small>${value(item.intent?.article)} · ${value(item.intent?.manufacturer)} · ${value(item.intent?.model)} · ${value(item.intent?.unit)}</small></section>
++        <section><h4>История 1С</h4><p>${value(offer.title)}</p><small>${value(offer.article)} · ${value(offer.manufacturer)} · ${value(characteristic)} · ${value(offer.price_unit)}</small></section>
+       </div>
+       ${differences.length ? `<p class="history-fuzzy-warning" role="status">Проверьте отличия: ${escapeHtml(differences.join("; "))}.</p>` : ""}
++      ${financialWarning}
+       <p class="history-fuzzy-warning">Выбранная историческая цена будет использована в расчёте, если она прошла финансовую проверку.</p>
+       <label class="manual-history-assertion-label"><input type="checkbox" class="history-direct-assertion" data-offer-id="${escapeHtml(offer.offer_id || "")}"> Применяю цену этой исторической закупки после сравнения характеристик</label>
+       <div class="history-confirmation-actions"><button type="button" class="button primary history-direct-select" data-row-id="${escapeHtml(item.intent?.source_row_id || "")}" data-offer-id="${escapeHtml(offer.offer_id || "")}" data-history-item-id="${escapeHtml(offer.source_item_id || "")}" data-title="${escapeHtml(offer.title || "")}" data-article="${escapeHtml(offer.article || "")}" data-manufacturer="${escapeHtml(offer.manufacturer || "")}" data-characteristic="${escapeHtml(characteristic)}" disabled>Применить цену</button></div>
+     </section>`;
++  if (open) return section;
++  return `<details class="history-direct-choice-details"><summary>Применить как альтернативную историческую закупку</summary>${section}</details>`;
++}
++
++function renderHumanHistoryDecisionAction(item, candidate) {
++  const offer = candidate?.offer || {};
++  const manualOffer = offer.history_retrieval_classification === "MANUAL_HISTORY_SEARCH";
++  const stateForCandidate = (item.historyDecisionCandidates || []).find((entry) => entry.candidate_offer_id === offer.offer_id
++    && (!manualOffer || entry.manual_variant_id === candidate.manual_variant_id));
++  const fuzzy = offer.history_retrieval_classification === "FUZZY";
++  if (!stateForCandidate) {
++    return renderDirectHistoryChoice(item, offer, candidate, {open: true});
+   }
+   const effective = item.historyEffectiveDecision;
+   const sourceRowId = item.intent?.source_row_id || "";
+@@ -5636,7 +5652,8 @@ function renderHumanHistoryDecisionAction(item, candidate) {
+   }
+   if (fuzzy) {
+     if (!stateForCandidate.confirmable_for_explicit_fuzzy) {
+-      return `<p class="history-confirmation-blocked" role="status">${escapeHtml(stateForCandidate.reason_code === "HISTORY_CANDIDATE_SOURCE_CONFLICT" ? "Кандидат противоречит исходным данным и не может быть подтверждён." : "Кандидат не прошёл проверку и не может быть подтверждён.")}</p>`;
++      const blocked = `<p class="history-confirmation-blocked" role="status">${escapeHtml(stateForCandidate.reason_code === "HISTORY_CANDIDATE_SOURCE_CONFLICT" ? "Кандидат противоречит исходным данным и не может быть подтверждён как идентичный." : "Кандидат не прошёл проверку идентичности и не может быть подтверждён как идентичный.")}</p>`;
++      return blocked + renderDirectHistoryChoice(item, offer, candidate, {commercialReason: stateForCandidate.reason_code_commercial});
+     }
+     const pending = state.sourcing.fuzzyConfirmation;
+     const selected = pending?.sourceRowId === sourceRowId && pending?.offerId === offer.offer_id;
+@@ -5670,23 +5687,24 @@ function renderHumanHistoryDecisionAction(item, candidate) {
+       <p class="history-fuzzy-warning">Подтвердите только если это действительно одна и та же позиция.</p>
+       <label class="history-fuzzy-assertion-label"><input type="checkbox" class="history-fuzzy-assertion" data-offer-id="${escapeHtml(offer.offer_id || "")}"> Я подтверждаю, что это одна и та же позиция</label>
+       <div class="history-confirmation-actions"><button type="button" class="button secondary history-fuzzy-cancel" ${identity}>Отмена</button><button type="button" class="button secondary history-fuzzy-confirm" ${identity} disabled>Подтвердить совпадение</button><button type="button" class="button primary history-fuzzy-confirm-and-next" ${identity} disabled>Подтвердить и далее</button></div>
+-    </section>`;
++    </section>${renderDirectHistoryChoice(item, offer, candidate, {commercialReason: stateForCandidate.reason_code_commercial})}`;
+   }
+   if (!stateForCandidate.confirmable) {
+     const explanations = {
+-      HISTORY_CANDIDATE_SOURCE_CONFLICT: "Кандидат нельзя подтвердить из-за противоречия с исходными данными.",
++      HISTORY_CANDIDATE_SOURCE_CONFLICT: "Кандидат нельзя подтвердить как идентичный из-за противоречия с исходными данными.",
+       HISTORY_CANDIDATE_UNIT_CONFLICT: "Единица измерения истории несовместима с исходной строкой.",
+       HISTORY_CANDIDATE_PRICE_INVALID: "В записи нет проверенной положительной исторической цены.",
+       HISTORY_CANDIDATE_CURRENCY_INVALID: "Валюта исторической цены не подтверждена как RUB.",
+       HISTORY_CANDIDATE_DATE_INVALID: "Дата покупки отсутствует или не прошла проверку.",
+     };
+-    return `<p class="history-confirmation-blocked" role="status">${escapeHtml(explanations[stateForCandidate.reason_code] || "Кандидат не прошёл проверку и не может быть подтверждён.")}</p>`;
++    const blocked = `<p class="history-confirmation-blocked" role="status">${escapeHtml(explanations[stateForCandidate.reason_code] || "Кандидат не прошёл проверку и не может быть подтверждён как идентичный.")}</p>`;
++    return blocked + renderDirectHistoryChoice(item, offer, candidate, {commercialReason: stateForCandidate.reason_code_commercial});
+   }
+   const identity = `data-row-id="${escapeHtml(sourceRowId)}" data-offer-id="${escapeHtml(offer.offer_id || "")}"`;
+   const commercialNote = stateForCandidate.commercial_usable === false
+     ? `<p class="history-fuzzy-warning" role="status">Цена не будет использована в расчётах: ${escapeHtml(manualHistoryCommercialReason(stateForCandidate.reason_code_commercial))}.</p>`
+     : "";
+-  return `<div class="history-human-confirmation"><p>Это историческая закупка из 1С. Подтверждение удостоверяет только идентичность позиции; дата и цена остаются историческими.</p>${commercialNote}<div class="history-confirmation-actions"><button type="button" class="button secondary history-confirm-candidate" ${identity}>Подтвердить эту запись</button><button type="button" class="button primary history-confirm-and-next" ${identity}>Подтвердить и далее</button></div></div>`;
++  return `<div class="history-human-confirmation"><p>Это историческая закупка из 1С. Подтверждение удостоверяет только идентичность позиции; дата и цена остаются историческими.</p>${commercialNote}<div class="history-confirmation-actions"><button type="button" class="button secondary history-confirm-candidate" ${identity}>Подтвердить эту запись</button><button type="button" class="button primary history-confirm-and-next" ${identity}>Подтвердить и далее</button></div></div>${renderDirectHistoryChoice(item, offer, candidate, {commercialReason: stateForCandidate.reason_code_commercial})}`;
+ }
+ 
+ function bindHumanHistoryDecisionActions(projectResult, item) {
+diff --git a/tests/js/manual_tender_history_decisions.cjs b/tests/js/manual_tender_history_decisions.cjs
+index 54bf9e47c..2d2fcfbb5 100644
+--- a/tests/js/manual_tender_history_decisions.cjs
++++ b/tests/js/manual_tender_history_decisions.cjs
+@@ -29,6 +29,9 @@ const item = {intent:{source_row_id:sourceRowId,normalized_name:"Исходно
+ const fuzzyOffer = {offer_id:"one_c_history:fuzzy-1",provider:"one_c_history",source_item_id:"fuzzy-1",title:"Похожее историческое изделие",price:"234.50",currency:"RUB",price_unit:"шт",article:"A-1",manufacturer:"Maker",history_characteristic:"M-1",retrieved_at:"2026-10-01T00:00:00Z",history_retrieval_classification:"FUZZY",data_provenance:{purchase_date:"2025-04-16",counterparty:"Поставщик",warehouse:"Склад fuzzy-кандидата",warehouse_truncated:true}};
+ const fuzzyEligible = {candidate_offer_id:fuzzyOffer.offer_id,offer:{...fuzzyOffer,retrieval_classification:"FUZZY"},price_provenance:{purchase_date:"2025-04-16",warehouse:"Склад fuzzy-кандидата",warehouse_truncated:true},match:{decision:"REVIEW",offer_id:fuzzyOffer.offer_id,conflicting_attributes:[],missing_attributes:["name"]},confirmable:false,confirmable_for_explicit_fuzzy:true,confirmation_basis:"FUZZY_MANUAL_CONFIRMATION",retrieval_rank:1,fuzzy_evidence_fingerprint:"g".repeat(64)};
+ const escaped = value => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
++const directOffer = {...candidate.offer, provider:"one_c_history", source_item_id:"item-1", title:"Плющ искусственный", article:"A-1", manufacturer:"Maker", history_characteristic:"M-1"};
++const directEligible = {...eligible, candidate_offer_id:directOffer.offer_id, offer:directOffer};
++const postBodies = [];
+ const makeNode = (classes, dataset={}) => {
+   const node = {dataset, disabled:false, checked:false, handlers:{},
+     classList:{contains:name=>classes.includes(name)},
+@@ -73,6 +76,18 @@ const context = {
+     if ((options.method || "GET") === "POST") {
+       postCount += 1;
+       const body = JSON.parse(options.body);
++      postBodies.push(body);
++      if (body.confirmation_mode === "EXPLICIT_MANUAL_HISTORY_SEARCH") {
++        if (body.explicit_identity_assertion !== true || !body.manual_history_ref) throw new Error("Direct manual choice must carry an explicit assertion and identity reference");
++        if (body.manual_history_ref.title !== directOffer.title || body.manual_history_ref.article !== directOffer.article || body.manual_history_ref.manufacturer !== directOffer.manufacturer || body.manual_history_ref.characteristic !== directOffer.history_characteristic) throw new Error("Direct manual choice did not bind the displayed historical identity");
++        if ("price" in body.manual_history_ref || "price" in body) throw new Error("Direct manual choice must not send a client price");
++        const effective = {decision_id:"1".repeat(32),candidate_offer_id:directOffer.offer_id,confirmation_basis:"MANUAL_SEARCH_CONFIRMATION",selection_kind:"CONSCIOUS_ALTERNATIVE_HISTORY_PURCHASE",commercial_usable:true,warehouse_evidence:{warehouse:"Склад direct",truncated:false}};
++        return {
++          decision_revision:4,decision_digest:"1".repeat(64),effective:{[sourceRowId]:effective},
++          rows:[{source_row_id:sourceRowId,candidates:[{...directEligible,decision:{decision_id:effective.decision_id}}],effective_decision:effective}],
++          events:[],
++        };
++      }
+       if (body.confirmation_mode === "EXPLICIT_FUZZY_IDENTITY") {
+         if (body.explicit_identity_assertion !== true || body.candidate_offer_id !== fuzzyOffer.offer_id) throw new Error("Fuzzy confirmation did not bind the asserted candidate");
+         if (staleFuzzy) {
+@@ -112,6 +127,24 @@ if (!normalized.includes("Подтвердить эту запись") || !norma
+ item.historyDecisionCandidates = [{...eligible,confirmable:false,reason_code:"HISTORY_CANDIDATE_SOURCE_CONFLICT"}];
+ if (context.renderAction(item, {offer:candidate.offer,decision:"REVIEW"}).includes("Подтвердить эту запись")) throw new Error("Non-confirmable normalized candidate must not expose confirmation");
+ item.historyDecisionCandidates = [eligible];
++const durableOffer = {...candidate.offer, provider:"one_c_history", source_item_id:"item-1", article:"A-1", manufacturer:"Maker", history_characteristic:"M-1"};
++const durableEligible = {...eligible, candidate_offer_id:durableOffer.offer_id, offer:durableOffer};
++const blockedDurable = context.renderAction({...item, historyDecisionCandidates:[{...durableEligible, confirmable:false, reason_code:"HISTORY_CANDIDATE_SOURCE_CONFLICT"}]}, {offer:durableOffer, decision:"REVIEW"});
++if (blockedDurable.includes("Подтвердить эту запись")) throw new Error("Blocked durable candidate must not expose identity confirmation");
++if (!blockedDurable.includes("history-direct-choice-details") || !blockedDurable.includes("history-direct-select") || !blockedDurable.includes("Применить как альтернативную историческую закупку")) throw new Error("Blocked durable candidate must still expose conscious alternative selection");
++const confirmableDurable = context.renderAction({...item, historyDecisionCandidates:[durableEligible]}, {offer:durableOffer, decision:"REVIEW"});
++if (!confirmableDurable.includes("Подтвердить эту запись") || !confirmableDurable.includes("history-direct-choice-details")) throw new Error("Confirmable durable candidate must keep identity confirmation and expose alternative selection");
++const matchingDurable = context.renderAction({...item, historyDecisionCandidates:[durableEligible]}, {offer:durableOffer, decision:"LIKELY_MATCH"});
++if (matchingDurable.includes("Проверьте отличия")) throw new Error("Matching article, manufacturer and characteristic must not warn");
++const differentOffer = {...durableOffer, article:"A-2", manufacturer:"Maker B", history_characteristic:"M-2"};
++const differentDurable = {...durableEligible, candidate_offer_id:differentOffer.offer_id, offer:differentOffer, confirmable:false, reason_code:"HISTORY_CANDIDATE_SOURCE_CONFLICT"};
++const differentMarkup = context.renderAction({...item, historyDecisionCandidates:[differentDurable]}, {offer:differentOffer, decision:"REVIEW"});
++for (const label of ["артикул отличается", "производитель отличается", "характеристика/модель отличается"]) {
++  if (!differentMarkup.includes(label)) throw new Error(`Direct comparison is missing ${label}`);
++}
++const blockedFuzzy = context.renderAction({...item, historyDecisionCandidates:[{...fuzzyEligible, confirmable_for_explicit_fuzzy:false, reason_code:"HISTORY_CANDIDATE_SOURCE_CONFLICT"}]}, {offer:fuzzyOffer, decision:"REVIEW"});
++if (!blockedFuzzy.includes("history-direct-choice-details") || !blockedFuzzy.includes("history-direct-select")) throw new Error("Blocked fuzzy candidate must still expose conscious alternative selection");
++item.historyDecisionCandidates = [eligible];
+ const unprojectedFuzzyMarkup = context.renderAction(item, {offer:{...candidate.offer,provider:"one_c_history",source_item_id:"item-1",offer_id:"fuzzy",history_retrieval_classification:"FUZZY"},decision:"REVIEW"});
+ if (!unprojectedFuzzyMarkup.includes("history-direct-select") || !unprojectedFuzzyMarkup.includes("Применяю цену")) throw new Error("A displayed historical record without durable state must offer a direct explicit selection");
+ for (const decision of ["MATCH", "LIKELY_MATCH"]) {
+@@ -222,7 +255,27 @@ async function runUiLifecycle() {
+   staleFuzzy = true;
+   await staleConfirm.handlers.click();
+   if (context.state.sourcing.reviewDetailNavigation.sourceRowId !== sourceRowId || item.historyEffectiveDecision !== null) throw new Error("A stale fuzzy decision must refresh but remain on the current source row");
+-  process.stdout.write("PASS: strong confirmation unchanged; fuzzy compare/assertion/two-step, no first-click POST, cancel, next-after-success, revoke, stale refresh, ambiguity wording, REJECT exclusion, no polling/storage\n");
++
++  item.historyEffectiveDecision = null;
++  item.historyDecisionCandidates = [{...directEligible, confirmable:false, reason_code:"HISTORY_CANDIDATE_SOURCE_CONFLICT"}];
++  context.state.sourcing.reviewDetailNavigation = {sourceRowId,requestPending:false,showCompletion:false,showEarlierActionableHint:false};
++  const directAssertion = makeNode(["history-direct-assertion"], {offerId:directOffer.offer_id});
++  const directSelect = makeNode(["history-direct-select"], {rowId:sourceRowId,offerId:directOffer.offer_id,historyItemId:"item-1",title:directOffer.title,article:directOffer.article,manufacturer:directOffer.manufacturer,characteristic:directOffer.history_characteristic});
++  directSelect.disabled = true;
++  nodePool = [directAssertion,directSelect];
++  context.bind(result,item);
++  const beforeDirect = postCount;
++  await directSelect.handlers.click();
++  if (postCount !== beforeDirect) throw new Error("Conscious alternative selection must not POST before the assertion checkbox");
++  directAssertion.checked = true;
++  directAssertion.handlers.change();
++  if (directSelect.disabled) throw new Error("Checking the direct-selection assertion must enable the apply button");
++  await directSelect.handlers.click();
++  if (postCount !== beforeDirect + 1) throw new Error("Conscious alternative selection must POST exactly once");
++  const directBody = postBodies.at(-1);
++  if (directBody.confirmation_mode !== "EXPLICIT_MANUAL_HISTORY_SEARCH" || directBody.manual_history_ref.title !== directOffer.title || directBody.manual_history_ref.article !== directOffer.article) throw new Error("Conscious alternative selection must bind the displayed historical record");
++  if (item.historyEffectiveDecision?.confirmation_basis !== "MANUAL_SEARCH_CONFIRMATION" || item.historyEffectiveDecision?.selection_kind !== "CONSCIOUS_ALTERNATIVE_HISTORY_PURCHASE") throw new Error("Conscious alternative selection must persist the manual-search authority");
++  process.stdout.write("PASS: strong confirmation unchanged; fuzzy compare/assertion/two-step, no first-click POST, cancel, next-after-success, revoke, stale refresh, ambiguity wording, REJECT exclusion, direct alternative selection, no polling/storage\n");
+ }
+ 
+ runUiLifecycle().catch(error => { process.stderr.write(`${error.stack || error}\n`); process.exitCode = 1; });
+diff --git a/tests/js/manual_tender_history_search.cjs b/tests/js/manual_tender_history_search.cjs
+index ab9cb9ba9..3616b0127 100644
+--- a/tests/js/manual_tender_history_search.cjs
++++ b/tests/js/manual_tender_history_search.cjs
+@@ -155,6 +155,18 @@ vm.runInNewContext([
+   markup = context.renderManualHistorySearch(row);
+   assert(markup.includes("Проверьте отличия"), "manual comparison exposes significant differences");
+   assert(markup.includes("автоматическая оценка: требуется проверка"));
++  const richRow = {intent:{source_row_id:"row-1", normalized_name:"Исходная позиция", source_text:"Исходная позиция", unit:"шт", article:"SRC-ART", manufacturer:"Maker A", model:"MODEL-1"}};
++  const richMatch = {...successfulResult, history_item_id:"item-1", variant_id:"variant-1", article:"SRC-ART", manufacturer:"Maker A", characteristic:"MODEL-1", match_decision:"LIKELY_MATCH"};
++  state.sourcing.manualHistoryConfirmation = {sourceRowId:"row-1", historyItemId:"item-1", variantId:"variant-1"};
++  state.sourcing.manualHistorySearch.results = [richMatch];
++  markup = context.renderManualHistorySearch(richRow);
++  assert(!markup.includes("Проверьте отличия"), "matching article, manufacturer and characteristic do not warn");
++  const richDifferent = {...richMatch, article:"OTHER-ART", manufacturer:"Maker B", characteristic:"MODEL-2", match_decision:"REVIEW"};
++  state.sourcing.manualHistorySearch.results = [richDifferent];
++  markup = context.renderManualHistorySearch(richRow);
++  assert(markup.includes("артикул отличается"), "manual comparison detects article difference");
++  assert(markup.includes("производитель отличается"), "manual comparison detects manufacturer difference");
++  assert(markup.includes("характеристика/модель отличается"), "manual comparison detects characteristic/model difference");
+   state.sourcing.manualHistorySearch.results = [successfulResult, blockedResult];
+   markup = context.renderManualHistorySearch(row);
+   assert(markup.includes('class="manual-history-search-controls"'), "query controls have a dedicated layout wrapper");
+diff --git a/tests/test_manual_tender_xlsx.py b/tests/test_manual_tender_xlsx.py
+index 829068c49..3473dbde1 100644
+--- a/tests/test_manual_tender_xlsx.py
++++ b/tests/test_manual_tender_xlsx.py
+@@ -2163,8 +2163,8 @@ def _persist_history_review_run(
+     matches = []
+     for index in range(candidates):
+         spec = candidate_specs[index] if candidate_specs and index < len(candidate_specs) else {}
+-        item_id = f"history-item-{index + 1}"
+-        event_id = f"history-event-{index + 1}"
++        item_id = spec.get("item_id") or f"history-item-{index + 1}"
++        event_id = spec.get("event_id") or f"history-event-{index + 1}"
+         provenance = {
+             "source":"one_c_history", "source_kind":"historical_purchase",
+             "snapshot_version":version, "history_item_id":item_id,
+@@ -4029,6 +4029,157 @@ def test_d4c_manual_selection_end_to_end_uses_only_commercially_usable_price(ten
+     assert after[0].eligible is False and after[0].source_unit_price is None
+ 
+ 
++@pytest.mark.parametrize("case", ["eligible_semantic_conflict", "unit_conflict_semantic_conflict"])
++def test_d4c_direct_card_choice_applies_blocked_durable_candidate(tender_api, tmp_path, monkeypatch, case):
++    from dataclasses import replace
++    from averon_import.services.manual_tenders.history_decisions import TenderHistoryDecisionStore
++    from averon_import.services.one_c_history.activity import OneCHistoryActivityRegistry
++    from averon_import.services.one_c_history.repository import OneCHistoryRepository
++    from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
++
++    main, repository = tender_api
++    source_name = "Клей для плитки СМ17 25 кг"
++    workspace = _confirm_ivy_history_tender(
++        main, repository, tmp_path, source_name=source_name, source_unit="кг", source_model="СМ17",
++    )
++    source = next(item for item in workspace["rows"] if item["row_type"] == "item")
++    history_unit = "кг" if case == "eligible_semantic_conflict" else "шт"
++    history_repository = OneCHistoryRepository(tmp_path / f"direct-{case}")
++    pinned_version = _activate_d4c_history(
++        history_repository,
++        item_name="Клей плиточный универсальный",
++        unit=history_unit,
++        characteristic="СМ 11",
++    )
++    history_item = history_repository.read_catalog_snapshot().items[0]
++    history_event = history_item.events[0]
++    main.one_c_history_repository = history_repository
++    main.one_c_history_activity = OneCHistoryActivityRegistry()
++    monkeypatch.setattr(main, "sourcing_runtime", replace(
++        main.sourcing_runtime, one_c_history_provider=OneCHistoryProvider(history_repository),
++    ))
++
++    # The durable candidate is present in the run but blocked by a semantic
++    # conflict: the matcher says REJECT and the characteristic differs.
++    run_id = _persist_history_review_run(
++        main, repository, workspace,
++        classification="EXACT_NAME_UNIT",
++        candidate_specs=[{
++            "item_id": history_item.item_id,
++            "event_id": history_event.event_id,
++            "decision": "REVIEW",
++            "conflicting_attributes": ["model"],
++            "offer_overrides": {
++                "title": history_item.display_name,
++                "article": history_item.article or "",
++                "manufacturer": history_item.manufacturer or "",
++                "price": Decimal("123.45"),
++                "currency": "RUB",
++                "price_unit": history_unit,
++            },
++            "provenance_overrides": {
++                "snapshot_version": pinned_version,
++                "history_item_id": history_item.item_id,
++                "selected_event_id": history_event.event_id,
++                "effective_unit_price_gross": Decimal("123.45"),
++                "currency_basis": history_event.currency_basis or "source",
++                "price_basis": history_event.price_basis,
++                "unit_family": history_event.unit_family,
++            },
++            "offer_attributes": {"characteristic": history_item.characteristic or ""},
++        }],
++    )
++    workspace_path = repository.workspace_root / workspace["tender_id"]
++    run_path = main.tender_sourcing_runs._path(workspace_path, run_id)
++    run_data = json.loads(run_path.read_text(encoding="utf-8"))
++    run_data["catalog_version"] = pinned_version
++    run_data["history_catalog_version"] = pinned_version
++    run_data["rows"][0]["route"]["history_catalog_version"] = pinned_version
++    run_path.write_text(json.dumps(run_data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
++
++    base = f"/api/manual-tenders/{workspace['tender_id']}/runs/{run_id}/history-decisions"
++    headers = {**_auth_headers(), "Content-Type":"application/json"}
++    snapshot = _api_request(main.app, "GET", base, headers=_auth_headers()).json()
++    displayed = snapshot["rows"][0]["candidates"][0]
++    assert displayed["confirmable"] is False
++    assert displayed["reason_code"] == "HISTORY_CANDIDATE_SOURCE_CONFLICT"
++    displayed_offer = displayed["offer"]
++    assert displayed_offer["source_item_id"] == history_item.item_id
++    assert displayed_offer["history_characteristic"] == (history_item.characteristic or "")
++
++    confirm_body = {
++        "decision":"CONFIRM_HISTORY_CANDIDATE", "source_row_id":source["source_row_id"],
++        "expected_revision":0, "confirmation_mode":"EXPLICIT_MANUAL_HISTORY_SEARCH",
++        "explicit_identity_assertion":True,
++        "manual_history_ref":{
++            "history_item_id":displayed_offer["source_item_id"],
++            "title":displayed_offer["title"],
++            "article":displayed_offer.get("article", ""),
++            "manufacturer":displayed_offer.get("manufacturer", ""),
++            "characteristic":displayed_offer.get("history_characteristic", ""),
++        },
++    }
++    confirmed = _api_request(main.app, "POST", base, headers=headers, body=json.dumps(confirm_body).encode())
++    assert confirmed.status_code == 200, confirmed.text
++    saved = confirmed.json()
++    effective = saved["effective"][source["source_row_id"]]
++    assert effective["confirmation_basis"] == "MANUAL_SEARCH_CONFIRMATION"
++    assert effective["selection_kind"] == "CONSCIOUS_ALTERNATIVE_HISTORY_PURCHASE"
++    assert effective["commercial_usable"] is (case == "eligible_semantic_conflict")
++    assert saved["events"][0]["candidate_offer_id"] == displayed_offer["offer_id"]
++    assert saved["events"][0]["history_item_id"] == history_item.item_id
++
++    main.tender_history_decisions = TenderHistoryDecisionStore(repository)
++    restored = _api_request(main.app, "GET", base, headers=_auth_headers()).json()
++    restored_effective = restored["effective"][source["source_row_id"]]
++    assert restored_effective["confirmation_basis"] == "MANUAL_SEARCH_CONFIRMATION"
++    assert restored_effective["selection_kind"] == "CONSCIOUS_ALTERNATIVE_HISTORY_PURCHASE"
++    assert restored_effective["commercial_usable"] is (case == "eligible_semantic_conflict")
++
++    run = main.tender_sourcing_runs.get_public(workspace_path, workspace["tender_id"], run_id)
++    resolved = main.tender_price_resolver.resolve_run(
++        workspace, run, tender_id=workspace["tender_id"], run_id=run_id,
++        include_historical_prices=True, human_history_decisions=restored["effective"],
++    )
++    if case == "eligible_semantic_conflict":
++        assert resolved[0].eligible
++        assert resolved[0].source_unit_price == Decimal("123.45")
++        assert resolved[0].total_price == Decimal("246.90")
++        assert resolved[0].audit_summary["selection_kind"] == "CONSCIOUS_ALTERNATIVE_HISTORY_PURCHASE"
++        export = _api_request(
++            main.app, "POST", f"/api/manual-tenders/{workspace['tender_id']}/runs/{run_id}/export",
++            headers=headers, body=b'{"include_historical_prices":true,"allow_partial":false}',
++        )
++        assert export.status_code == 202, export.text
++        completed = _wait_tender_job(main, export.json()["id"])
++        assert completed["status"] == "completed", completed
++        assert completed["result"]["human_confirmed_historical_count"] == 1
++        export_path = next((workspace_path / "exports").glob("*.xlsx"))
++        workbook = load_workbook(export_path)
++        try:
++            assert workbook[TEMPLATE_SHEET]["H2"].value == 123.45
++        finally:
++            workbook.close()
++    else:
++        assert resolved[0].eligible is False
++        assert resolved[0].reason_code == "HISTORY_CANDIDATE_UNIT_CONFLICT"
++        assert resolved[0].source_unit_price is None
++        export = _api_request(
++            main.app, "POST", f"/api/manual-tenders/{workspace['tender_id']}/runs/{run_id}/export",
++            headers=headers, body=b'{"include_historical_prices":true,"allow_partial":true}',
++        )
++        assert export.status_code == 409, export.text
++        assert export.json()["detail"]["summary"]["human_confirmed_historical_count"] == 0
++
++    decision_id = restored_effective["decision_id"]
++    revoked = _api_request(
++        main.app, "POST", f"{base}/{decision_id}/revoke", headers=headers,
++        body=b'{"decision":"REVOKE_HISTORY_CONFIRMATION","expected_revision":1}',
++    )
++    assert revoked.status_code == 200, revoked.text
++    assert revoked.json()["effective"] == {}
++
++
+ def test_d4c_manual_search_is_available_for_unresolved_review_rows(tender_api, tmp_path, monkeypatch):
+     from dataclasses import replace
+     from averon_import.services.one_c_history.activity import OneCHistoryActivityRegistry
+diff --git a/tests/test_one_c_history_currency_setting.py b/tests/test_one_c_history_currency_setting.py
+index bedfb311a..8dc3809d0 100644
+--- a/tests/test_one_c_history_currency_setting.py
++++ b/tests/test_one_c_history_currency_setting.py
+@@ -357,6 +357,30 @@ def test_disabling_currency_changes_fingerprint_and_does_not_reuse_default_snaps
+     assert disabled_metadata["semantic_import_fingerprint"] != rub_metadata["semantic_import_fingerprint"]
+ 
+ 
++def test_displayed_history_rematerialization_fails_closed_when_identity_is_ambiguous():
++    from types import SimpleNamespace
++    from averon_import.services.sourcing.models import ProductIntent
++    from averon_import.services.sourcing.providers.one_c_history import OneCHistoryProvider
++
++    item = SimpleNamespace(item_id="item-1", article="", manufacturer="", characteristic="")
++    variants = [
++        SimpleNamespace(variant=SimpleNamespace(
++            item_name="Одинаковое имя", article="", manufacturer="", characteristic="", variant_id=f"v{index}",
++        ))
++        for index in (1, 2)
++    ]
++    indexed = SimpleNamespace(item=item, indexed_variants=variants)
++    projection = SimpleNamespace(items=[indexed])
++    provider = SimpleNamespace(_load_projection=lambda: projection)
++    intent = ProductIntent(
++        source_row_id="x", source_text="Одинаковое имя", normalized_name="Одинаковое имя",
++        article="", unit="piece", model="", required_attributes={}, search_queries=[],
++    )
++    assert OneCHistoryProvider.materialize_displayed_history(
++        provider, intent, history_item_id="item-1", title="Одинаковое имя",
++    ) is None
++
++
+ def test_settings_api_model_accepts_organization_currency():
+     from averon_import.main import OneCHistorySettingsUpdate, SettingsUpdate
+ 

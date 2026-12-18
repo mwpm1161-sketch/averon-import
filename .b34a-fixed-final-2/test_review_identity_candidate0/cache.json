@@ -1,0 +1,261 @@
+{
+  "search:v2:row-offers:row-1:0262eaebb69f4ea09347421d633b606aa0c93f369a8e2241b9e2cd64b3d73e8d:20": {
+    "intent": {
+      "source_row_id": "identity",
+      "source_text": "Клапан DN50 PN16",
+      "product_class": "арматура",
+      "normalized_name": "Клапан",
+      "manufacturer": "Maker",
+      "brand": "",
+      "model": "Model-1",
+      "article": "",
+      "attributes": {
+        "power": 1
+      },
+      "required_attributes": {
+        "power": 1
+      },
+      "preferred_attributes": {},
+      "quantity": "2",
+      "unit": "шт.",
+      "search_queries": [
+        "клапан DN50 PN16"
+      ],
+      "evidence": {
+        "mode": "test"
+      },
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": {
+      "offer_id": "weak-alternative",
+      "provider": "local_catalog",
+      "source_item_id": "source-1",
+      "title": "Клапан фланцевый Model-1",
+      "article": "",
+      "manufacturer": "Other",
+      "brand": "",
+      "price": "100.00",
+      "currency": "RUB",
+      "price_unit": "шт.",
+      "availability": true,
+      "availability_text": "В наличии",
+      "url": "https://catalog.example/offer-1",
+      "attributes": {
+        "power": 1
+      },
+      "retrieved_at": "2026-11-12T06:26:04.758831Z",
+      "data_provenance": {
+        "source": "fixture",
+        "source_item_id": "source-1"
+      },
+      "history_retrieval_classification": null
+    },
+    "review_candidate": {
+      "offer": {
+        "offer_id": "identity-review",
+        "provider": "local_catalog",
+        "source_item_id": "source-1",
+        "title": "Клапан фланцевый DN50 PN16",
+        "article": "",
+        "manufacturer": "",
+        "brand": "",
+        "price": "100.00",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "https://catalog.example/offer-1",
+        "attributes": {
+          "model": "Model-1"
+        },
+        "retrieved_at": "2026-11-12T06:26:04.758831Z",
+        "data_provenance": {
+          "source": "fixture",
+          "source_item_id": "source-1"
+        },
+        "history_retrieval_classification": null
+      },
+      "decision": "REVIEW",
+      "rank": 2,
+      "matched_attributes": [
+        "model"
+      ],
+      "supporting_attributes": [],
+      "conflicting_attributes": [],
+      "missing_attributes": [
+        "power",
+        "manufacturer"
+      ],
+      "explanation": "Совпало: model; Не подтверждено: power, manufacturer",
+      "ai_evidence": {},
+      "deterministic_evidence": {
+        "hard_contradiction": false,
+        "supporting_matches": [],
+        "model_evidence_source": "explicit_model",
+        "preferred_differences": []
+      }
+    },
+    "offers": [
+      {
+        "offer_id": "identity-review",
+        "provider": "local_catalog",
+        "source_item_id": "source-1",
+        "title": "Клапан фланцевый DN50 PN16",
+        "article": "",
+        "manufacturer": "",
+        "brand": "",
+        "price": "100.00",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "https://catalog.example/offer-1",
+        "attributes": {
+          "model": "Model-1"
+        },
+        "retrieved_at": "2026-11-12T06:26:04.758831Z",
+        "data_provenance": {
+          "source": "fixture",
+          "source_item_id": "source-1"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "weak-alternative",
+        "provider": "local_catalog",
+        "source_item_id": "source-1",
+        "title": "Клапан фланцевый Model-1",
+        "article": "",
+        "manufacturer": "Other",
+        "brand": "",
+        "price": "100.00",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "https://catalog.example/offer-1",
+        "attributes": {
+          "power": 1
+        },
+        "retrieved_at": "2026-11-12T06:26:04.758831Z",
+        "data_provenance": {
+          "source": "fixture",
+          "source_item_id": "source-1"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "weak-alternative",
+          "provider": "local_catalog",
+          "source_item_id": "source-1",
+          "title": "Клапан фланцевый Model-1",
+          "article": "",
+          "manufacturer": "Other",
+          "brand": "",
+          "price": "100.00",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "https://catalog.example/offer-1",
+          "attributes": {
+            "power": 1
+          },
+          "retrieved_at": "2026-11-12T06:26:04.758831Z",
+          "data_provenance": {
+            "source": "fixture",
+            "source_item_id": "source-1"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "ALTERNATIVE",
+        "rank": 1,
+        "matched_attributes": [
+          "power"
+        ],
+        "supporting_attributes": [
+          "model"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Совпало: power; Поддерживается по title: model; Отличается: manufacturer",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "model"
+          ],
+          "model_evidence_source": "title",
+          "preferred_differences": [
+            "manufacturer"
+          ]
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "identity-review",
+          "provider": "local_catalog",
+          "source_item_id": "source-1",
+          "title": "Клапан фланцевый DN50 PN16",
+          "article": "",
+          "manufacturer": "",
+          "brand": "",
+          "price": "100.00",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "https://catalog.example/offer-1",
+          "attributes": {
+            "model": "Model-1"
+          },
+          "retrieved_at": "2026-11-12T06:26:04.758831Z",
+          "data_provenance": {
+            "source": "fixture",
+            "source_item_id": "source-1"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REVIEW",
+        "rank": 2,
+        "matched_attributes": [
+          "model"
+        ],
+        "supporting_attributes": [],
+        "conflicting_attributes": [],
+        "missing_attributes": [
+          "power",
+          "manufacturer"
+        ],
+        "explanation": "Совпало: model; Не подтверждено: power, manufacturer",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [],
+          "model_evidence_source": "explicit_model",
+          "preferred_differences": []
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 4e-06,
+      "matching_s": 0.000243,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false,
+    "provider_outcomes": [],
+    "commercial_evidence": [],
+    "commercial_selection_state": null,
+    "commercial_selection_reasons": []
+  }
+}

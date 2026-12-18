@@ -1,0 +1,228 @@
+diff --git a/docs/P4.6_QWEN_TRIAL.md b/docs/P4.6_QWEN_TRIAL.md
+index bb3c75068..0b03a5609 100644
+--- a/docs/P4.6_QWEN_TRIAL.md
++++ b/docs/P4.6_QWEN_TRIAL.md
+@@ -199,21 +199,26 @@ available immediately after a structural preview.
+ * `quality` — proposal quality judged **separately** from deterministic import
+   correctness, including `overall_status` and per-case statuses;
+ * `global_failures` — privacy/request-count failures that force the overall
+-  status to `failed`;
++  status to `failed`. Dry-run computes these automatically; the live runner does
++  not yet auto-derive all of them, so for a real run the operator must verify the
++  physical request count, provider diagnostics and the final report manually;
+ * `failures` — every mismatch, including any stop condition.
+ 
+ A validator-accepted plan is not treated as proof of a correct interpretation.
+ For B the model proposal is compared with the frozen structure before any
+-confirmation; for C only a refusal is accepted and no confirmation/import is
+-ever attempted; for A no proposal exists. A missing case is `not_run`, never a
+-success.
++confirmation; model `region_id` labels are normalized by unambiguous coordinate
++correspondence for evaluation (the original candidate, its hash and the server
++confirmation are untouched). For C only a refusal is accepted and no
++confirmation/import is ever attempted; for A no proposal exists. A missing case
++is `not_run`, never a success.
+ 
+ ## Known limitations
+ 
+ * No global billing or distributed job framework. The money check relies on an
+   owner-attested external cap; the app cannot read or enforce it. The machine
+   lock/marker are local files under the system temp root, so a stale lock after
+-  a crash must be removed manually.
++  a crash must be removed manually. Live-mode `global_failures` are not fully
++  automatic; verify request count and diagnostics manually.
+ * The provider socket timeout is an inactivity timeout, not a total deadline. The
+   guard prevents *starting* a request after the deadline but does not interrupt an
+   already open socket.
+diff --git a/scripts/one_c_history_qwen_trial.py b/scripts/one_c_history_qwen_trial.py
+index fb1bf4086..801b1bcdd 100644
+--- a/scripts/one_c_history_qwen_trial.py
++++ b/scripts/one_c_history_qwen_trial.py
+@@ -698,6 +698,7 @@ async def _run_case(
+         "validator_reasons": [],
+         "proposal": None,
+         "proposal_matched": None,
++        "region_ids_canonicalized": None,
+         "deterministic_matched": None,
+         "confirmation_kind": None,
+         "confirmed": None,
+@@ -792,11 +793,16 @@ async def _run_case(
+ 
+     candidate = service._pending[preview["preview_id"]].structure_plan_candidate
+     result["proposal"] = _normalize_proposal(candidate)
++    canonical = _canonicalize_proposal(result["proposal"], expected["regions"])
+     proposal_matched = (
+-        result["proposal"] is not None
+-        and result["proposal"]["regions"] == expected["regions"]
++        canonical is not None
++        and canonical["regions"] == expected["regions"]
+     )
+     result["proposal_matched"] = proposal_matched
++    result["region_ids_canonicalized"] = (
++        canonical is not None
++        and canonical["regions"] != result["proposal"]["regions"]
++    )
+     if not proposal_matched:
+         result["outcome"] = "failed"
+         result["error_kind"] = "proposal_mismatch"
+@@ -819,8 +825,18 @@ async def _run_case(
+     result["ledger_roles"] = {
+         str(row["source_row"]): row["role"] for row in detailed.get("row_ledger", [])
+     }
++    # Region ids are arbitrary model labels; compare events by their matching
++    # region geometry while preserving group membership and lineage.
++    event_region_mapping = _region_id_mapping(candidate.get("regions", []), expected["regions"]) or {}
++    canonical_events = [
++        {
++            **event,
++            "region_id": event_region_mapping.get(event.get("region_id"), event.get("region_id")),
++        }
++        for event in result["events"]
++    ]
+     deterministic_matched = (
+-        result["events"] == expected["expected_events"]
++        canonical_events == expected["expected_events"]
+         and result["ledger_roles"] == expected["ledger_roles"]
+     )
+     result["deterministic_matched"] = deterministic_matched
+@@ -945,6 +961,69 @@ def _normalize_event(event: dict[str, Any]) -> dict[str, Any]:
+     }
+ 
+ 
++REGION_COORDINATE_KEYS = ("start_row", "end_row", "start_column", "end_column")
++
++
++def _region_coordinate_key(region: dict[str, Any]) -> tuple[Any, ...]:
++    return tuple(region.get(key) for key in REGION_COORDINATE_KEYS)
++
++
++def _region_id_mapping(
++    actual_regions: list[dict[str, Any]],
++    expected_regions: list[dict[str, Any]],
++) -> dict[str, str] | None:
++    """Map actual region ids to frozen ids using unambiguous coordinates.
++
++    Region ids are arbitrary model labels; only the region geometry is semantic.
++    The mapping fails when either side has duplicate ids/coordinates or when the
++    correspondence is not one-to-one.
++    """
++    if not isinstance(actual_regions, list) or not isinstance(expected_regions, list):
++        return None
++    if len(actual_regions) != len(expected_regions) or not actual_regions:
++        return None
++    actual_ids = [region.get("region_id") for region in actual_regions]
++    if any(not isinstance(region_id, str) for region_id in actual_ids):
++        return None
++    if len(set(actual_ids)) != len(actual_ids):
++        return None
++    expected_by_coordinates: dict[tuple[Any, ...], str] = {}
++    for region in expected_regions:
++        key = _region_coordinate_key(region)
++        if key in expected_by_coordinates:
++            return None
++        expected_by_coordinates[key] = region["region_id"]
++    mapping: dict[str, str] = {}
++    used_expected: set[str] = set()
++    for region in actual_regions:
++        expected_id = expected_by_coordinates.get(_region_coordinate_key(region))
++        if expected_id is None or expected_id in used_expected:
++            return None
++        used_expected.add(expected_id)
++        mapping[region["region_id"]] = expected_id
++    if len(used_expected) != len(expected_regions):
++        return None
++    return mapping
++
++
++def _canonicalize_proposal(
++    proposal: dict[str, Any] | None,
++    expected_regions: list[dict[str, Any]],
++) -> dict[str, Any] | None:
++    """Trial-only comparison form; the model candidate and its hash stay untouched."""
++    if not isinstance(proposal, dict) or not isinstance(proposal.get("regions"), list):
++        return None
++    mapping = _region_id_mapping(proposal["regions"], expected_regions)
++    if mapping is None:
++        return None
++    regions = []
++    for region in proposal["regions"]:
++        canonical = dict(region)
++        canonical["region_id"] = mapping[region["region_id"]]
++        regions.append(canonical)
++    return {"sheet_name": proposal.get("sheet_name"), "regions": regions}
++
++
+ def _normalize_proposal(candidate: dict[str, Any] | None) -> dict[str, Any] | None:
+     if not isinstance(candidate, dict):
+         return None
+@@ -1047,7 +1126,17 @@ def _compare(case_id: str, actual: dict[str, Any]) -> list[str]:
+                 failures.append("structured import did not activate a snapshot")
+ 
+     if completed:
+-        if actual["events"] != expected["expected_events"]:
++        actual_events = actual["events"]
++        if case_id == "B_grouped_reordered" and actual.get("proposal"):
++            region_mapping = _region_id_mapping(
++                actual["proposal"].get("regions", []), expected["regions"],
++            )
++            if region_mapping is not None:
++                actual_events = [
++                    {**event, "region_id": region_mapping.get(event.get("region_id"), event.get("region_id"))}
++                    for event in actual_events
++                ]
++        if actual_events != expected["expected_events"]:
+             failures.append("events or source lineage differ from the frozen expectation")
+         if actual["ledger_roles"] != expected["ledger_roles"]:
+             failures.append("row-ledger roles differ from the frozen expectation")
+diff --git a/tests/test_one_c_history_qwen_trial_safety.py b/tests/test_one_c_history_qwen_trial_safety.py
+index 94cce20b6..9ac78ee1d 100644
+--- a/tests/test_one_c_history_qwen_trial_safety.py
++++ b/tests/test_one_c_history_qwen_trial_safety.py
+@@ -113,8 +113,17 @@ def _service(tmp_path: Path) -> OneCHistoryImportService:
+ 
+ def test_trial_stops_before_confirmation_when_proposal_differs(tmp_path, monkeypatch):
+     response = _fake_response("B_grouped_reordered", "")
+-    response["regions"][0]["region_id"] = "unexpected-a"
+-    response["regions"][1]["region_id"] = "unexpected-b"
++    # A semantic error that the structural validator still accepts: swap the
++    # quantity and unit-price columns inside the first region.
++    mappings = {
++        item["field"]: item for item in response["regions"][0]["event_field_mappings"]
++    }
++    quantity = mappings["quantity"]
++    price = mappings["reported_unit_price_gross"]
++    quantity["column_index"], price["column_index"] = price["column_index"], quantity["column_index"]
++    quantity["evidence_cell_refs"], price["evidence_cell_refs"] = (
++        price["evidence_cell_refs"], quantity["evidence_cell_refs"],
++    )
+     provider = FakeTrialProvider(
+         {"B_grouped_reordered": response}, case_ids=["B_grouped_reordered"],
+     )
+@@ -674,3 +683,27 @@ def test_explicit_repeat_confirmation_allows_a_second_paid_attempt(tmp_path, mon
+     assert not run.report.get("blocked")
+     assert not (state_dir / "live.lock").exists()
+     assert (state_dir / "completed.json").exists()
++
++def test_correct_plan_with_other_region_ids_passes():
++    response = _fake_response("B_grouped_reordered", "")
++    response["regions"][0]["region_id"] = "section-1"
++    response["regions"][1]["region_id"] = "section-2"
++    provider = FakeTrialProvider(
++        {
++            "B_grouped_reordered": response,
++            "C_ambiguous_summary": _fake_response("C_ambiguous_summary", ""),
++        },
++        case_ids=["B_grouped_reordered", "C_ambiguous_summary"],
++    )
++    report, failures = asyncio.run(
++        trial_module._run_trial(
++            provider_factory=lambda: provider,
++            max_request_bytes=65536,
++            factory_context={"case_id": None, "instances": []},
++        )
++    )
++    assert failures == []
++    assert {case["outcome"] for case in report["cases"].values()} == {"passed"}
++    assert report["cases"]["B_grouped_reordered"]["proposal_matched"] is True
++    assert report["cases"]["B_grouped_reordered"]["deterministic_matched"] is True
++    assert _quality_section(report)["overall_status"] == "passed"

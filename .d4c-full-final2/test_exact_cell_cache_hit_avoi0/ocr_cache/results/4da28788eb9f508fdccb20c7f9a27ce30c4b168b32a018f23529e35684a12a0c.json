@@ -1,0 +1,1 @@
+{"version": 3, "provider": "yandex_vision", "model": "page", "cache_key": "4da28788eb9f508fdccb20c7f9a27ce30c4b168b32a018f23529e35684a12a0c", "pages": [{"textAnnotation": {"width": 200, "height": 200, "fullText": "1"}}]}

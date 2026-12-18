@@ -1,0 +1,22 @@
+{
+  "format": "averon-qwen-vision-pilot-report-v1",
+  "mode": "dry_run",
+  "max_output_tokens": 8192,
+  "request_timeout_s": 120.0,
+  "status": "preflight_failed",
+  "pages": [],
+  "candidate_row_count": null,
+  "model_kind_candidate_row_count": null,
+  "all_structured_row_count": null,
+  "row_diagnostics": null,
+  "errors": [
+    "invalid_pdf"
+  ],
+  "duration_ms": 1.771,
+  "actual_usage": null,
+  "cost_estimate": null,
+  "storage_security": {
+    "output_directory_dacl": "verified",
+    "created_protected_files": "verified_before_and_after_write"
+  }
+}

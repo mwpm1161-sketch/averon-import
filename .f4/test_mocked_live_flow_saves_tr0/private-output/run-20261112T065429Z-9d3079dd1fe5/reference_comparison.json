@@ -1,0 +1,65 @@
+{
+  "format": "averon-qwen-vision-reference-comparison-v1",
+  "interpretation": "Location and text comparison only. Text equality does not establish correctness.",
+  "alignment_basis": "exact page/table_index/row_index supplied by the prepared reference; no fuzzy alignment",
+  "compared_fields": [
+    "name",
+    "position",
+    "quantity"
+  ],
+  "pairs": [
+    {
+      "page": 1,
+      "table_index": 0,
+      "row_index": 0,
+      "text_comparison": "equal_after_whitespace_and_case_normalization",
+      "equal_fields": [
+        "name",
+        "position",
+        "quantity"
+      ],
+      "different_fields": [],
+      "candidate_values": {
+        "name": "Клапан",
+        "position": "1",
+        "quantity": "2"
+      },
+      "reference_values": {
+        "name": "Клапан",
+        "position": "1",
+        "quantity": "2"
+      }
+    },
+    {
+      "page": 2,
+      "table_index": 0,
+      "row_index": 0,
+      "text_comparison": "equal_after_whitespace_and_case_normalization",
+      "equal_fields": [
+        "name",
+        "position",
+        "quantity"
+      ],
+      "different_fields": [],
+      "candidate_values": {
+        "name": "Клапан",
+        "position": "1",
+        "quantity": "2"
+      },
+      "reference_values": {
+        "name": "Клапан",
+        "position": "1",
+        "quantity": "2"
+      }
+    }
+  ],
+  "reference_without_candidate": [],
+  "candidate_without_reference": [],
+  "counts": {
+    "paired_locations": 2,
+    "equal_text_locations": 2,
+    "different_text_locations": 0,
+    "reference_without_candidate": 0,
+    "candidate_without_reference": 0
+  }
+}

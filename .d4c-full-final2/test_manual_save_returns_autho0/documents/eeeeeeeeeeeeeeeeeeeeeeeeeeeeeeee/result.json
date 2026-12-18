@@ -1,0 +1,84 @@
+{
+  "document_fingerprint": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "revision": 1,
+  "review_ledger_revision": 0,
+  "review_projection_version": 1,
+  "rows": [
+    {
+      "id": "row-10",
+      "page": 1,
+      "row_type": "item",
+      "status": "edited",
+      "name": "Edited item",
+      "unit": "шт.",
+      "quantity": "",
+      "mass": "",
+      "physical_row_refs": [
+        {
+          "table": {
+            "page_number": 1,
+            "table_index": 0
+          },
+          "row_index": 10
+        }
+      ],
+      "value_candidates": {
+        "quantity": {
+          "value_candidate": "2",
+          "review_reason": "numeric_suspect"
+        }
+      },
+      "ocr_metadata": {
+        "physical_row_refs": [
+          {
+            "table": {
+              "page_number": 1,
+              "table_index": 0
+            },
+            "row_index": 10
+          }
+        ],
+        "raw_physical_cells": [
+          {
+            "row_index": 10,
+            "raw_text": "10"
+          }
+        ],
+        "value_candidates": {
+          "quantity": {
+            "value_candidate": "2",
+            "review_reason": "numeric_suspect"
+          }
+        }
+      },
+      "edited": true,
+      "edited_fields": [
+        "name"
+      ],
+      "critical_fields": [],
+      "review_reasons": [
+        "numeric_suspect"
+      ],
+      "review_reason": "numeric_suspect",
+      "critical_blockers": [
+        "numeric_suspect"
+      ]
+    }
+  ],
+  "page_statuses": {},
+  "errors": [],
+  "summary": {
+    "total_rows": 1,
+    "status_counts": {
+      "edited": 1
+    },
+    "type_counts": {
+      "item": 1
+    },
+    "page_errors": 0,
+    "unresolved_critical": 1,
+    "critical_rows": 1,
+    "review_rows": 1,
+    "ready_rows": 0
+  }
+}

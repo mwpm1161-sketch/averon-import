@@ -1,0 +1,296 @@
+{
+  "__intents__": {
+    "intent:v2:70e86fa1db8d12ea02aa3cfd78bca254a18902363469f2dfafa0db88be598b6f": {
+      "intent": {
+        "source_row_id": "etm-row",
+        "source_text": "Пост кнопочный ПКУ-15-21.121-54У2",
+        "product_class": "",
+        "normalized_name": "Пост кнопочный",
+        "manufacturer": "",
+        "brand": "",
+        "model": "ПКУ-15-21.121-54У2",
+        "article": "",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {},
+        "quantity": "1",
+        "unit": "",
+        "search_queries": [
+          "Пост кнопочный",
+          "Пост кнопочный ПКУ-15-21.121-54У2"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Пост кнопочный",
+            "type_mark": "ПКУ-15-21.121-54У2",
+            "quantity": "1"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": []
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "etm-row",
+          "source_text": "Пост кнопочный ПКУ-15-21.121-54У2",
+          "product_class": "",
+          "normalized_name": "Пост кнопочный",
+          "manufacturer": "",
+          "brand": "",
+          "model": "ПКУ-15-21.121-54У2",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "1",
+          "unit": "",
+          "search_queries": [
+            "Пост кнопочный",
+            "Пост кнопочный ПКУ-15-21.121-54У2"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Пост кнопочный",
+              "type_mark": "ПКУ-15-21.121-54У2",
+              "quantity": "1"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "etm-row",
+          "source_text": "Пост кнопочный ПКУ-15-21.121-54У2",
+          "product_class": "",
+          "normalized_name": "Пост кнопочный",
+          "manufacturer": "",
+          "brand": "",
+          "model": "ПКУ-15-21.121-54У2",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "1",
+          "unit": "",
+          "search_queries": [
+            "Пост кнопочный",
+            "Пост кнопочный ПКУ-15-21.121-54У2"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Пост кнопочный",
+              "type_mark": "ПКУ-15-21.121-54У2",
+              "quantity": "1"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    }
+  },
+  "search:v2:row-offers:row-1:acd46e461a86e60db5a8b0c594a8ee89716d4344b3606d5a28583e00338fd946:20": {
+    "intent": {
+      "source_row_id": "etm-row",
+      "source_text": "Пост кнопочный ПКУ-15-21.121-54У2",
+      "product_class": "",
+      "normalized_name": "Пост кнопочный",
+      "manufacturer": "",
+      "brand": "",
+      "model": "ПКУ-15-21.121-54У2",
+      "article": "",
+      "attributes": {},
+      "required_attributes": {},
+      "preferred_attributes": {},
+      "quantity": "1",
+      "unit": "",
+      "search_queries": [
+        "Пост кнопочный",
+        "Пост кнопочный ПКУ-15-21.121-54У2"
+      ],
+      "evidence": {
+        "source_fields": {
+          "name": "Пост кнопочный",
+          "type_mark": "ПКУ-15-21.121-54У2",
+          "quantity": "1"
+        },
+        "mode": "deterministic_fallback"
+      },
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": null,
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "2667167",
+        "provider": "local_catalog",
+        "source_item_id": "source-1",
+        "title": "Пост кнопочный ПКУ-15-21.121-54У2",
+        "article": "A-1",
+        "manufacturer": "",
+        "brand": "",
+        "price": "100.00",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "https://catalog.example/offer-1",
+        "attributes": {},
+        "retrieved_at": "2026-10-16T05:39:35.463772Z",
+        "data_provenance": {
+          "source": "fixture",
+          "source_item_id": "source-1"
+        },
+        "history_retrieval_classification": null
+      },
+      {
+        "offer_id": "9536092",
+        "provider": "local_catalog",
+        "source_item_id": "source-1",
+        "title": "Пост кнопочный ПКУ-15-21.121-54У2",
+        "article": "ET054487",
+        "manufacturer": "",
+        "brand": "",
+        "price": "100.00",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "https://catalog.example/offer-1",
+        "attributes": {},
+        "retrieved_at": "2026-10-16T05:39:35.463772Z",
+        "data_provenance": {
+          "source": "fixture",
+          "source_item_id": "source-1"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "2667167",
+          "provider": "local_catalog",
+          "source_item_id": "source-1",
+          "title": "Пост кнопочный ПКУ-15-21.121-54У2",
+          "article": "A-1",
+          "manufacturer": "",
+          "brand": "",
+          "price": "100.00",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "https://catalog.example/offer-1",
+          "attributes": {},
+          "retrieved_at": "2026-10-16T05:39:35.463772Z",
+          "data_provenance": {
+            "source": "fixture",
+            "source_item_id": "source-1"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "LIKELY_MATCH",
+        "rank": 1,
+        "matched_attributes": [],
+        "supporting_attributes": [
+          "model"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Поддерживается по title: model",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "model"
+          ],
+          "model_evidence_source": "title",
+          "preferred_differences": []
+        }
+      },
+      {
+        "offer": {
+          "offer_id": "9536092",
+          "provider": "local_catalog",
+          "source_item_id": "source-1",
+          "title": "Пост кнопочный ПКУ-15-21.121-54У2",
+          "article": "ET054487",
+          "manufacturer": "",
+          "brand": "",
+          "price": "100.00",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "https://catalog.example/offer-1",
+          "attributes": {},
+          "retrieved_at": "2026-10-16T05:39:35.463772Z",
+          "data_provenance": {
+            "source": "fixture",
+            "source_item_id": "source-1"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "LIKELY_MATCH",
+        "rank": 2,
+        "matched_attributes": [],
+        "supporting_attributes": [
+          "model"
+        ],
+        "conflicting_attributes": [],
+        "missing_attributes": [],
+        "explanation": "Поддерживается по title: model",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [
+            "model"
+          ],
+          "model_evidence_source": "title",
+          "preferred_differences": []
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 3e-06,
+      "matching_s": 0.00022,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false,
+    "provider_outcomes": [],
+    "commercial_evidence": [],
+    "commercial_selection_state": null,
+    "commercial_selection_reasons": []
+  }
+}

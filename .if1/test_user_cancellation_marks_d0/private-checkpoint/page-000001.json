@@ -1,0 +1,32 @@
+{
+  "attempts": [
+    {
+      "actual_cost_rub": null,
+      "dispatch_intent_at": "2026-11-12T09:20:03.845022+00:00",
+      "dispatched_at": "2026-11-12T09:20:03.850038+00:00",
+      "elapsed_s": 0.014076999388635159,
+      "finish_reason": null,
+      "finished_at": "2026-11-12T09:20:03.850038+00:00",
+      "http_status": null,
+      "request_latency_ms": null,
+      "request_started": true,
+      "reserved_cost_rub": "0.005",
+      "reserved_input_tokens": 10,
+      "reserved_output_tokens": 10,
+      "safe_error_code": "cancelled_after_dispatch",
+      "started_at": "2026-11-12T09:20:03.835992+00:00",
+      "state": "unknown_outcome",
+      "usage": null
+    }
+  ],
+  "configuration_fingerprint": "e3ad96cdb02a7e4c00752622568f0da7fc718173e6c6f9266b851e0e8b7cb30c",
+  "extraction": null,
+  "model_id": "synthetic-model",
+  "model_version": "synthetic-v1",
+  "page_number": 1,
+  "prompt_version": "prompt-v1",
+  "provider_id": "mock-vision",
+  "schema_version": "schema-v1",
+  "state": "unknown_outcome",
+  "updated_at": "2026-11-12T09:20:03.850038+00:00"
+}

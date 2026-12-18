@@ -1,0 +1,234 @@
+{
+  "__intents__": {
+    "intent:v2:f570beca849a292238083860ad7672e6dd4ba5f85facefe97af5fa5a13672431": {
+      "intent": {
+        "source_row_id": "abc-row",
+        "source_text": "Насос ABC-100 шт.",
+        "product_class": "насосное оборудование",
+        "normalized_name": "Насос",
+        "manufacturer": "",
+        "brand": "",
+        "model": "ABC-100",
+        "article": "",
+        "attributes": {},
+        "required_attributes": {},
+        "preferred_attributes": {},
+        "quantity": "2",
+        "unit": "шт.",
+        "search_queries": [
+          "Насос",
+          "Насос ABC-100"
+        ],
+        "evidence": {
+          "source_fields": {
+            "name": "Насос",
+            "type_mark": "ABC-100",
+            "unit": "шт.",
+            "quantity": "2"
+          },
+          "mode": "deterministic_fallback"
+        },
+        "uncertainties": []
+      },
+      "warnings": [
+        "Qwen не настроен; использован детерминированный fallback"
+      ],
+      "understanding": {
+        "baseline_intent": {
+          "source_row_id": "abc-row",
+          "source_text": "Насос ABC-100 шт.",
+          "product_class": "насосное оборудование",
+          "normalized_name": "Насос",
+          "manufacturer": "",
+          "brand": "",
+          "model": "ABC-100",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [
+            "Насос",
+            "Насос ABC-100"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Насос",
+              "type_mark": "ABC-100",
+              "unit": "шт.",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "ai_proposal": null,
+        "resolved_intent": {
+          "source_row_id": "abc-row",
+          "source_text": "Насос ABC-100 шт.",
+          "product_class": "насосное оборудование",
+          "normalized_name": "Насос",
+          "manufacturer": "",
+          "brand": "",
+          "model": "ABC-100",
+          "article": "",
+          "attributes": {},
+          "required_attributes": {},
+          "preferred_attributes": {},
+          "quantity": "2",
+          "unit": "шт.",
+          "search_queries": [
+            "Насос",
+            "Насос ABC-100"
+          ],
+          "evidence": {
+            "source_fields": {
+              "name": "Насос",
+              "type_mark": "ABC-100",
+              "unit": "шт.",
+              "quantity": "2"
+            },
+            "mode": "deterministic_fallback"
+          },
+          "uncertainties": []
+        },
+        "suggestions": [],
+        "warnings": [
+          "Qwen не настроен; использован детерминированный fallback"
+        ],
+        "notices": [
+          {
+            "code": "AI_NOT_CONFIGURED",
+            "severity": "warning",
+            "message": "AI-разбор не настроен — использован детерминированный разбор позиции. Настройте доступ к Qwen, если нужен интеллектуальный разбор.",
+            "user_visible": true
+          }
+        ],
+        "mode": "fallback",
+        "provenance": {
+          "provider": "yandex",
+          "model": "",
+          "parser_revision": "5",
+          "latency_ms": null
+        }
+      }
+    }
+  },
+  "search:v2:row-offers:row-1:359d784de779f6feca8a273bf50f63fd0ef36cd2e089e5d6e29b445bf68561b5:20": {
+    "intent": {
+      "source_row_id": "abc-row",
+      "source_text": "Насос ABC-100 шт.",
+      "product_class": "насосное оборудование",
+      "normalized_name": "Насос",
+      "manufacturer": "",
+      "brand": "",
+      "model": "ABC-100",
+      "article": "",
+      "attributes": {},
+      "required_attributes": {},
+      "preferred_attributes": {},
+      "quantity": "2",
+      "unit": "шт.",
+      "search_queries": [
+        "Насос",
+        "Насос ABC-100"
+      ],
+      "evidence": {
+        "source_fields": {
+          "name": "Насос",
+          "type_mark": "ABC-100",
+          "unit": "шт.",
+          "quantity": "2"
+        },
+        "mode": "deterministic_fallback"
+      },
+      "uncertainties": []
+    },
+    "understanding": null,
+    "recommended_offer": null,
+    "review_candidate": null,
+    "offers": [
+      {
+        "offer_id": "abc-100-suffix-ambiguous",
+        "provider": "local_catalog",
+        "source_item_id": "source-1",
+        "title": "Насос ABC-100, 2 кВт, ABC-200",
+        "article": "",
+        "manufacturer": "",
+        "brand": "",
+        "price": "1250",
+        "currency": "RUB",
+        "price_unit": "шт.",
+        "availability": true,
+        "availability_text": "В наличии",
+        "url": "https://catalog.example/offer-1",
+        "attributes": {},
+        "retrieved_at": "2026-10-16T05:23:19.021853Z",
+        "data_provenance": {
+          "source": "fixture",
+          "source_item_id": "source-1"
+        },
+        "history_retrieval_classification": null
+      }
+    ],
+    "match_results": [
+      {
+        "offer": {
+          "offer_id": "abc-100-suffix-ambiguous",
+          "provider": "local_catalog",
+          "source_item_id": "source-1",
+          "title": "Насос ABC-100, 2 кВт, ABC-200",
+          "article": "",
+          "manufacturer": "",
+          "brand": "",
+          "price": "1250",
+          "currency": "RUB",
+          "price_unit": "шт.",
+          "availability": true,
+          "availability_text": "В наличии",
+          "url": "https://catalog.example/offer-1",
+          "attributes": {},
+          "retrieved_at": "2026-10-16T05:23:19.021853Z",
+          "data_provenance": {
+            "source": "fixture",
+            "source_item_id": "source-1"
+          },
+          "history_retrieval_classification": null
+        },
+        "decision": "REVIEW",
+        "rank": 1,
+        "matched_attributes": [],
+        "supporting_attributes": [],
+        "conflicting_attributes": [],
+        "missing_attributes": [
+          "model"
+        ],
+        "explanation": "Не подтверждено: model",
+        "ai_evidence": {},
+        "deterministic_evidence": {
+          "hard_contradiction": false,
+          "supporting_matches": [],
+          "model_evidence_source": "",
+          "preferred_differences": []
+        }
+      }
+    ],
+    "warnings": [],
+    "notices": [],
+    "timings": {
+      "retrieval_s": 4e-06,
+      "matching_s": 0.000164,
+      "ai_rank_s": 0.0,
+      "search_cache_hit": 0.0
+    },
+    "ai_mode": "fallback",
+    "route": null,
+    "provider_error_category": null,
+    "provider_call_suppressed": false,
+    "provider_outcomes": [],
+    "commercial_evidence": [],
+    "commercial_selection_state": null,
+    "commercial_selection_reasons": []
+  }
+}

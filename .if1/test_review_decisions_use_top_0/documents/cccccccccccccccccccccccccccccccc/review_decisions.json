@@ -1,0 +1,29 @@
+{
+  "revision": 1,
+  "decisions": [
+    {
+      "document_fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "evidence_fingerprint": "d42d50ee372602432db63128cc6b2680cffc22cf34e99e37611e0828ad74593e",
+      "page": 25,
+      "semantic_ref": null,
+      "physical_refs": [
+        {
+          "table": {
+            "page_number": 25,
+            "table_index": 0
+          },
+          "row_index": 17
+        }
+      ],
+      "field": "unit",
+      "relation": null,
+      "candidate_value": "шт.",
+      "target": {},
+      "confirmed_value": null,
+      "decision_id": null,
+      "decision": "ACCEPT_FIELD_CANDIDATE",
+      "created_at": "2026-11-12T09:21:47.095940Z",
+      "provenance": "human"
+    }
+  ]
+}

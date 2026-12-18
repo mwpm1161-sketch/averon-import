@@ -1,0 +1,29 @@
+{
+  "revision": 1,
+  "decisions": [
+    {
+      "document_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "evidence_fingerprint": "ff895d3dbdf0946df075ef4469a07a8d36c7aec3cbce2b4e149e39bb1726a7f8",
+      "page": 58,
+      "semantic_ref": null,
+      "physical_refs": [
+        {
+          "table": {
+            "page_number": 58,
+            "table_index": 0
+          },
+          "row_index": 10
+        }
+      ],
+      "field": "quantity",
+      "relation": null,
+      "candidate_value": "4",
+      "target": {},
+      "confirmed_value": null,
+      "decision_id": null,
+      "decision": "ACCEPT_FIELD_CANDIDATE",
+      "created_at": "2026-10-05T13:25:10.302235Z",
+      "provenance": "human"
+    }
+  ]
+}
