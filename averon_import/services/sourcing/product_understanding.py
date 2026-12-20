@@ -11,6 +11,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from averon_import.ai.provider import AiProviderError
+from averon_import.services.sourcing.material_identity import is_concrete
 from averon_import.services.sourcing.models import (
     MatchResult,
     ProductIntent,
@@ -27,7 +28,7 @@ from averon_import.services.sourcing.models import (
 _SOURCING_AI_SHARED_LOCK = threading.RLock()
 
 
-PRODUCT_UNDERSTANDING_REVISION = "5"
+PRODUCT_UNDERSTANDING_REVISION = "6"
 
 AI_UNSUPPORTED_ATTRIBUTES_MESSAGE = (
     "AI предложил дополнительные характеристики, которые не используются при сопоставлении."
@@ -298,6 +299,8 @@ def extract_generic_attributes(text: str) -> dict[str, Any]:
         ("current", r"(\d+(?:[.,]\d+)?)\s*(?:а|a)(?![a-zа-яё])"),
     )
     for name, pattern in numeric_patterns:
+        if name == "voltage" and is_concrete(text):
+            continue
         match = re.search(pattern, value, flags=re.IGNORECASE)
         if match:
             attributes[name] = _number(match.group(1))

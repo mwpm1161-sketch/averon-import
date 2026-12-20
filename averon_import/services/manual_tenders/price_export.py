@@ -98,6 +98,21 @@ def _durable_history_display(provenance: Any) -> dict[str, Any]:
     return result
 
 
+@dataclass(frozen=True, slots=True)
+class PriceOption:
+    title: str
+    article: str
+    supplier: str
+    warehouse: str
+    purchase_date: str
+    item_id: str
+    event_id: str
+    unit: str
+    price: Decimal | None
+    source_price: Decimal | None
+    total: Decimal | None
+
+
 @dataclass(frozen=True)
 class TenderPriceDecision:
     source_row_id: str
@@ -110,6 +125,7 @@ class TenderPriceDecision:
     historical: bool
     audit_summary: dict[str, Any]
     human_confirmed: bool = False
+    options: tuple[PriceOption, ...] = ()
 
     def safe_summary(self) -> dict[str, Any]:
         return {
@@ -176,6 +192,8 @@ class TenderPriceResolver:
             raise TenderWorkspaceError("Запуск подбора не найден.", 404, "TENDER_RUN_NOT_FOUND")
         if run.get("tender_id") != tender_id or workspace.get("tender_id") != tender_id:
             raise TenderWorkspaceError("Запуск подбора не найден.", 404, "TENDER_RUN_NOT_FOUND")
+        if (run.get("summary") or {}).get("automatic"):
+            raise TenderWorkspaceError("Для автоподстановки используйте готовый файл или повторите подбор.", 409, "TENDER_AUTOMATIC_RUN")
         if run.get("status") != "completed":
             raise TenderWorkspaceError("Экспорт доступен только для завершённого подбора.", 409, "TENDER_EXPORT_RUN_NOT_COMPLETED")
         try:
@@ -1919,15 +1937,23 @@ def _validate_source_and_manifest(source_path: Path, workspace: dict[str, Any], 
     return parsed, _workbook_snapshot(source_path)
 
 
-def _check_target_collision(source_path: Path, workspace: dict[str, Any], target_sheet: str) -> tuple[int, int]:
+def _check_target_collision(source_path: Path, workspace: dict[str, Any], target_sheet: str, width: int = 2) -> tuple[int, int]:
     workbook = load_workbook(source_path, data_only=False, read_only=False, keep_links=False)
     try:
         if target_sheet not in workbook.sheetnames:
             raise TenderWorkspaceError("Целевой лист не найден.", 409, "TENDER_EXPORT_TARGET_INVALID")
         sheet = workbook[target_sheet]
         edge = int(workspace.get("logical_right_edge") or 0)
-        first, second = edge + 1, edge + 2
-        target_columns = {first, second}
+        first = edge + 1
+        if width > 2:
+            occupied = {cell.column for cell in sheet._cells.values() if not is_semantically_empty_cell(cell)}
+            for merged in sheet.merged_cells.ranges:
+                occupied.update(range(merged.min_col, merged.max_col + 1))
+            for column in sorted(occupied):
+                if first <= column < first + width:
+                    first = column + 1
+        second = first + width - 1
+        target_columns = set(range(first, second + 1))
         if first < 1 or second > 256:
             raise TenderWorkspaceError("Для цены и суммы нет допустимых выходных столбцов.", 409, "TENDER_EXPORT_TARGET_INVALID")
 
@@ -1943,7 +1969,7 @@ def _check_target_collision(source_path: Path, workspace: dict[str, Any], target
                     return True
             return False
 
-        for column in (first, second):
+        for column in target_columns:
             for cell in sheet._cells.values():
                 if cell.column == column and not is_semantically_empty_cell(cell):
                     raise TenderWorkspaceError("В целевом столбце уже есть данные.", 409, "TENDER_EXPORT_TARGET_OCCUPIED")
@@ -1952,7 +1978,7 @@ def _check_target_collision(source_path: Path, workspace: dict[str, Any], target
                     raise TenderWorkspaceError("Целевой столбец пересекает объединённый диапазон.", 409, "TENDER_EXPORT_TARGET_OCCUPIED")
         for table in sheet.tables.values():
             min_col, _min_row, max_col, _max_row = range_boundaries(table.ref)
-            if any(min_col <= column <= max_col for column in (first, second)):
+            if any(min_col <= column <= max_col for column in target_columns):
                 raise TenderWorkspaceError("Целевой столбец пересекает таблицу XLSX.", 409, "TENDER_EXPORT_TARGET_OCCUPIED")
         if sheet.auto_filter.ref and intersects_target(sheet.auto_filter.ref):
             raise TenderWorkspaceError("Целевой столбец включён в существующий фильтр XLSX.", 409, "TENDER_EXPORT_TARGET_OCCUPIED")
@@ -1973,6 +1999,125 @@ def _check_target_collision(source_path: Path, workspace: dict[str, Any], target
 class TenderXlsxPriceExporter:
     """Copy-only XLSX writer with semantic and package preservation checks."""
 
+    width = 2
+
+    def _write_columns(self, sheet, workspace, decisions, first):
+        price_column, total_column = first, first + 1
+        edge = int(workspace["logical_right_edge"])
+        mapping = workspace.get("mapping") if isinstance(workspace.get("mapping"), dict) else {}
+        def mapped_column(name: str) -> int:
+            try:
+                value = int(mapping.get(name) or 0)
+            except (TypeError, ValueError):
+                return 0
+            return value if 1 <= value <= 256 else 0
+        unit_column = mapped_column("unit")
+        quantity_column = mapped_column("quantity")
+        if unit_column in {price_column, total_column}:
+            unit_column = 0
+        if quantity_column in {price_column, total_column}:
+            quantity_column = 0
+        row_by_id = {str(row.get("source_row_id") or ""): row for row in workspace["rows"] if isinstance(row, dict)}
+        header_row = int(workspace["header_row"])
+        style_source_header = sheet.cell(header_row, edge)
+        price_header = sheet.cell(header_row, price_column)
+        total_header = sheet.cell(header_row, total_column)
+        _copy_style(style_source_header, price_header)
+        _copy_style(style_source_header, total_header)
+        price_header.value = "Цена за единицу"
+        total_header.value = "Общая стоимость"
+        price_header.number_format = "0.######"
+        total_header.number_format = "0"
+        allowed_cells = {price_header.coordinate, total_header.coordinate}
+        target_comment_cells: set[str] = set()
+        historical_count = 0
+        for decision in decisions:
+            if not decision.eligible:
+                continue
+            source = row_by_id.get(decision.source_row_id)
+            if source is None or source.get("row_type") != "item" or int(source.get("excel_row") or 0) != decision.excel_row:
+                raise TenderWorkspaceError("Строка цены не соответствует подтверждённому источнику.", 409, "TENDER_RESULT_CORRELATION_FAILED")
+            row_index = decision.excel_row
+            source_style = sheet.cell(row_index, edge)
+            price_cell = sheet.cell(row_index, price_column)
+            total_cell = sheet.cell(row_index, total_column)
+            if not is_semantically_empty_cell(price_cell) or not is_semantically_empty_cell(total_cell):
+                raise TenderWorkspaceError("В целевой строке уже есть данные.", 409, "TENDER_EXPORT_TARGET_OCCUPIED")
+            _copy_style(source_style, price_cell)
+            _copy_style(source_style, total_cell)
+            price_cell.value = decision.source_unit_price
+            if quantity_column:
+                quantity_reference = f"{get_column_letter(quantity_column)}{row_index}"
+                price_reference = f"{get_column_letter(price_column)}{row_index}"
+                quantity_cell = sheet.cell(row_index, quantity_column)
+                quantity_expression = _excel_quantity_expression(quantity_cell, quantity_reference)
+                total_cell.value = f"=ROUND({quantity_expression}*{price_reference},0)"
+            else:
+                total_cell.value = decision.total_price
+            price_cell.number_format = "0.######"
+            total_cell.number_format = "0"
+            allowed_cells.update((price_cell.coordinate, total_cell.coordinate))
+            source_unit_override = (decision.audit_summary or {}).get("source_unit_override")
+            if (
+                unit_column
+                and isinstance(source_unit_override, str)
+                and source_unit_override.strip()
+                and not str(source.get("raw_unit") or "").strip()
+            ):
+                unit_cell = sheet.cell(row_index, unit_column)
+                if is_semantically_empty_cell(unit_cell):
+                    unit_cell.value = source_unit_override.strip()
+                    allowed_cells.add(unit_cell.coordinate)
+            if decision.historical:
+                historical_count += 1
+                price_cell.fill = _HISTORICAL_FILL
+                total_cell.fill = _HISTORICAL_FILL
+                purchase_date = str((decision.audit_summary or {}).get("purchase_date") or "")
+                audit = decision.audit_summary or {}
+                counterparty = audit.get("counterparty") if isinstance(audit.get("counterparty"), str) else ""
+                warehouse = audit.get("warehouse") if isinstance(audit.get("warehouse"), str) else ""
+                counterparty_display = counterparty or "не указан"
+                warehouse_display = warehouse or "не указан"
+                if audit.get("counterparty_truncated") is True and counterparty:
+                    counterparty_display += "… (значение сокращено)"
+                if audit.get("warehouse_truncated") is True and warehouse:
+                    warehouse_display += "… (значение сокращено)"
+                if decision.human_confirmed and (decision.audit_summary or {}).get("human_confirmation_basis") == "MANUAL_SEARCH_CONFIRMATION":
+                    human_note = " Цена исторической закупки применена пользователем после сравнения характеристик."
+                elif decision.human_confirmed and (decision.audit_summary or {}).get("human_confirmation_basis") == "FUZZY_MANUAL_CONFIRMATION":
+                    human_note = " Совпадение позиции явно подтверждено пользователем."
+                else:
+                    human_note = " Совпадение позиции подтверждено пользователем." if decision.human_confirmed else ""
+                price_cell.comment = Comment(
+                    f"Историческая цена по предыдущей покупке 1С. Дата закупки: {purchase_date}. "
+                    f"Контрагент: {counterparty_display}. Склад: {warehouse_display}. "
+                    f"Не подтверждает текущую доступность и не является текущим предложением.{human_note}",
+                    "Averon Import",
+                )
+                total_cell.comment = Comment(
+                    f"Историческая стоимость по предыдущей покупке 1С. Дата закупки: {purchase_date}. "
+                    f"Контрагент: {counterparty_display}. Склад: {warehouse_display}. "
+                    f"Не подтверждает текущую доступность и не является текущим предложением.{human_note}",
+                    "Averon Import",
+                )
+                target_comment_cells.update((price_cell.coordinate, total_cell.coordinate))
+        if historical_count:
+            price_header.comment = Comment(
+                "Исторические цены 1С отмечены цветом. Они отражают предыдущие покупки, "
+                "не подтверждают текущую доступность и не являются текущим предложением.",
+                "Averon Import",
+            )
+            target_comment_cells.add(price_header.coordinate)
+
+        target_letters = (get_column_letter(price_column), get_column_letter(total_column))
+        for letter, width in zip(target_letters, (20, 20), strict=True):
+            dimension = sheet.column_dimensions[letter]
+            dimension.hidden = False
+            dimension.width = width
+        return allowed_cells, target_comment_cells, {
+            "unit_price": get_column_letter(price_column), "total": get_column_letter(total_column),
+        }
+
     def write(
         self,
         source_path: Path,
@@ -1982,7 +2127,8 @@ class TenderXlsxPriceExporter:
     ) -> dict[str, Any]:
         _parsed, before = _validate_source_and_manifest(source_path, workspace, str(workspace["tender_id"]))
         target_sheet = str(workspace["sheet_name"])
-        price_column, total_column = _check_target_collision(source_path, workspace, target_sheet)
+        first, last = _check_target_collision(source_path, workspace, target_sheet, self.width)
+        target_columns = set(range(first, last + 1))
         manifest = workspace.get("source_manifest") or {}
         if manifest.get("unsupported_preservation_sensitive_objects"):
             raise TenderWorkspaceError("Книга содержит неподдерживаемые объекты сохранения.", 409, "TENDER_EXPORT_PRESERVATION_UNSUPPORTED")
@@ -1997,120 +2143,8 @@ class TenderXlsxPriceExporter:
             except OneCImportError as exc:
                 raise TenderWorkspaceError("Исходная книга не прошла проверку безопасности.", 409, "TENDER_SOURCE_INVALID") from exc
             sheet = workbook[target_sheet]
-            edge = int(workspace["logical_right_edge"])
-            _split_target_column_dimensions(sheet, {edge + 1, edge + 2})
-            mapping = workspace.get("mapping") if isinstance(workspace.get("mapping"), dict) else {}
-            def mapped_column(name: str) -> int:
-                try:
-                    value = int(mapping.get(name) or 0)
-                except (TypeError, ValueError):
-                    return 0
-                return value if 1 <= value <= 256 else 0
-            unit_column = mapped_column("unit")
-            quantity_column = mapped_column("quantity")
-            if unit_column in {price_column, total_column}:
-                unit_column = 0
-            if quantity_column in {price_column, total_column}:
-                quantity_column = 0
-            row_by_id = {str(row.get("source_row_id") or ""): row for row in workspace["rows"] if isinstance(row, dict)}
-            header_row = int(workspace["header_row"])
-            style_source_header = sheet.cell(header_row, edge)
-            price_header = sheet.cell(header_row, price_column)
-            total_header = sheet.cell(header_row, total_column)
-            _copy_style(style_source_header, price_header)
-            _copy_style(style_source_header, total_header)
-            price_header.value = "Цена за единицу"
-            total_header.value = "Общая стоимость"
-            price_header.number_format = "0.######"
-            total_header.number_format = "0"
-            allowed_cells = {price_header.coordinate, total_header.coordinate}
-            target_comment_cells: set[str] = set()
-            historical_count = 0
-            human_confirmed_history_count = 0
-            for decision in decisions:
-                if not decision.eligible:
-                    continue
-                source = row_by_id.get(decision.source_row_id)
-                if source is None or source.get("row_type") != "item" or int(source.get("excel_row") or 0) != decision.excel_row:
-                    raise TenderWorkspaceError("Строка цены не соответствует подтверждённому источнику.", 409, "TENDER_RESULT_CORRELATION_FAILED")
-                row_index = decision.excel_row
-                source_style = sheet.cell(row_index, edge)
-                price_cell = sheet.cell(row_index, price_column)
-                total_cell = sheet.cell(row_index, total_column)
-                if not is_semantically_empty_cell(price_cell) or not is_semantically_empty_cell(total_cell):
-                    raise TenderWorkspaceError("В целевой строке уже есть данные.", 409, "TENDER_EXPORT_TARGET_OCCUPIED")
-                _copy_style(source_style, price_cell)
-                _copy_style(source_style, total_cell)
-                price_cell.value = decision.source_unit_price
-                if quantity_column:
-                    quantity_reference = f"{get_column_letter(quantity_column)}{row_index}"
-                    price_reference = f"{get_column_letter(price_column)}{row_index}"
-                    quantity_cell = sheet.cell(row_index, quantity_column)
-                    quantity_expression = _excel_quantity_expression(quantity_cell, quantity_reference)
-                    total_cell.value = f"=ROUND({quantity_expression}*{price_reference},0)"
-                else:
-                    total_cell.value = decision.total_price
-                price_cell.number_format = "0.######"
-                total_cell.number_format = "0"
-                allowed_cells.update((price_cell.coordinate, total_cell.coordinate))
-                source_unit_override = (decision.audit_summary or {}).get("source_unit_override")
-                if (
-                    unit_column
-                    and isinstance(source_unit_override, str)
-                    and source_unit_override.strip()
-                    and not str(source.get("raw_unit") or "").strip()
-                ):
-                    unit_cell = sheet.cell(row_index, unit_column)
-                    if is_semantically_empty_cell(unit_cell):
-                        unit_cell.value = source_unit_override.strip()
-                        allowed_cells.add(unit_cell.coordinate)
-                if decision.historical:
-                    historical_count += 1
-                    human_confirmed_history_count += int(decision.human_confirmed)
-                    price_cell.fill = _HISTORICAL_FILL
-                    total_cell.fill = _HISTORICAL_FILL
-                    purchase_date = str((decision.audit_summary or {}).get("purchase_date") or "")
-                    audit = decision.audit_summary or {}
-                    counterparty = audit.get("counterparty") if isinstance(audit.get("counterparty"), str) else ""
-                    warehouse = audit.get("warehouse") if isinstance(audit.get("warehouse"), str) else ""
-                    counterparty_display = counterparty or "не указан"
-                    warehouse_display = warehouse or "не указан"
-                    if audit.get("counterparty_truncated") is True and counterparty:
-                        counterparty_display += "… (значение сокращено)"
-                    if audit.get("warehouse_truncated") is True and warehouse:
-                        warehouse_display += "… (значение сокращено)"
-                    if decision.human_confirmed and (decision.audit_summary or {}).get("human_confirmation_basis") == "MANUAL_SEARCH_CONFIRMATION":
-                        human_note = " Цена исторической закупки применена пользователем после сравнения характеристик."
-                    elif decision.human_confirmed and (decision.audit_summary or {}).get("human_confirmation_basis") == "FUZZY_MANUAL_CONFIRMATION":
-                        human_note = " Совпадение позиции явно подтверждено пользователем."
-                    else:
-                        human_note = " Совпадение позиции подтверждено пользователем." if decision.human_confirmed else ""
-                    price_cell.comment = Comment(
-                        f"Историческая цена по предыдущей покупке 1С. Дата закупки: {purchase_date}. "
-                        f"Контрагент: {counterparty_display}. Склад: {warehouse_display}. "
-                        f"Не подтверждает текущую доступность и не является текущим предложением.{human_note}",
-                        "Averon Import",
-                    )
-                    total_cell.comment = Comment(
-                        f"Историческая стоимость по предыдущей покупке 1С. Дата закупки: {purchase_date}. "
-                        f"Контрагент: {counterparty_display}. Склад: {warehouse_display}. "
-                        f"Не подтверждает текущую доступность и не является текущим предложением.{human_note}",
-                        "Averon Import",
-                    )
-                    target_comment_cells.update((price_cell.coordinate, total_cell.coordinate))
-            if historical_count:
-                price_header.comment = Comment(
-                    "Исторические цены 1С отмечены цветом. Они отражают предыдущие покупки, "
-                    "не подтверждают текущую доступность и не являются текущим предложением.",
-                    "Averon Import",
-                )
-                target_comment_cells.add(price_header.coordinate)
-
-            target_letters = (get_column_letter(price_column), get_column_letter(total_column))
-            for letter, width in zip(target_letters, (20, 20), strict=True):
-                dimension = sheet.column_dimensions[letter]
-                dimension.hidden = False
-                dimension.width = width
+            _split_target_column_dimensions(sheet, target_columns)
+            allowed_cells, target_comment_cells, column_map = self._write_columns(sheet, workspace, decisions, first)
             workbook.save(output_path)
             workbook.close()
             workbook = None
@@ -2139,7 +2173,7 @@ class TenderXlsxPriceExporter:
             after,
             target_sheet=target_sheet,
             allowed_cells=allowed_cells,
-            target_columns={price_column, total_column},
+            target_columns=target_columns,
         )
         _verify_package_roundtrip(
             source_path,
@@ -2150,15 +2184,13 @@ class TenderXlsxPriceExporter:
             semantic_before=before,
             semantic_after=after,
         )
+        summary = summarize_decisions(decisions)
         return {
             "target_sheet": target_sheet,
-            "target_columns": {
-                "unit_price": get_column_letter(price_column),
-                "total": get_column_letter(total_column),
-            },
-            "historical_count": historical_count,
-            "automatic_historical_count": historical_count - human_confirmed_history_count,
-            "human_confirmed_historical_count": human_confirmed_history_count,
+            "target_columns": column_map,
+            "historical_count": summary["historical_count"],
+            "automatic_historical_count": summary["automatic_historical_count"],
+            "human_confirmed_historical_count": summary["human_confirmed_historical_count"],
         }
 
 

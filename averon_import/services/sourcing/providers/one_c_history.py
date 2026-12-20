@@ -26,6 +26,7 @@ from averon_import.services.one_c_history.read_model import (
 from averon_import.services.one_c_history.repository import OneCHistoryRepository
 from averon_import.services.one_c_history.xlsx_import import normalize_currency_code
 from averon_import.services.sourcing.matching import OfferMatcher
+from averon_import.services.sourcing.material_identity import normalize_concrete, technical_markers
 from averon_import.services.sourcing.models import (
     HistorySafeMatchBasis,
     HistoryRetrievalClassification,
@@ -194,7 +195,7 @@ def normalize_exact_source_name(value: object) -> str:
 
 def _manual_search_key(value: object) -> str:
     """Retrieval-only key that tolerates spacing around compact technical tokens."""
-    normalized = normalize_product_search_text(value)
+    normalized = normalize_product_search_text(normalize_concrete(value))
     return re.sub(r"[^\w]+", "", normalized, flags=re.UNICODE)
 
 
@@ -308,8 +309,31 @@ def _later_event_requires_review(
     )
 
 
+def confirmed_supplier_purchases(item: OneCHistoryItem) -> tuple[OneCHistoryEvent, ...]:
+    """Keep the last confirmed price per counterparty after any unresolved change."""
+    if not item.provenance_valid or item.integrity_conflicts or not item.events:
+        return ()
+    if any(not event.document_date or event.item_id != item.item_id for event in item.events):
+        return ()
+    by_supplier: dict[str, OneCHistoryEvent] = {}
+    for event in sorted(item.events, key=_event_sort_key, reverse=True):
+        # A later return or adjustment may affect any earlier purchase.
+        if not _history_price_source_eligible(event) or _valid_purchase_date(event.document_date) is None:
+            break
+        supplier = normalize_exact_source_name(event.counterparty)
+        by_supplier.setdefault(supplier, event)
+    return tuple(
+        event for event in by_supplier.values()
+        if _effective_history_currency(event)[0] == "RUB"
+        and event.price_basis == "gross_including_vat"
+        and event.event_id
+    )
+
+
 def _intent_queries(intent: ProductIntent) -> tuple[str, ...]:
-    values = [intent.normalized_name, intent.model, intent.article, *intent.search_queries]
+    values = [intent.normalized_name, normalize_concrete(intent.normalized_name), intent.model, intent.article, *intent.search_queries]
+    if len(intent.normalized_name) > 300:
+        values.insert(1, intent.normalized_name[-200:])
     normalized = []
     for value in values:
         text = normalize_product_search_text(str(value or "")[:300])
@@ -322,6 +346,8 @@ def _best_variant(
     indexed: _IndexedItem,
     intent: ProductIntent,
     queries: tuple[str, ...],
+    requested: dict[str, set[str]],
+    requested_family: str | None,
 ) -> tuple[OneCHistoryVariant, float]:
     intent_name = normalize_product_search_text(intent.normalized_name)
     intent_article = normalize_product_search_text(intent.article)
@@ -354,6 +380,15 @@ def _best_variant(
                     float(fuzz.WRatio(query, field)),
                     float(fuzz.token_set_ratio(query, field)) * 0.92,
                 )
+        if score >= _MIN_FUZZY_SCORE and score < 990:
+            if requested:
+                markers = technical_markers(f"{name} {characteristic}")
+                if any(key in markers and markers[key] != value for key, value in requested.items()):
+                    score = 0.0
+                elif all(markers.get(key) == value for key, value in requested.items()):
+                    score += 100
+            if requested_family and requested_family == cached.unit_family and score:
+                score += 50
         if score > best_score or (
             score == best_score
             and (variant.first_source_row, variant.variant_id)
@@ -834,10 +869,11 @@ class OneCHistoryProvider:
                 indexed_refs,
                 retrieval_classification,
                 bounded,
+                source_intent,
             )
             offers = [self._to_offer(projection, candidate) for candidate in retrieved]
         else:
-            offers, retrieved, top_score_tie_count = self._retrieve(projection, intent, bounded)
+            offers, retrieved, top_score_tie_count = self._retrieve(projection, intent, bounded, source_intent)
         offers = [
             self._annotate_unit_query(source_intent, intent, offer, candidate)
             for offer, candidate in zip(offers, retrieved)
@@ -1022,6 +1058,7 @@ class OneCHistoryProvider:
         refs: tuple[tuple[int, int], ...],
         classification: HistoryRetrievalClassification,
         limit: int,
+        source: ProductIntent,
     ) -> tuple[list[_RetrievedItem], int]:
         by_item: dict[str, _RetrievedItem] = {}
         for item_index, variant_index in refs:
@@ -1031,14 +1068,28 @@ class OneCHistoryProvider:
                 indexed.item.item_id,
                 _RetrievedItem(indexed, variant, 1000.0, classification),
             )
-        candidates = sorted(
-            by_item.values(),
-            key=lambda candidate: (
-                candidate.indexed.item.item_id,
-                candidate.variant.first_source_row,
-                candidate.variant.variant_id,
-            ),
-        )
+        # Rank before the display cap, but retain the full ambiguity count.
+        # Otherwise a few obsolete records can hide all usable purchase cards.
+        source_unit = normalize_unit_family(source.unit)
+        name = normalize_exact_source_name(source.normalized_name)
+        requested = technical_markers(f"{source.normalized_name} {source.model}")
+
+        def display_order(candidate: _RetrievedItem):
+            indexed, variant = candidate.indexed, candidate.variant
+            event = indexed.selected_price_event
+            markers = technical_markers(f"{variant.item_name} {variant.characteristic}") if requested else {}
+            conflict = any(key in markers and markers[key] != value for key, value in requested.items())
+            wrong_unit = source_unit and source_unit != normalize_unit_family(variant.raw_unit)
+            usable = (
+                event is not None and _history_price_source_eligible(event)
+                and not indexed.item.integrity_conflicts and indexed.item.provenance_valid
+                and variant.provenance_valid and _valid_purchase_date(event.document_date) is not None
+                and not _later_event_requires_review(indexed.item.events, event)
+            )
+            return (conflict, bool(wrong_unit), not usable, name != normalize_exact_source_name(variant.item_name),
+                    indexed.item.item_id, variant.first_source_row, variant.variant_id)
+
+        candidates = sorted(by_item.values(), key=display_order)
         return candidates[:limit], len(candidates)
 
     def _retrieve(
@@ -1046,6 +1097,7 @@ class OneCHistoryProvider:
         projection: _Projection,
         intent: ProductIntent,
         limit: int,
+        source_intent: ProductIntent | None = None,
     ) -> tuple[list[Offer], list[_RetrievedItem], int]:
         queries = _intent_queries(intent)
         if not queries or limit <= 0:
@@ -1053,8 +1105,11 @@ class OneCHistoryProvider:
         retrieved: list[_RetrievedItem] = []
         top_score = -1.0
         top_score_tie_count = 0
+        source = source_intent or intent
+        requested = technical_markers(f"{source.normalized_name} {source.model}")
+        requested_family = normalize_unit_family(source.unit)
         for indexed in projection.items:
-            variant, score = _best_variant(indexed, intent, queries)
+            variant, score = _best_variant(indexed, intent, queries, requested, requested_family)
             if score < _MIN_FUZZY_SCORE:
                 continue
             if score > top_score:
@@ -1452,6 +1507,7 @@ __all__ = [
     "HistoryLookupResult",
     "HistoryMatchOutcome",
     "OneCHistoryProvider",
+    "confirmed_supplier_purchases",
     "normalize_product_search_text",
     "normalize_exact_source_name",
 ]

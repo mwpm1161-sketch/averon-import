@@ -3,7 +3,7 @@ function createSourcingState(overrides = {}) {
     row: null,
     result: null,
     projectFilter: "all",
-    sourceMode: "provider_only",
+    sourceMode: "web_search",
     historyStatus: null,
     historyStatusLoaded: false,
     historyStatusGeneration: 0,
@@ -265,8 +265,10 @@ function clearSourcingProtectedState() {
   setSourcingModalPhase("closed", "none");
   const select = $("#sourcing-source-mode");
   if (select) {
-    select.value = "provider_only";
-    [...select.options].forEach((option) => { option.disabled = option.value !== "provider_only"; });
+    select.value = state.sourcing.sourceMode;
+    for (const option of select.options) {
+      option.disabled = !["provider_only", "web_search"].includes(option.value);
+    }
   }
   const status = $("#sourcing-history-status");
   if (status) status.textContent = "Проверяем доступность истории 1С…";
@@ -1113,6 +1115,7 @@ function formatOneCHistoryDate(value) {
 }
 
 const SOURCING_MODE_LABELS = Object.freeze({
+  web_search: "Поиск в интернете",
   one_c_then_provider: "История 1С → поставщик",
   one_c_only: "Только история 1С",
   provider_only: "Только поставщик",
@@ -1147,22 +1150,23 @@ function renderSourcingHistoryControls() {
   if (!select || !statusNode) return;
   const available = sourcing.historyStatusLoaded && sourcing.historyStatus?.available === true;
   [...select.options].forEach((option) => {
-    option.disabled = option.value !== "provider_only" && !available;
+    option.disabled = !available && !["provider_only", "web_search"].includes(option.value);
   });
-  if (!available && sourcing.sourceMode !== "provider_only") {
-    sourcing.sourceMode = "provider_only";
-    if (sourcing.result) sourcing.modeChangedAfterResult = sourcingResultMode(sourcing.result) !== "provider_only";
+  if (!available && sourcing.sourceMode !== "provider_only" && sourcing.sourceMode !== "web_search") {
+    sourcing.sourceMode = "web_search";
+    if (sourcing.result) sourcing.modeChangedAfterResult = sourcingResultMode(sourcing.result) !== sourcing.sourceMode;
   }
-  select.value = SOURCING_MODE_LABELS[sourcing.sourceMode] ? sourcing.sourceMode : "provider_only";
+  select.value = SOURCING_MODE_LABELS[sourcing.sourceMode] ? sourcing.sourceMode : "web_search";
   if (!sourcing.historyStatusLoaded) {
     statusNode.textContent = "Проверяем доступность истории 1С…";
   } else if (!available) {
-    statusNode.textContent = "История 1С не загружена. Используется поставщик.";
+    statusNode.textContent = "История 1С не загружена.";
   } else {
     const history = sourcing.historyStatus;
-    statusNode.textContent = `История 1С активна · Период данных: ${sourcingHistoryPeriod(history)} · Событий закупки: ${sourcingCount(history.event_count)}`;
+    statusNode.textContent = `История 1С активна · ${sourcingHistoryPeriod(history)} · Закупок и других операций — ${sourcingCount(history.event_count)}`;
   }
   if (note) note.hidden = !sourcing.modeChangedAfterResult;
+  if (typeof tenderMaterials !== "undefined") tenderMaterials.sync();
   renderStaleSourcingHistoryWarning();
 }
 
@@ -1192,7 +1196,7 @@ async function loadSourcingHistoryStatus() {
       sourcing.historyStatus = status && typeof status === "object" ? status : {available:false};
       sourcing.historyStatusLoaded = true;
       if (!sourcing.sourceModeTouched && !sourcing.result) {
-        sourcing.sourceMode = sourcing.historyStatus.available === true ? "one_c_only" : "provider_only";
+        sourcing.sourceMode = sourcing.historyStatus.available === true ? "one_c_only" : "web_search";
       }
     } catch (_) {
       if (state.sourcing !== sourcing || state.authState !== "authenticated" || sourcing.historyStatusGeneration !== generation) return;
@@ -1297,9 +1301,10 @@ function renderSharedProviderSelectionPanel() {
   const visible = sharedBeforeRun && sourcing.sourceMode === "provider_only";
   panel.hidden = !visible;
   start.hidden = !sharedBeforeRun;
-  start.disabled = !start.hidden && sourcing.providerSelectionEnabled
+  start.disabled = visible && sourcing.providerSelectionEnabled
     && sourcing.providerSelectionProviders.size === 0;
-  start.textContent = sourcing?.modalPhase === "failed" ? "Повторить подбор" : "Запустить подбор";
+  start.textContent = sourcing.sourceMode === "web_search" ? "Найти в интернете"
+    : sourcing?.modalPhase === "failed" ? "Повторить подбор" : "Запустить подбор";
   const toggle = $("#shared-provider-selection-toggle");
   const options = $("#shared-provider-selection-options");
   const status = $("#shared-provider-selection-status");
@@ -1349,7 +1354,8 @@ async function startSharedSourcing() {
   const sourcing = state.sourcing;
   const pending = sourcing?.pendingSourcing;
   if (!pending || sourcing.modalContext !== "shared" || !["before_run", "failed"].includes(sourcing.modalPhase)) return;
-  const providers = sourcing.providerSelectionEnabled
+  if (sourcing.sourceMode === "web_search") return tenderMaterials.shared(pending);
+  const providers = sourcing.sourceMode === "provider_only" && sourcing.providerSelectionEnabled
     ? [...sourcing.providerSelectionProviders]
     : null;
   if (sourcing.sourceMode === "provider_only" && sourcing.providerSelectionEnabled && !providers?.length) {
@@ -1499,10 +1505,12 @@ function setSourcingModalPhase(phase, context = state.sourcing?.modalContext || 
     submit.textContent = phase === "queued" ? "В очереди…" : "Подбираем…";
   }
   renderSharedProviderSelectionPanel();
+  if (typeof tenderMaterials !== "undefined") tenderMaterials.sync();
 }
 
 function sourcingModeLoadingCopy(mode) {
   return {
+    web_search: {title:"Ищем в интернете", detail:"Проверяем характеристики и источники."},
     one_c_then_provider: {
       title: "Проверяем историю 1С",
       detail: "Безопасно подтверждённые позиции останутся в истории; остальные будут проверены у поставщика.",
@@ -1524,7 +1532,7 @@ function sourcingModeLoadingCopy(mode) {
 function handleSourcingModeChange(event) {
   const nextMode = String(event?.target?.value || "");
   if (!Object.prototype.hasOwnProperty.call(SOURCING_MODE_LABELS, nextMode)) return;
-  if (nextMode !== "provider_only" && state.sourcing.historyStatus?.available !== true) {
+  if (!["provider_only", "web_search"].includes(nextMode) && state.sourcing.historyStatus?.available !== true) {
     renderSourcingHistoryControls();
     return;
   }
@@ -2670,7 +2678,7 @@ function renderExcelTenderLatestRun() {
     historySelect.innerHTML = entries.map((item) => {
       const v2 = item.run_kind === "multi_provider" || item.schema_version === 2;
       const when = item.completed_at ? new Date(item.completed_at).toLocaleString("ru-RU") : "";
-      const label = v2 ? "Сравнение поставщиков" : ({one_c_only:"История 1С", one_c_then_provider:"История 1С → поставщик", provider_only:"Поставщик"}[item.source_mode] || "Подбор");
+      const label = v2 ? "Сравнение поставщиков" : item.summary?.automatic ? "Автоподстановка 1С" : sourcingModeLabel(item.source_mode);
       const status = item.status === "failed" ? " · ошибка" : item.status === "interrupted" ? " · прерван" : "";
       return `<option value="${escapeHtml(item.run_id)}">${escapeHtml(label)}${escapeHtml(status)} · ${escapeHtml(when)} · ${escapeHtml(String(item.run_id || "").slice(0,8))}</option>`;
     }).join("");
@@ -2687,7 +2695,7 @@ function renderExcelTenderLatestRun() {
     node.textContent = `Последний запуск · Сравнение поставщиков · ${when} · ${suffix} · запуск ${String(run.run_id || "").slice(0,8)}`;
     return;
   }
-  const modeLabels = {one_c_only:"Только история 1С", one_c_then_provider:"История 1С → поставщик", provider_only:"Только поставщик"};
+  const modeLabels = {web_search:"Интернет",one_c_only:run.summary?.automatic ? "Автоподстановка 1С" : "Только история 1С", one_c_then_provider:"История 1С → поставщик", provider_only:"Только поставщик"};
   const summary = run.summary || {};
   const when = run.completed_at ? new Date(run.completed_at).toLocaleString("ru-RU") : "выполнение не завершено";
   const prefix = `Последний подбор · ${modeLabels[run.source_mode] || "Подбор"} · ${when} · ${summary.positions_processed || 0}/${summary.positions_total || 0} · совпадений ${summary.positions_matched || 0} · на проверку ${summary.positions_review || 0} · без предложений ${summary.positions_without_offers || 0} · запуск ${String(run.run_id || "").slice(0,8)}`;
@@ -2805,6 +2813,14 @@ async function openExcelTenderRunDetail(runId = null) {
   dialog.showModal();
   try {
     const base = `/api/manual-tenders/${encodeURIComponent(workspace.tender_id)}/runs/${encodeURIComponent(selected)}`;
+    if (listed?.summary?.automatic || listed?.source_mode === "web_search") {
+      const run = await api(base);
+      if (state.excelTender.workspace?.tender_id !== workspace.tender_id || !dialog.open) return;
+      if (run.status !== "completed") throw new Error("Запуск ещё не завершён или был прерван.");
+      if (run.summary.automatic) tenderMaterials.automaticResult(run);
+      else tenderMaterials.webResult(run);
+      return;
+    }
     if (isMultiProvider) {
       const run = await api(base);
       if (state.excelTender.workspace?.tender_id !== workspace.tender_id) return;
@@ -2880,14 +2896,14 @@ function renderExcelTenderExportControls() {
   const download = $("#tender-export-download");
   if (!runSelect || !artifactSelect || !button || !download) return;
   const completed = (state.excelTender.latestRuns || []).filter((run) => run.status === "completed" && /^[a-f0-9]{32}$/.test(run.run_id || ""));
-  const modes = {one_c_only:"История 1С", one_c_then_provider:"История 1С → поставщик", provider_only:"Поставщик"};
+  const modes = {web_search:"Интернет",one_c_only:"История 1С", one_c_then_provider:"История 1С → поставщик", provider_only:"Поставщик"};
   const selectedRun = completed.some((run) => run.run_id === state.excelTender.selectedExportRunId)
     ? state.excelTender.selectedExportRunId : completed[0]?.run_id || "";
   state.excelTender.selectedExportRunId = selectedRun || null;
   runSelect.innerHTML = completed.map((run) => {
     const when = run.completed_at ? new Date(run.completed_at).toLocaleString("ru-RU") : "";
     const multiProvider = run.run_kind === "multi_provider" || run.schema_version === 2;
-    const label = multiProvider ? `Поставщики: ${(run.providers || []).map((key) => sourcingProviderLabel({provider:key})).join(", ")}` : modes[run.source_mode] || "Подбор";
+    const label = multiProvider ? `Поставщики: ${(run.providers || []).map((key) => sourcingProviderLabel({provider:key})).join(", ")}` : run.summary?.automatic ? "Автоподстановка 1С" : modes[run.source_mode] || "Подбор";
     return `<option value="${escapeHtml(run.run_id)}">${escapeHtml(label)} · ${escapeHtml(when)} · запуск ${escapeHtml(String(run.run_id).slice(0,8))}</option>`;
   }).join("");
   runSelect.value = selectedRun;
@@ -2905,6 +2921,9 @@ function renderExcelTenderExportControls() {
   artifactSelect.value = selectedArtifact;
   artifactSelect.disabled = !artifacts.length;
   download.disabled = !selectedArtifact || state.excelTender.exportActive;
+  const active = completed.find(item => item.run_id === selectedRun);
+  if (active?.summary?.automatic) button.textContent = "Открыть результат";
+  if (active?.source_mode === "web_search") button.textContent = "Выбрать варианты";
   const v2Note = $("#tender-export-v2-note");
   if (v2Note) v2Note.hidden = !["multi_provider"].includes(state.excelTender.latestRuns?.[0]?.run_kind)
     && state.excelTender.latestRuns?.[0]?.schema_version !== 2;
@@ -2974,9 +2993,17 @@ function chooseTenderHistoricalPricePolicy(summary, runId = state.excelTender.se
 }
 
 async function startExcelTenderPriceExport() {
+  return exportTenderSelection(null);
+}
+
+async function exportTenderSelection(webChoices, errorNode = null) {
   const workspace = state.excelTender.workspace;
   const runId = state.excelTender.selectedExportRunId;
   if (!workspace || !runId || state.excelTender.exportActive || state.excelTender.sourcingActive) return;
+  const selected = state.excelTender.latestRuns?.find(item => item.run_id === runId);
+  if (!webChoices && (selected?.summary?.automatic || selected?.source_mode === "web_search")) {
+    return openExcelTenderRunDetail(runId);
+  }
   const tenderId = workspace.tender_id;
   const generation = ++state.excelTender.pollGeneration;
   const current = () => state.excelTender.workspace?.tender_id === tenderId
@@ -2989,6 +3016,7 @@ async function startExcelTenderPriceExport() {
   if (status) status.textContent = "Проверяем цены и ограничения экспорта…";
   renderExcelTenderExportControls();
   const options = {include_historical_prices:false, allow_partial:false};
+  if (webChoices) Object.assign(options, {web_choices:webChoices, allow_partial:true});
   try {
     let job;
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -3017,8 +3045,10 @@ async function startExcelTenderPriceExport() {
     }
     if (!job?.id || !current()) return;
     state.excelTender.exportJobId = job.id;
-    await pollExcelTenderPriceExport(job.id, tenderId, generation);
+    const record = await pollExcelTenderPriceExport(job.id, tenderId, generation);
+    if (webChoices && current() && record) await downloadExcelTenderPriceExport(record.export_id, errorNode);
   } catch (error) {
+    if (webChoices) throw error;
     if (current()) {
       if (error.message === "Экспорт отменён.") {
         if (status) status.textContent = error.message;
@@ -3055,7 +3085,7 @@ async function pollExcelTenderPriceExport(jobId, tenderId, generation) {
       if (status) status.textContent = `Готово: заполнено ${record.priced_count} из ${record.selected_count}; без цены ${record.blank_count}. Файл создан как копия исходной книги.`;
       renderExcelTenderExportControls();
       void refreshExcelTenderExports(tenderId);
-      return;
+      return record;
     }
     if (job.status === "failed" || job.status === "expired" || job.status === "interrupted") {
       throw new Error(job.error || "Экспорт не выполнен. Запустите его повторно.");
@@ -3070,9 +3100,9 @@ async function pollExcelTenderPriceExport(jobId, tenderId, generation) {
   }
 }
 
-async function downloadExcelTenderPriceExport() {
+async function downloadExcelTenderPriceExport(requestedId, errorNode = null) {
   const workspace = state.excelTender.workspace;
-  const exportId = state.excelTender.selectedExportId;
+  const exportId = typeof requestedId === "string" ? requestedId : state.excelTender.selectedExportId;
   if (!workspace || !exportId) return;
   try {
     const response = await api(`/api/manual-tenders/${encodeURIComponent(workspace.tender_id)}/exports/${encodeURIComponent(exportId)}/download`);
@@ -3087,7 +3117,8 @@ async function downloadExcelTenderPriceExport() {
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch (error) {
-    const status = $("#tender-export-status");
+    const status = errorNode || $("#tender-export-status");
+    if (errorNode) errorNode.hidden = false;
     if (status) status.textContent = error.message || "Не удалось скачать готовый экспорт.";
   }
 }
@@ -3115,9 +3146,13 @@ function openExcelTenderSourcing() {
   if (!state.excelTender.selectedIds.size) { toast("Выберите хотя бы одну позицию для подбора", "error"); return; }
   invalidateSourcingOperation(state.sourcing);
   state.sourcing.pendingSourcing = null;
+  state.sourcing.result = null;
+  state.sourcing.modeChangedAfterResult = false;
+  const cards = document.querySelector('input[name="history-pick"][value="cards"]');
+  if (cards) cards.checked = true;
   setSourcingModalPhase("before_run", "excel_tender");
-  $("#sourcing-subtitle").textContent = "Будут отправлены только выбранные строки Excel";
-  $("#sourcing-content").innerHTML = '<p class="hint">Проверьте выбранный источник подбора и запустите задание.</p>';
+  $("#sourcing-subtitle").textContent = `Выбрано строк Excel · ${state.excelTender.selectedIds.size}`;
+  $("#sourcing-content").replaceChildren();
   openSourcingModal();
 }
 
@@ -3165,7 +3200,7 @@ async function pollExcelTenderJob(jobId, tenderId, generation, expectedTotal) {
       if (isSourcingUiCurrent()) {
         if ($("#sourcing-modal").open) setSourcingModalPhase(job.status, "excel_tender");
         $("#sourcing-subtitle").textContent = job.status === "queued" ? "Задание в очереди" : "Подбираем предложения";
-        $("#sourcing-content").innerHTML = `<div class="sourcing-loading"><span class="spinner"></span><b>${job.status === "queued" ? "В очереди" : "Выполняется"}</b><strong>${completed} из ${total}</strong><small>${job.status === "queued" ? "Задание начнётся, когда освободится очередь." : "Product Understanding → поиск → deterministic matching"}</small></div>`;
+        $("#sourcing-content").innerHTML = `<div class="sourcing-loading"><span class="spinner"></span><b>${job.status === "queued" ? "В очереди" : "Выполняется"}</b><strong>${completed} из ${total}</strong><small>${job.status === "queued" ? "Задание начнётся, когда освободится очередь." : escapeHtml(job.message || "Сопоставляем характеристики")}</small></div>`;
       }
     } else if (job.status === "completed") {
       if (!isSourcingUiCurrent()) {
@@ -3173,6 +3208,15 @@ async function pollExcelTenderJob(jobId, tenderId, generation, expectedTotal) {
         return;
       }
       const result = job.result;
+      if (result?.summary?.automatic || result?.source_mode === "web_search") {
+        const run = await api(`/api/manual-tenders/${encodeURIComponent(tenderId)}/runs/${encodeURIComponent(result.run_id)}`);
+        if (!current() || !isSourcingUiCurrent()) return;
+        state.excelTender.selectedExportRunId = run.run_id;
+        if (result.summary?.automatic) tenderMaterials.automaticResult({...run,artifact:result.artifact});
+        else tenderMaterials.webResult(run);
+        void refreshExcelTenderRuns(tenderId);
+        return;
+      }
       const multiProvider = result?.run_kind === "multi_provider" || result?.schema_version === 2;
       if (multiProvider && result?.run_id) {
         const endpoint = `/api/manual-tenders/${encodeURIComponent(tenderId)}/runs/${encodeURIComponent(result.run_id)}`;
@@ -3227,7 +3271,7 @@ async function startExcelTenderSourcing() {
   if (!workspace || state.excelTender.sourcingActive || state.excelTender.exportActive) return;
   const selectedIds = [...state.excelTender.selectedIds];
   if (!selectedIds.length) { toast("Выберите хотя бы одну позицию для подбора", "error"); return; }
-  const multiProvider = state.excelTender.multiProviderEnabled === true;
+  const multiProvider = state.sourcing.sourceMode === "provider_only" && state.excelTender.multiProviderEnabled === true;
   if (multiProvider && selectedIds.length > 100) {
     const admission = $("#multi-provider-admission");
     if (admission) {
@@ -3254,6 +3298,7 @@ async function startExcelTenderSourcing() {
     && state.sourcing.modalContext === "excel_tender"
     && $("#sourcing-modal").open;
   const mode = state.sourcing.sourceMode;
+  const materialOptions = typeof tenderMaterials !== "undefined" ? tenderMaterials.options(mode) : {};
   state.excelTender.sourcingActive = true;
   if (typeof renderExcelMultiProviderPanel === "function") renderExcelMultiProviderPanel();
   state.excelTender.jobId = "submitting";
@@ -3270,7 +3315,7 @@ async function startExcelTenderSourcing() {
   try {
     const job = await api(`/api/manual-tenders/${encodeURIComponent(tenderId)}/sourcing`, {
       method:"POST", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({source_row_ids:selectedIds,source_mode:mode,limit:20,...(multiProvider ? {providers} : {})}),
+      body:JSON.stringify({source_row_ids:selectedIds,source_mode:mode,limit:20,...materialOptions,...(multiProvider ? {providers} : {})}),
     });
     if (!isCurrent()) return;
     state.excelTender.jobId = job.id;
@@ -6340,8 +6385,8 @@ async function openSourcingForRow(row) {
   sourcing.modeChangedAfterResult = false;
   renderSourcingHistoryControls();
   setSourcingModalPhase("before_run", "shared");
-  $("#sourcing-subtitle").textContent = "Выберите поставщиков и запустите подбор";
-  $("#sourcing-content").innerHTML = `<div class="intent-summary"><div><small>Позиция</small><b>${escapeHtml(row.name || row.source_text || row.article || "Без названия")}</b></div><div><small>Количество</small><b>${escapeHtml(String(row.quantity || "—"))} ${escapeHtml(row.unit || "")}</b></div></div><p class="hint">Поставщики не вызываются, пока вы не нажмёте «Запустить подбор».</p>`;
+  $("#sourcing-subtitle").textContent = "Выберите источник подбора";
+  $("#sourcing-content").innerHTML = `<div class="intent-summary"><div><small>Позиция</small><b>${escapeHtml(row.name || row.source_text || row.article || "Без названия")}</b></div><div><small>Количество</small><b>${escapeHtml(String(row.quantity || "—"))} ${escapeHtml(row.unit || "")}</b></div></div><p class="hint">Поиск начнётся после нажатия кнопки запуска.</p>`;
   openSourcingModal();
   renderSharedProviderSelectionPanel();
 }
@@ -6381,8 +6426,8 @@ async function runProjectSourcing(rows, documentId = null, submitButton = null) 
   sourcing.projectFilter = "all";
   renderSourcingHistoryControls();
   setSourcingModalPhase("before_run", "shared");
-  $("#sourcing-subtitle").textContent = "Выберите поставщиков и запустите подбор";
-  $("#sourcing-content").innerHTML = `<p class="hint">Поставщики не вызываются, пока вы не нажмёте «Запустить подбор».</p><p class="hint">Выбрано позиций: ${rows.length}.</p>`;
+  $("#sourcing-subtitle").textContent = "Выберите источник подбора";
+  $("#sourcing-content").innerHTML = `<p class="hint">Поиск начнётся после нажатия кнопки запуска.</p><p class="hint">Выбрано позиций: ${rows.length}.</p>`;
   openSourcingModal();
   renderSharedProviderSelectionPanel();
 }
@@ -7545,6 +7590,7 @@ function setupEvents() {
   });
   $("#tender-open-selected-run").addEventListener("click", () => { void openExcelTenderRunDetail($("#tender-run-history").value); });
   $("#tender-sourcing-submit").addEventListener("click", () => { void startExcelTenderSourcing(); });
+  $("#history-policy").addEventListener("change", tenderMaterials.sync);
   $("#multi-provider-toggle").addEventListener("change", (event) => { void handleExcelMultiProviderToggle(event); });
   $("#multi-provider-options").addEventListener("change", handleExcelMultiProviderSelection);
   $("#shared-provider-selection-toggle").addEventListener("click", () => { void handleSharedProviderSelectionToggle(); });

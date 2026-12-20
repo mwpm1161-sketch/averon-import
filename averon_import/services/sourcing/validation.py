@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from averon_import.services.sourcing.material_identity import normalize_concrete, technical_markers
 from averon_import.services.sourcing.models import Offer, ProductIntent
 
 
@@ -359,6 +360,19 @@ def validate_offer(intent: ProductIntent, offer: Offer) -> ValidationResult:
     preferred: list[str] = []
     model_evidence_source = ""
     offer_attrs = {str(key): value for key, value in offer.attributes.items()}
+    history = offer.provider == "one_c_history"
+    if history:
+        fields = intent.evidence.get("source_fields") or {}
+        source_name = fields.get("name") if isinstance(fields, dict) else None
+        source_model = fields.get("type_mark") if isinstance(fields, dict) else None
+        requested = technical_markers(f"{source_name or intent.normalized_name} {source_model or ''}")
+        actual_markers = technical_markers(f"{offer.title} {offer_attrs.get('characteristic') or ''}")
+        for key, expected_values in requested.items():
+            found = actual_markers.get(key)
+            if found and found != expected_values:
+                conflicts.append(key)
+            elif key.startswith("concrete_") and not found:
+                missing.append(key)
     if intent.article:
         if not offer.article:
             missing.append("article")
@@ -385,7 +399,10 @@ def validate_offer(intent: ProductIntent, offer: Offer) -> ValidationResult:
             supporting.append("model")
         else:
             missing.append("model")
-    elif intent.normalized_name and _same_text_identity(intent.normalized_name, offer.title):
+    elif intent.normalized_name and _same_text_identity(
+        normalize_concrete(intent.normalized_name) if history else intent.normalized_name,
+        normalize_concrete(offer.title) if history else offer.title,
+    ):
         # A name-only intent still has deterministic product evidence.  Keep
         # this separate from model evidence so a missing requested model can
         # never be hidden by a generic title match.

@@ -97,6 +97,7 @@ async function verifySourcingPollingLifecycle() {
   let rendered = 0;
   const pollContext = {
     state,
+    escapeHtml: context.escapeHtml,
     JOB_RESTART_MESSAGE:"Задание было прервано перезапуском сервера. Запустите его повторно.",
     getJobForPolling:async () => ({status:statuses.shift(),current:1,total:2,result:{results:[]}}),
     $:() => ({textContent:"",innerHTML:""}),
@@ -107,6 +108,28 @@ async function verifySourcingPollingLifecycle() {
   await vm.runInNewContext(`${pollSource}; pollExcelTenderJob("job","tender",4,2);`, pollContext);
   if (delays.join(",") !== "2000,4000,8000,1000") throw new Error(`Unexpected sourcing poll delays: ${delays}`);
   if (rendered !== 1) throw new Error(`Expected shared sourcing result renderer once, got ${rendered}`);
+
+  for (const mode of ["web_search", "one_c_only"]) {
+    const automatic = mode === "one_c_only";
+    const result = {source_mode:mode, run_id:"saved", summary:automatic ? {automatic:{count:3}} : {}};
+    const displays = [];
+    const materialContext = {
+      ...pollContext,
+      getJobForPolling:async () => ({status:"completed", result}),
+      api:async path => {
+        if (path !== "/api/manual-tenders/tender/runs/saved") throw new Error(path);
+        return {...result, rows:[{physical_excel_row:54}]};
+      },
+      tenderMaterials:{
+        automaticResult:run => displays.push(["auto",run.rows[0].physical_excel_row]),
+        webResult:run => displays.push(["web",run.rows[0].physical_excel_row]),
+      },
+    };
+    await vm.runInNewContext(`${pollSource}; pollExcelTenderJob("job","tender",4,2);`, materialContext);
+    if (rendered !== 1 || displays.length !== 1 || displays[0][0] !== (automatic ? "auto" : "web") || displays[0][1] !== 54) {
+      throw new Error("Wrong material result for " + mode);
+    }
+  }
 
   let requests = 0;
   let waits = 0;

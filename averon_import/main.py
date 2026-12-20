@@ -118,6 +118,10 @@ from averon_import.services.manual_tenders.multi_provider_orchestration import (
     execute_multi_provider_tender_run,
 )
 from averon_import.services.manual_tenders.multi_provider_public import project_multi_provider_summary
+from averon_import.services.manual_tenders.automatic import AutomaticHistoryPolicy, select_history_prices
+from averon_import.services.manual_tenders.options_export import TenderOptionsExporter
+from averon_import.services.manual_tenders.web import WebChoice, WebRequest, search_web_rows, selection_workbook, web_decisions
+from averon_import.services.sourcing.web_search import YandexWebSearch
 from averon_import.services.sourcing.providers.contracts import ProviderSelection
 from averon_import.services.sourcing.providers.execution import ProviderExecutionScope, ProviderRunner
 from averon_import.services.manual_tenders.price_export import (
@@ -280,6 +284,7 @@ def _static_asset_revision(filename: str) -> str:
 STATIC_ASSET_REVISIONS = {
     "app": _static_asset_revision("app.js"),
     "ai_first": _static_asset_revision("ai_first_ui.js"),
+    "materials": _static_asset_revision("tender_materials.js"),
     "styles": _static_asset_revision("styles.css"),
 }
 
@@ -3814,7 +3819,9 @@ class ManualTenderSourcingRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source_row_ids: list[StrictStr] = Field(min_length=1, max_length=500)
-    source_mode: SourcingSourceMode
+    source_mode: SourcingSourceMode | Literal["web_search"]
+    automatic: AutomaticHistoryPolicy | None = None
+    location: StrictStr = Field(default="", max_length=80, pattern=r"^[\w .,-]*$")
     provider: StrictStr | None = Field(default=None, min_length=1, max_length=100)
     providers: list[StrictStr] | None = Field(default=None, max_length=8)
     limit: StrictInt = Field(default=20, ge=1, le=100)
@@ -3845,6 +3852,7 @@ class ManualTenderPriceExportRequest(BaseModel):
     include_historical_prices: StrictBool = False
     historical_decision_confirmed: StrictBool = False
     allow_partial: StrictBool = False
+    web_choices: dict[StrictStr, WebChoice] | None = Field(default=None, min_length=1, max_length=500)
 
 
 class ManualTenderHistoryRef(BaseModel):
@@ -3918,6 +3926,48 @@ def _tender_sourcing_integrity_fingerprint(metadata: dict[str, Any]) -> str:
     })
 
 
+def _web_search_client():
+    folder = app_settings_service.settings.yandex.folder_id.strip()
+    key = resolve_secret(
+        os.environ.get("AVERON_YANDEX_SEARCH_API_KEY") or os.environ.get("AVERON_YANDEX_AI_API_KEY"),
+        secret_store, YANDEX_AI_API_KEY,
+    )
+    if not folder or not key:
+        raise HTTPException(400, "Для интернет-поиска укажите Folder ID и ключ AI Studio с доступом к Yandex Search в настройках.")
+    return YandexWebSearch(folder, key)
+
+
+@app.post("/api/sourcing/web", status_code=202, dependencies=[Depends(require_authenticated)])
+def start_web_search(request: WebRequest, user: CurrentUser = Depends(require_authenticated)):
+    client = _web_search_client()
+    sources = [{**item.model_dump(), "source_row_id": str(i), "excel_row": i} for i, item in enumerate(request.rows, 1)]
+
+    def run(progress):
+        rows, summary = search_web_rows(sources, client, request.location.strip(), progress)
+        return {"source_mode": "web_search", "rows": rows, "sources": sources, "summary": summary}
+
+    try:
+        return job_service.submit(
+            run, lane=SOURCING, kind="web_search", owner_id=_job_owner_id(user),
+            dedupe_key=stable_fingerprint({"web_search": request.model_dump()}),
+        ).public()
+    except JobAdmissionError as exc:
+        raise _job_admission_http_error(exc) from exc
+
+
+@app.post("/api/sourcing/web/{job_id}/export", dependencies=[Depends(require_authenticated)])
+def export_web_search(job_id: str, choices: dict[str, WebChoice], user: CurrentUser = Depends(require_authenticated)):
+    try:
+        job = job_service.get(job_id, owner_id=_job_owner_id(user))
+        if job.kind != "web_search" or job.status != "completed":
+            raise KeyError
+        return Response(selection_workbook(job.result, choices), media_type=XLSX_MIME)
+    except KeyError:
+        raise HTTPException(404, "Результаты поиска недоступны. Повторите поиск.") from None
+    except TenderWorkspaceError as exc:
+        raise _tender_http_error(exc) from exc
+
+
 def _submit_manual_tender_sourcing(
     tender_id: str,
     request: ManualTenderSourcingRequest,
@@ -3950,19 +4000,26 @@ def _submit_manual_tender_sourcing(
         with _sourcing_runtime_lock:
             runtime = sourcing_runtime
             service = sourcing_service if sourcing_service is not runtime.service else runtime.service
-        try:
-            service.provider(request.provider)
-        except ValueError as exc:
-            raise HTTPException(400, "Выбранный источник предложений недоступен.") from exc
+        web_client = _web_search_client() if request.source_mode == "web_search" else None
+        if not web_client and not request.automatic:
+            try:
+                service.provider(request.provider)
+            except ValueError as exc:
+                raise HTTPException(400, "Выбранный источник предложений недоступен.") from exc
 
-        source_mode = SourcingSourceMode(request.source_mode)
+        source_mode = request.source_mode
+        mode_name = "web_search" if web_client else source_mode.value
+        history_repository = one_c_history_repository
+        exports = tender_price_exports
         captured_history_version: str | None = None
-        if source_mode != SourcingSourceMode.PROVIDER_ONLY:
+        if not web_client and source_mode != SourcingSourceMode.PROVIDER_ONLY:
             try:
                 history_lease = one_c_history_activity.acquire_sourcing()
             except OneCHistoryActivityConflict as exc:
                 raise _one_c_history_http_error(exc) from exc
-            captured_history_version = one_c_history_repository.catalog_version()
+            captured_history_version = history_repository.catalog_version()
+            if request.automatic and not captured_history_version:
+                raise HTTPException(409, "Сначала загрузите историю закупок 1С.")
 
         created_at = datetime.now(timezone.utc).isoformat()
         progress_state = {"current": 0, "total": len(adapted_rows)}
@@ -3970,7 +4027,7 @@ def _submit_manual_tender_sourcing(
         def run(progress):
             durable = run_store.create_running(
                 workspace_path, metadata,
-                source_mode=source_mode.value,
+                source_mode=mode_name,
                 provider=request.provider,
                 selected_ids=selected_ids,
                 history_catalog_version=captured_history_version,
@@ -3992,6 +4049,46 @@ def _submit_manual_tender_sourcing(
                     raise TenderWorkspaceError(
                         "Данные тендера изменились до начала подбора.", 409, "TENDER_WORKSPACE_CHANGED",
                     )
+                selected_sources = [rows_by_id[row_id] for row_id in selected_ids]
+                if web_client:
+                    web_rows, summary = search_web_rows(selected_sources, web_client, request.location.strip(), tracked_progress)
+                    run_store.complete(
+                        workspace_path, run_id, summary=summary, catalog_version=None,
+                        history_catalog_version=None, rows=web_rows,
+                    )
+                    return {"source_mode": mode_name, "run_id": run_id, "tender_id": tender_id}
+                if request.automatic:
+                    snapshot = history_repository.read_catalog_snapshot()
+                    if snapshot is None or snapshot.version != captured_history_version:
+                        raise TenderWorkspaceError("История 1С изменилась. Повторите подбор.", 409, "TENDER_HISTORY_CHANGED")
+                    decisions = select_history_prices(selected_sources, snapshot, request.automatic, tracked_progress)
+                    if [d.source_row_id for d in decisions] != selected_ids:
+                        raise TenderWorkspaceError("Нарушена привязка строк.", 409, "TENDER_RESULT_CORRELATION_FAILED")
+                    tracked_progress(len(decisions), len(decisions), "Проверяем копию Excel")
+                    artifact = exports.create_completed(
+                        workspace_path, current_metadata, durable, decisions,
+                        owner_id=_tender_owner_key(user), allow_partial=True, include_historical_prices=True,
+                        builder=TenderOptionsExporter(count=request.automatic.count),
+                    )
+                    summary = {
+                        "automatic": request.automatic.model_dump(), "export_id": artifact["export_id"],
+                        "positions_total": len(decisions), "positions_processed": len(decisions),
+                        "positions_matched": artifact["priced_count"], "positions_review": 0,
+                        "positions_without_offers": artifact["blank_count"],
+                        "options_count": sum(len(d.options) for d in decisions),
+                    }
+                    run_store.complete(
+                        workspace_path, run_id, summary=summary, catalog_version=snapshot.version,
+                        history_catalog_version=snapshot.version,
+                        rows=[{
+                            "source_row_id": d.source_row_id, "physical_excel_row": d.excel_row,
+                            "status": "completed", "count": len(d.options),
+                            "message": d.audit_summary.get("message", ""),
+                            "events": [option.event_id for option in d.options],
+                        } for d in decisions],
+                    )
+                    return {"source_mode": mode_name, "run_id": run_id, "tender_id": tender_id,
+                            "summary": summary, "artifact": artifact}
                 if source_mode == SourcingSourceMode.PROVIDER_ONLY:
                     result = service.search_project(
                         adapted_rows, provider_key=request.provider, limit=request.limit,
@@ -4007,7 +4104,6 @@ def _submit_manual_tender_sourcing(
                 payload = _sourcing_payload(result)
                 if not isinstance(payload, dict):
                     raise TenderWorkspaceError("Результаты подбора имеют неверный формат.", 409, "TENDER_RESULT_INVALID")
-                selected_sources = [rows_by_id[row_id] for row_id in selected_ids]
                 projection = canonical_tender_projection(payload, selected_sources, selected_ids)
                 summary = {
                     key: int(payload.get(key) or 0)
@@ -4045,7 +4141,10 @@ def _submit_manual_tender_sourcing(
             "source_sha256": metadata["source_sha256"],
             "workspace_revision": int(metadata["revision"]),
             "source_row_ids": sorted(selected_ids),
-            "source_mode": source_mode.value,
+            "source_mode": mode_name,
+            "automatic": request.automatic.model_dump() if request.automatic else None,
+            "location": request.location,
+            "history_version": captured_history_version,
             "provider": request.provider,
             "limit": request.limit,
         })
@@ -4521,6 +4620,12 @@ def start_manual_tender_sourcing(
     request: ManualTenderSourcingRequest,
     user: CurrentUser = Depends(require_authenticated),
 ):
+    if request.automatic and request.source_mode != SourcingSourceMode.ONE_C_ONLY:
+        raise HTTPException(400, "Автоподстановка доступна только для истории 1С.")
+    if (request.automatic or request.source_mode == "web_search") and (
+        "providers" in request.model_fields_set or request.provider is not None
+    ):
+        raise HTTPException(400, "Выберите один источник подбора.")
     if "providers" in request.model_fields_set:
         return _submit_manual_tender_multi_provider(tender_id, request, user)
     return _submit_manual_tender_sourcing(tender_id, request, user)
@@ -4840,8 +4945,13 @@ def _resolve_manual_tender_export_run(
     run_id: str,
     *,
     include_historical_prices: bool,
+    web_choices: dict[str, WebChoice] | None = None,
 ):
     internal = tender_sourcing_runs.get_internal_mixed(workspace_path, tender_id, run_id)
+    if web_choices is not None:
+        if not isinstance(internal, dict) or internal.get("run_id") != run_id or internal.get("tender_id") != tender_id:
+            raise TenderWorkspaceError("Запуск не найден.")
+        return internal, {"decision_revision": 0, "decision_digest": stable_fingerprint(internal)}, web_decisions(workspace, internal, web_choices)
     if isinstance(internal, dict):
         run = tender_sourcing_runs.get_public(workspace_path, tender_id, run_id)
         snapshot = tender_history_decisions.get_snapshot(workspace_path, workspace, run, tender_id, run_id)
@@ -4875,7 +4985,7 @@ def _submit_manual_tender_price_export(
         # Resolve history once with consent to identify whether explicit consent
         # is needed, then resolve using only the submitted policy options.
         run, decision_snapshot, with_history = _resolve_manual_tender_export_run(
-            workspace_path, workspace, tender_id, run_id, include_historical_prices=True,
+            workspace_path, workspace, tender_id, run_id, include_historical_prices=True, web_choices=request.web_choices,
         )
         history_summary = summarize_decisions(with_history)
         if (
@@ -4890,10 +5000,10 @@ def _submit_manual_tender_price_export(
             )
         decisions = _resolve_manual_tender_export_run(
             workspace_path, workspace, tender_id, run_id,
-            include_historical_prices=request.include_historical_prices,
+            include_historical_prices=request.include_historical_prices, web_choices=request.web_choices,
         )[2]
         summary = summarize_decisions(decisions)
-        if summary["priced_count"] == 0:
+        if summary["priced_count"] == 0 and not request.web_choices:
             raise _price_export_confirmation_error(
                 "TENDER_EXPORT_NO_ELIGIBLE_PRICES",
                 "В выбранном запуске нет безопасных цен для экспорта.",
@@ -4918,7 +5028,7 @@ def _submit_manual_tender_price_export(
             )
             current_run, current_history_decisions, current_decisions = _resolve_manual_tender_export_run(
                 workspace_path, current_workspace, tender_id, run_id,
-                include_historical_prices=request.include_historical_prices,
+                include_historical_prices=request.include_historical_prices, web_choices=request.web_choices,
             )
             if (
                 current_history_decisions["decision_revision"] != decision_snapshot["decision_revision"]
@@ -4929,7 +5039,7 @@ def _submit_manual_tender_price_export(
                     409, "TENDER_HISTORY_DECISIONS_CHANGED",
                 )
             current_summary = summarize_decisions(current_decisions)
-            if current_summary["priced_count"] == 0 or (
+            if (current_summary["priced_count"] == 0 and not request.web_choices) or (
                 current_summary["blank_count"] and not request.allow_partial
             ):
                 raise TenderWorkspaceError(
@@ -4943,7 +5053,7 @@ def _submit_manual_tender_price_export(
                 include_historical_prices=request.include_historical_prices,
                 history_decision_revision=current_history_decisions["decision_revision"],
                 history_decision_digest=current_history_decisions["decision_digest"],
-                builder=tender_xlsx_price_exporter,
+                builder=TenderOptionsExporter(count=1, web=True) if request.web_choices else tender_xlsx_price_exporter,
             )
             progress(1, 1, "Экспорт готов")
             return artifact
@@ -4955,6 +5065,7 @@ def _submit_manual_tender_price_export(
             "source_sha256": source_sha,
             "workspace_revision": revision,
             "policy_revision": "xlsx-price-export-v1",
+            "web_choices": request.model_dump().get("web_choices"),
             "history_decision_revision": decision_snapshot["decision_revision"],
             "history_decision_digest": decision_snapshot["decision_digest"],
             "allow_partial": request.allow_partial,

@@ -59,9 +59,9 @@ _ACTIVE_PRESERVATION_RELATIONSHIPS = ("/pivot", "/slicer", "/timeline")
 
 FIELD_ALIASES: dict[str, set[str]] = {
     "resource_code": {"кодресурса", "ресурсныйкод", "нсиресурса", "номресурса", "сметкодресурса", "номсметкодресурса", "noсметкодресурса"},
-    "name": {"наименование", "название", "наименованиепозиции", "описание", "ресурс", "наименованиересурса", "товар"},
-    "unit": {"едизм", "единицаизмерения", "единица", "unit", "измерение"},
-    "quantity": {"колво", "количество", "qty", "quantity", "количествоединиц"},
+    "name": {"наименование", "название", "наименованиепозиции", "описание", "ресурс", "наименованиересурса", "товар", "наименованиематериала", "наименованиематериалов", "материал", "наименованиетовара", "номенклатура"},
+    "unit": {"едизм", "едизмерения", "единицаизмерения", "единица", "unit", "измерение"},
+    "quantity": {"колво", "количество", "qty", "quantity", "количествоединиц", "количествовсего", "колвовсего"},
     "article": {"артикул", "sku", "артикулпроизводителя", "кодsku", "manufacturerarticle"},
     "manufacturer": {"производитель", "изготовитель", "бренд", "manufacturer"},
     "model": {"модельтип", "модель", "тип", "марка", "model", "typemark"},
@@ -266,6 +266,8 @@ def parse_unit_basis(raw_value: Any) -> dict[str, Any]:
     normalized = " ".join(unicodedata.normalize("NFKC", raw).casefold().replace("ё", "е").split())
     match = re.fullmatch(r"(?:(\d+)\s*)?(.+?)(\.)?", normalized)
     if not match:
+        return asdict(TenderUnitBasis(raw, None, None, None, None, False))
+    if len(match.group(1) or "") > 4:
         return asdict(TenderUnitBasis(raw, None, None, None, None, False))
     multiplier = int(match.group(1) or 1)
     unit = match.group(2)
@@ -752,7 +754,13 @@ class TenderWorkbookParser:
     @staticmethod
     def _classify(name: Any, quantity: Any, quantity_type: str, values: dict[str, tuple[Any, str]], *, official: bool = False) -> tuple[str, list[str]]:
         strings = [_cell_text(value).casefold() for value, _kind in values.values() if value not in (None, "")]
-        if not official and any(re.search(r"\b(итого|всего|сумма итого|total)\b", value) for value in strings):
+        # A brand like TOTAL or a note in the middle of a product title is
+        # not a subtotal. Only consider explicit labels in the leading fields.
+        label = _cell_text(name) or _cell_text(values.get("resource_code", (None, ""))[0])
+        if not official and re.fullmatch(
+            r"(?:итого|всего|сумма итого|общий итог|(?:grand )?total)(?:\s+(?:по|за|на)\s+.+)?(?:[\s,:]+(?:руб\.?|₽|с ндс|без ндс))?[\s:]*",
+            label, re.IGNORECASE,
+        ):
             return "total", []
         name_present = name not in (None, "") and bool(_cell_text(name))
         quantity_raw, _normalized_quantity, quantity_trusted = _decimal_quantity(quantity, quantity_type)

@@ -501,10 +501,40 @@
       <div class="modal-card sourcing-card">
         <div class="modal-header"><div><span class="eyebrow">Каталог предложений</span><h2>Подбор предложений</h2><p id="sourcing-subtitle">Сопоставление по распознанным характеристикам</p></div><button class="icon-button" id="close-sourcing" aria-label="Закрыть">×</button></div>
         <section class="sourcing-mode-controls" aria-label="Источник подбора">
-          <label class="sourcing-mode-field" for="sourcing-source-mode"><span class="field-label">Источник подбора</span><select class="select" id="sourcing-source-mode"><option value="one_c_then_provider">История 1С → поставщик</option><option value="one_c_only">Только история 1С</option><option value="provider_only">Только поставщик</option></select></label>
+          <label class="sourcing-mode-field" for="sourcing-source-mode">
+            <span class="field-label">Источник подбора</span>
+            <select class="select" id="sourcing-source-mode">
+              <option value="one_c_only">Только история 1С</option>
+              <option value="web_search">Поиск в интернете</option>
+              <optgroup label="Прямые подключения к поставщикам">
+                <option value="one_c_then_provider">История 1С → поставщик</option>
+                <option value="provider_only">Только поставщик</option>
+              </optgroup>
+            </select>
+          </label>
           <div class="sourcing-mode-status"><p id="sourcing-history-status" role="status">Проверяем доступность истории 1С…</p><button class="button text" type="button" id="sourcing-history-refresh">Обновить статус</button></div>
           <p id="sourcing-mode-change-note" class="sourcing-mode-change-note" role="status" hidden>Режим изменён. Запустите подбор повторно, чтобы применить.</p>
           <p id="sourcing-stale-history-warning" class="sourcing-history-stale-warning" role="status" hidden>История 1С была обновлена после этого подбора. Запустите подбор повторно, чтобы использовать новый отчёт.</p>
+        </section>
+        <section class="material-policy" id="history-policy" aria-label="Подстановка из истории 1С" hidden>
+          <div class="material-switch">
+            <label><input type="radio" name="history-pick" value="cards" checked>Выбор по карточкам</label>
+            <label><input type="radio" name="history-pick" id="history-auto" value="auto">Автоматическая подстановка</label>
+          </div>
+          <div id="history-auto-options" hidden>
+            <div class="material-fields">
+              <label>Вариантов<select class="select" id="history-count"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option></select></label>
+              <label>Сортировка<select class="select" id="history-order"><option value="cheapest">Сначала дешёвые</option><option value="expensive">Сначала дорогие</option></select></label>
+              <label>Единица закупки<select class="select" id="history-unit"><option value="source">Как в строке</option><option value="т">Тонны</option><option value="кг">Килограммы</option><option value="шт">Штуки</option><option value="м">Метры</option><option value="м²">м²</option><option value="м³">м³</option><option value="л">Литры</option></select></label>
+              <label>Срок закупки<select class="select" id="history-age"><option value="">Вся история</option><option value="30">До 30 дней</option><option value="90">До 90 дней</option><option value="180">До 180 дней</option><option value="365">До года</option></select></label>
+            </div>
+            <p class="hint">Для каждого материала и контрагента берём последнюю закупку в рублях с НДС. Несовместимые единицы и спорные позиции оставим без цены и укажем причину в копии Excel.</p>
+          </div>
+        </section>
+        <section class="material-policy" id="web-policy" hidden>
+          <label class="field-label" for="web-location">Город или регион поставки</label>
+          <input class="input" type="text" id="web-location" maxlength="80" placeholder="Например, Казань · необязательно">
+          <p class="hint" id="web-disclosure"></p>
         </section>
         <section id="multi-provider-panel" class="multi-provider-panel" aria-label="Сравнение поставщиков" hidden>
           <label class="multi-provider-toggle"><input id="multi-provider-toggle" type="checkbox"> Выбрать поставщиков для этого подбора</label>
@@ -602,7 +632,7 @@
         <div>
           <label class="field-label" for="settings-ai-api-key">API-ключ Qwen / AI Studio</label>
           <input class="input" id="settings-ai-api-key" type="password" autocomplete="new-password" placeholder="Оставьте пустым, чтобы не менять">
-          <p class="hint">Отдельный ключ AI Studio; значение не отображается и не сохраняется в settings.json.</p>
+          <p class="hint">Для поиска в интернете нужен доступ к Yandex Search с ролью search-api.webSearch.user. Ключ хранится отдельно от настроек.</p>
         </div>
         <label class="check-row settings-admin-section"><input type="checkbox" id="settings-one-c-structure-ai-enabled"><span>Разрешить Qwen предлагать структуру неизвестных XLSX истории 1С</span></label>
         <div>
@@ -727,6 +757,7 @@
   </dialog>
 
   <script src="/static/ai_first_ui.js?v={{ asset_revisions.ai_first }}" defer></script>
+  <script src="/static/tender_materials.js?v={{ asset_revisions.materials }}" defer></script>
   <script src="/static/app.js?v={{ asset_revisions.app }}" defer></script>
 </body>
 </html>

@@ -21,7 +21,7 @@ def _css_rule(css, selector):
     return match.group(1)
 
 
-def test_sourcing_mode_controls_are_persistent_and_offer_the_three_routes():
+def test_sourcing_mode_controls_are_persistent_and_offer_web_history_and_legacy_routes():
     html, app, _css = _sources()
 
     controls = html.split('id="sourcing-modal"', 1)[1].split('id="sourcing-content"', 1)[0]
@@ -31,13 +31,14 @@ def test_sourcing_mode_controls_are_persistent_and_offer_the_three_routes():
     assert '<option value="provider_only">Только поставщик</option>' in controls
     assert 'id="sourcing-history-status"' in controls
     assert 'id="sourcing-history-refresh"' in controls
-    assert "sourceMode: \"provider_only\"" in app
+    assert '<option value="web_search">Поиск в интернете</option>' in controls
+    assert 'sourceMode: "web_search"' in app
     assert 'api("/api/sourcing/history-status")' in app
     assert 'await loadSourcingHistoryStatus();' in app
     assert 'openSourcingModal()' in app and 'if (!state.sourcing.historyStatusLoaded) void loadSourcingHistoryStatus()' in app
     assert '"#sourcing-source-mode").addEventListener("change",handleSourcingModeChange)' in app
     assert '"#sourcing-history-refresh").addEventListener("click",() => { void loadSourcingHistoryStatus(); })' in app
-    assert 'option.disabled = option.value !== "provider_only" && !available' in app
+    assert 'option.disabled = !available && !["provider_only", "web_search"].includes(option.value)' in app
     assert 'await Promise.all([loadOneCHistoryStatus(), loadSourcingHistoryStatus()])' in app
     assert "setInterval(" not in app[app.index("const SOURCING_MODE_LABELS"):app.index("async function loadOneCHistoryStatus")]
     sourcing_helpers = app[app.index("const SOURCING_MODE_LABELS"):app.index("async function loadOneCHistoryStatus")]
@@ -72,8 +73,8 @@ const context = {{
   api: () => Promise.resolve(context.status),
   renderSharedProviderSelectionPanel: () => {{}},
   renderSourcingHistoryControls: () => {{}},
-  SOURCING_MODE_LABELS: {{one_c_only: 'Только история 1С', one_c_then_provider: 'История 1С → поставщик', provider_only: 'Только поставщик'}},
-  createSourcingState: () => ({{sourceMode: 'provider_only', historyStatus:null, historyStatusLoaded:false,
+  SOURCING_MODE_LABELS: {{web_search:'Поиск в интернете', one_c_only: 'Только история 1С', one_c_then_provider: 'История 1С → поставщик', provider_only: 'Только поставщик'}},
+  createSourcingState: () => ({{sourceMode: 'web_search', historyStatus:null, historyStatusLoaded:false,
     historyStatusGeneration:0, historyStatusPromise:null, sourceModeTouched:false, result:null,
     modeChangedAfterResult:false}}),
   $: selector => selector === '#sourcing-modal'
@@ -127,11 +128,11 @@ vm.runInContext({json.dumps(functions)}, context);
 
     assert actual == {
         "activeDefault": "one_c_only",
-        "unavailableDefault": "provider_only",
+        "unavailableDefault": "web_search",
         "touchedSelection": "one_c_then_provider",
         "providerSelection": "provider_only",
         "resultModeIdentity": "one_c_then_provider",
-        "cleared": {"sourceMode": "provider_only", "sourceModeTouched": False},
+        "cleared": {"sourceMode": "web_search", "sourceModeTouched": False},
         "nextSessionDefault": "one_c_only",
     }
 
@@ -205,7 +206,8 @@ def test_history_mode_period_uses_reported_dates_and_auth_reset_scrubs_sourcing_
     assert "status?.period_start" in status_code and "status?.period_end" in status_code
     assert "3 месяца" not in status_code and "90" not in status_code
     assert "state.sourcing = createSourcingState()" in reset_code
-    assert "#sourcing-source-mode" in reset_code and 'select.value = "provider_only"' in reset_code
+    assert "#sourcing-source-mode" in reset_code and "select.value = state.sourcing.sourceMode" in reset_code
+    assert 'option.disabled = !["provider_only", "web_search"].includes(option.value)' in reset_code
     assert "#sourcing-mode-change-note" in reset_code and "#sourcing-content" in reset_code
     assert "clearSourcingProtectedState()" in boot_code
     assert "sourceMode:" not in app.split("function clearSourcingProtectedState", 1)[1].split("function clearOneCHistoryProtectedState", 1)[0]

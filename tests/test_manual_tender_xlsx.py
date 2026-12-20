@@ -131,7 +131,7 @@ def test_official_template_contract_and_parser_fast_path(tmp_path):
     instructions = [str(workbook["Инструкция"].cell(row, 1).value) for row in range(1, workbook["Инструкция"].max_row + 1)]
     assert any("Одна строка таблицы" in line for line in instructions)
     assert any("не объединяйте ячейки" in line for line in instructions)
-    assert any("будущем добавит" in line for line in instructions)
+    assert any("варианты и цены в копию книги" in line and "Исходные строки остаются" in line for line in instructions)
     workbook.close()
 
     parsed = TenderWorkbookParser().parse(path, tender_id="a" * 32)
@@ -891,7 +891,8 @@ def _api_request(app, method, path, *, headers=None, body=b""):
     messages = []
     route_path, separator, query_string = path.partition("?")
     scope = {
-        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+        # send() stays connected through the complete response, including streamed XLSX.
+        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "http_version": "1.1",
         "method": method, "scheme": "http", "path": route_path, "raw_path": route_path.encode(),
         "query_string": query_string.encode() if separator else b"", "headers": [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()],
         "client": ("127.0.0.1", 12345), "server": ("127.0.0.1", 8765),
@@ -5616,7 +5617,10 @@ def test_tender_ui_uses_id_only_request_default_selection_runs_and_shared_result
     script = (root / "averon_import" / "static" / "app.js").read_text(encoding="utf-8")
     assert 'id="tender-sourcing-button">Подобрать предложения' in template
     assert "selectedIds = new Set((workspace.rows || []).filter((row) => row.row_type === \"item\").map((row) => row.source_row_id))" in script
-    assert 'body:JSON.stringify({source_row_ids:selectedIds,source_mode:mode,limit:20,...(multiProvider ? {providers} : {})})' in script
+    assert 'body:JSON.stringify({source_row_ids:selectedIds,source_mode:mode,limit:20,...materialOptions,...(multiProvider ? {providers} : {})})' in script
+    modes = (root / "averon_import" / "static" / "tender_materials.js").read_text(encoding="utf-8")
+    options = modes.split("function options(mode)", 1)[1].split("function automaticResult", 1)[0]
+    assert "automatic:" in options and "location:" in options and "row." not in options
     assert "renderSourcingResult(job.result)" in script
     assert 'api(`/api/manual-tenders/${encodeURIComponent(tenderId)}/runs`)' in script
     assert "state.excelTender.pollGeneration === generation" in script

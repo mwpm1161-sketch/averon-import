@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
 
 from fastapi import UploadFile
 from openpyxl import Workbook
+from openpyxl.writer.excel import ExcelWriter
 
 from averon_import.services.one_c_history.models import ImportMappingRequest
 from averon_import.services.one_c_history.repository import OneCHistoryRepository
@@ -56,7 +57,10 @@ def _workbook_bytes(case: dict[str, Any]) -> bytes:
         for merged_range in sheet_spec.get("merges", []):
             sheet.merge_cells(merged_range)
     stream = io.BytesIO()
-    workbook.save(stream)
+    # Workbook.save resets the modification date to the current second.
+    # Preserve the fixed fixture timestamp as well as ZIP member timestamps.
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+        ExcelWriter(workbook, archive).write_data()
     workbook.close()
     normalized = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(stream.getvalue()), "r") as source:
